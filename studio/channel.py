@@ -87,6 +87,12 @@ class Channel:
         for destination in self.state["destinations"]:
             if destination["on"]:
                 self.start_destination(destination)
+        if self.state["captions"]["on"]:
+            try:
+                self.studio.captions.start(self.id, self.state["captions"]["language"])
+            except store.Refused as error:
+                log.error("the captions cannot start: %s", error.code)
+                self.state["captions"]["on"] = False
 
     def close(self):
         consumers = list(self.destinations.values()) + ([self.recorder] if self.recorder else [])
@@ -128,12 +134,19 @@ class Channel:
             size = max(10, height // 28)
             sprite = picture.label(time.strftime("%d/%m/%Y %H:%M:%S"), size, width)
             sprite.draw(frame, width - sprite.width - margin, margin)
+        ticker = overlays["ticker"]
+        bottom = height - margin - (picture.ticker_height(height) if ticker["on"] and ticker["text"] else 0)
         if show_lower:
+            bottom = height - margin * 3
             sprite = picture.lower_third(lower["title"], lower["subtitle"], height, width * 0.7)
             rtl = picture.starts_rtl(lower["title"] or lower["subtitle"])
             sprite.draw(frame, width - sprite.width - margin * 2 if rtl else margin * 2,
-                        height - sprite.height - margin * 3)
-        ticker = overlays["ticker"]
+                        bottom - sprite.height)
+            bottom -= sprite.height + margin // 2
+        lines = self.studio.captions.lines(self.id, time.monotonic())
+        if lines:
+            sprite = picture.captions(lines, height, width * 0.9)
+            sprite.draw(frame, (width - sprite.width) / 2, bottom - sprite.height)
         if ticker["on"] and ticker["text"]:
             self.ticks += 1
             # The same speed at every size and frame rate, in whole steps so it never shakes.
@@ -218,6 +231,8 @@ class Channel:
         if frame is not None and self.state["hidden"]:      # hidden since it was drawn
             frame, samples = self.encoder.delay.black, bytes(len(samples))
         self.frame = frame
+        if frame is not None:
+            self.studio.captions.hear(self.id, samples, self.state["hidden"])
         if frame is not None:
             self.encoder.offer(frame, samples, hides)
         for listener in list(self.listeners):
@@ -407,7 +422,7 @@ class Channel:
                 "since": consumer.live_since if consumer else None,
                 "kbps": consumer.kbps if consumer else 0})
         return {**{key: self.state[key] for key in ("program", "preview", "transition", "rotation",
-                                                    "overlays", "hidden", "master", "logo", "background", "green", "library", "slide", "delay", "schedule")},
+                                                    "overlays", "hidden", "master", "logo", "background", "green", "library", "slide", "delay", "schedule", "captions")},
                 "player": {**self.state["player"], "audio": self.audio(PLAYER),
                            "position": self.player.position() if self.state["player"]["on"] else 0},
                 "channel": self.id, "destinations": destinations,

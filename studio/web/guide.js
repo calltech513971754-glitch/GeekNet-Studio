@@ -70,6 +70,14 @@ const GUIDE = [
       ["**סיום שידור** עוצר. סגירת הדפדפן לא עוצרת את השידור.", "**إنهاء البث** يوقفه. إغلاق المتصفح لا يوقف البث.", "**Stop streaming** ends it. Closing the browser does not."],
     ],
     tip: ["בפעם הראשונה בוחרים ביוטיוב Private או Unlisted, כדי לבדוק לפני שכולם רואים.", "في المرة الأولى اختاروا في يوتيوب Private أو Unlisted للتجربة قبل أن يرى الجميع.", "The first time, choose Private or Unlisted on YouTube, to check before everyone can see."] },
+  { symbol: "all", role: "operator", go: "production",
+    title: ["כתוביות לדיבור", "ترجمة نصية للكلام", "Captions for speech"],
+    steps: [
+      ["במסך **הפקה**, תחת **כתוביות**, בוחרים את השפה שמדברים בה ומסמנים **להציג בשידור את מה שאומרים**.", "في شاشة **الإنتاج**، ضمن **ترجمة نصية**، اختاروا لغة الكلام وفعّلوا **عرض ما يُقال نصًا في البث**.", "On the **Production** screen, under **Captions**, choose the language spoken and turn on **Show what is said as text on air**."],
+      ["בפעם הראשונה האולפן מוריד את מה שצריך לזיהוי: כ-85 MB לעברית, וכ-700 MB לערבית ולאנגלית.", "في المرة الأولى يُنزّل الاستوديو ما يلزم للتعرف: نحو 85 MB للعبرية، ونحو 700 MB للعربية والإنجليزية.", "The first time, the studio downloads what it needs: about 85 MB for Hebrew, and about 700 MB for Arabic and English."],
+      ["הזיהוי טוב יותר כשמדברים קרוב למיקרופון, אחד בכל פעם ובלי מוזיקה.", "يكون التعرف أفضل عند الكلام قرب الميكروفون، شخصًا واحدًا كل مرة ودون موسيقى.", "It works better with people close to the microphone, one at a time and without music."],
+    ],
+    tip: ["יש בכתוביות טעויות. לא סומכים עליהן לדברים חשובים כמו שמות, מספרים והוראות בטיחות.", "في الترجمة أخطاء. لا تعتمدوا عليها في أمور مهمة كالأسماء والأرقام وتعليمات السلامة.", "Captions have mistakes. Do not rely on them for names, numbers or safety instructions."] },
   { symbol: "events", role: "operator", go: "outputs",
     title: ["לוח שידורים וקטעים קצרים", "جدول البث والمقاطع القصيرة", "Schedule and short clips"],
     steps: [

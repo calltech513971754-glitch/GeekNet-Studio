@@ -54,6 +54,7 @@ CHANNEL_DEFAULTS = {
     # The cameras with a green screen, and what is behind the people: "image", a source or a file.
     "green": {"sources": [], "color": "green", "strength": 50, "behind": "image", "version": 0},
     "slide": {"on": True, "text": "מיד חוזרים"},    # in place of cameras that are lost
+    "captions": {"on": False, "language": "he"},        # what is said on air, see captions.py
     "schedule": [],                         # what happens by itself, see schedule.py
     "delay": {"seconds": 0},                # how much later than here the viewers see it
     "library": [],                          # video and sound files, in the order they play

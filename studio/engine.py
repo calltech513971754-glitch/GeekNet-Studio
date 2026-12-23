@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from PIL import Image
 
 from . import channel as channels
-from . import alerts, backup, clips, delay, discover, media, picture, schedule, sound, store
+from . import alerts, backup, captions, clips, delay, discover, media, picture, schedule, sound, store
 from .activity import Activity
 from .channel import Channel
 from .store import PLAYER, Refused, choice, flag, number, text
@@ -61,6 +61,7 @@ class Studio:
         self.nvenc = None
         self.support = Support(self, folder)
         self.alerts = alerts.Alerts(folder, lambda: self.state["alerts"])
+        self.captions = captions.Captions(folder, lambda code: self.event(code, channel=self.channels.get(self.captions.owner)))
         self.system = System()
         self.started = time.time()
         self.finding = threading.Lock()
@@ -104,6 +105,7 @@ class Studio:
         self.closing.set()
         self.support.close()
         self.alerts.close()
+        self.captions.close()
         with self.lock:
             for channel in self.channels.values():
                 channel.close()
@@ -383,6 +385,7 @@ class Studio:
                 "nvenc": bool(self.nvenc),
                 "recordings": state["recordings"],
                 "clip": self.clip if channel and self.clip["channel"] == channel.id else None,
+                "captioning": {language: self.captions.status(language) for language in captions.LANGUAGES} if channel else None,
                 "replay": round(channel.encoder.replay.seconds()) if channel and channel.encoder else 0,
                 "free_gb": round(self._free_bytes() / 1e9),
                 "events": [event for event in self.events if channel and event["channel"] in (None, channel.id)][:50],
@@ -442,6 +445,7 @@ class Studio:
             state["next_number"] = max(state["next_number"], self.state["next_number"], *(int(number) for number in re.findall(r'"id": "[a-z](\d+)"', json.dumps(state))), 0) + 1
             if state["video"]["encoder"] == "h264_nvenc" and not self.nvenc:
                 state["video"]["encoder"] = "libx264"
+            self.captions.stop(self.captions.owner)
             self._stop_media()
             for channel in self.channels.values():
                 channel.stop_media()
@@ -601,6 +605,8 @@ class Studio:
             return self.clip["name"] or "", {"clip": self.clip["name"]}
         if name == "slide":
             return "", {f"slide_{key}": value for key, value in state["slide"].items()}
+        if name == "captions":
+            return "", {f"captions_{key}": value for key, value in state["captions"].items()}
         if name == "delay":
             return "", {"delay": state["delay"]["seconds"]}
         if name == "recordings":
@@ -743,6 +749,14 @@ class Studio:
     def _set_slide(self, channel, request):
         """What viewers see when the camera on Program is lost."""
         channel.state["slide"] = {"on": flag(request.get("on")), "text": text(request.get("text"), 80, "long_text", False)}
+
+    def _set_captions(self, channel, request):
+        wanted = {"on": flag(request.get("on")), "language": choice(request.get("language"), captions.LANGUAGES)}
+        if not wanted["on"]:
+            self.captions.stop(channel.id)
+        elif wanted != channel.state["captions"]:
+            self.captions.start(channel.id, wanted["language"])
+        channel.state["captions"] = wanted
 
     def _set_delay(self, channel, request):
         seconds = choice(request.get("seconds"), delay.CHOICES)
@@ -958,6 +972,7 @@ class Studio:
             raise Refused("last_channel")
         self.state["channels"].remove(state)
         del self.channels[state["id"]]
+        self.captions.stop(channel.id)
         for kind in ("logo", "background", "green"):
             channel.image_path(kind).unlink(missing_ok=True)
         for item in state["library"]:
@@ -1174,6 +1189,7 @@ class Studio:
         "master": _set_master,
         "transition": _set_transition,
         "slide": _set_slide,
+        "captions": _set_captions,
         "schedule-save": _save_schedule,
         "schedule-remove": lambda self, channel, request: channel.state["schedule"].remove(self._scheduled_item(channel, request)),
         "clip": _make_clip,

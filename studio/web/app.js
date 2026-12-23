@@ -418,7 +418,7 @@ function productionPage() {
       draw();
     }, "", { "aria-pressed": String(panel === name), symbol: name }))),
     ...(panel === "sound" ? [mixer()] : panel === "files" ? [filesPanel()] : panel === "green" ? [greenPanel()] : [
-      h("div", { className: "controls" }, transitionControls(), rotationControls(), overlayControls(), lowerControls(), tickerControls(), slideControls(), logoControls()),
+      h("div", { className: "controls" }, transitionControls(), rotationControls(), overlayControls(), lowerControls(), tickerControls(), captionControls(), slideControls(), logoControls()),
       h("p", { className: "muted" }, t("shortcuts"))]))];
 }
 
@@ -630,6 +630,23 @@ function tickerControls() {
     return [h("h2", {}, t("ticker")), words, field(t("ticker_speed"), speed), h("div", { className: "actions" },
       button(t(ticker.on ? "update_title" : "show_ticker"), () => words.value.trim() ? save(true) : toast(t("ticker_empty"))),
       ticker.on && button(t("hide_ticker"), () => save(false)))];
+  });
+}
+
+function captionControls() {
+  return part("section", "", () => [state.captions, state.captioning], () => {
+    const { percent, problem } = state.captioning[state.captions.language];
+    const on = h("input", { type: "checkbox", checked: state.captions.on, onchange: save });
+    const spoken = h("select", { onchange: save }, options(Object.entries(LANGUAGES), state.captions.language));
+    async function save() {
+      const wanted = { on: on.checked, language: spoken.value }, { ready, bytes, supported } = state.captioning[wanted.language];
+      if (!wanted.on || ready || !supported) return await act("captions", wanted) || again();
+      dialog(t("captions"), h("p", {}, t("captions_download", Math.round(bytes / 1e6))), t("captions_get"), () => post("captions", wanted));
+      again();
+    }
+    function again() { on.checked = state.captions.on; spoken.value = state.captions.language; }
+    return [h("h2", {}, t("captions")), h("label", { className: "check" }, on, t("captions_on")), field(t("captions_language"), spoken),
+      h("p", { className: problem ? "error" : "muted" }, percent !== null ? t("captions_loading", percent) : t(problem || "captions_help"))];
   });
 }
 
@@ -1338,6 +1355,7 @@ function fieldValue(name, value) {
   if (value === null || value === "") return "–";
   if (typeof value === "boolean") return t(value ? "yes" : "no");
   if (name === "behind" && value === "(image)") return t("behind_image");
+  if (name === "captions_language") return LANGUAGES[value];
   if (name === "schedule_action") return t(`schedule_${value}`);
   if (name === "private_style") return t(`private_${value}`);
   if (name === "color") return t(`${value}_color`);

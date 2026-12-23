@@ -266,6 +266,12 @@ def lower_third(title, subtitle, height, max_width):
     return Sprite(lines)
 
 
+@lru_cache(maxsize=4)
+def captions(lines, height, max_width):
+    size = max(12, height // 20)
+    return Sprite([(shorten(line, size, max_width), size) for line in lines])
+
+
 KEY_COLORS = {"green": (0, 177, 64), "blue": (0, 71, 187)}
 
 

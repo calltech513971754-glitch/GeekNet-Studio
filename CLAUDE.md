@@ -20,7 +20,7 @@ A nightly run fixes faults that studios reported. The reports are written by str
 
 - sign-in, 2FA, passwords, roles and permissions, sessions, the setup code, encryption (`store.py`, and those parts of `server.py`),
 - `system/`, `install.sh`, `iso/`, `release.sh`, `.github/`, `CLAUDE.md`,
-- the addresses in `support.py`, and what a report contains,
+- the addresses and checksums in `support.py` and `captions.py`, and what a report contains,
 - tests that fail: they are not deleted, skipped or loosened.
 
 It adds no features, no network addresses, no packages and no downloads. A fix that needs any of this waits for the owner, with an explanation on the report.

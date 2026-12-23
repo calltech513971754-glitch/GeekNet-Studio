@@ -26,6 +26,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -34,7 +35,7 @@ sys.path[:0] = [str(Path(__file__).parent.parent), str(Path(__file__).parent.par
 import numpy as np
 from PIL import Image
 
-from studio import VERSION, activity, alerts, backup, clips, delay, discover, media, picture, schedule, sound, store, support
+from studio import VERSION, activity, alerts, backup, captions, clips, delay, discover, media, picture, schedule, sound, store, support
 import network
 import repair
 import updater
@@ -406,7 +407,7 @@ class StudioTest(unittest.TestCase):
 
     def test_each_role_gets_only_its_own_commands(self):
         run = {"preview", "cut", "auto", "hide", "audio", "master", "transition", "rotation", "overlays", "slide", "delay",
-               "logo", "background", "green", "green-image", "player", "file-set", "file-remove", "destination-start", "destination-stop", "record", "clip", "schedule-save", "schedule-remove"}
+               "logo", "background", "green", "green-image", "player", "file-set", "file-remove", "destination-start", "destination-stop", "record", "clip", "captions", "schedule-save", "schedule-remove"}
         viewer, operator = self.as_role("viewer"), self.as_role("operator")
         manage = {"user-save", "user-remove", "backup", "restore"}
         for name in set(self.studio.COMMANDS) | manage:
@@ -1230,6 +1231,23 @@ class StudioTest(unittest.TestCase):
         for name in (live.name, recording.name):
             self.command("recording-remove", {"name": name})
 
+    def test_captions_are_in_the_picture_of_one_channel(self):
+        with mock.patch.object(captions, "supported", lambda language: False):
+            self.command("captions", {"on": True, "language": "he"}, "captions_unsupported")
+            self.assertFalse(self.channel.state["captions"]["on"])
+        self.command("captions", {"on": True, "language": "xx"}, "bad_request")
+        self.command("captions", {"on": False, "language": "ar"})
+        self.command("overlays", {**self.channel.state["overlays"], "clock": False})
+        width, height = self.studio.video["width"], self.studio.video["height"]
+        plain = self.channel._overlays(picture.blank(width, height, 120))
+        with mock.patch.object(self.studio.captions, "lines", lambda channel, now: ("مرحبا بالجميع", "שלום לכולם")):
+            shown = self.channel._overlays(picture.blank(width, height, 120))
+        changed = np.argwhere(shown[:height] != plain[:height])
+        self.assertGreater(changed[:, 0].min(), height * 0.75)
+        self.assertLess(changed[:, 0].max(), height)
+        self.assertAlmostEqual(changed[:, 1].mean(), width / 2, delta=20)
+        self.command("overlays", {**self.channel.state["overlays"], "clock": True})
+
     def test_only_administrators_look_for_cameras(self):
         with mock.patch.object(discover, "find", lambda known: [{"address": "192.168.1.9"}]):
             self.assertEqual(self.request("api/discover", None, self.as_role("operator", "a-finder"))[0], 403)
@@ -1612,6 +1630,104 @@ class DelayTest(unittest.TestCase):
         held.seconds = 0
         self.assertEqual(send(50), (70, bytes([50]) * 8))
         self.assertFalse(held.waiting)
+
+
+FAKE_RECOGNIZER = """import json, struct, sys
+print("ready", flush=True)
+heard = 0
+while len(head := sys.stdin.buffer.read(4)) == 4:
+    count, = struct.unpack("<i", head)
+    heard = 0 if count <= 0 else heard + count
+    sys.stdin.buffer.read(max(count, 0) * 4)
+    words = {"he": "שלום לכולם", "ar": "مرحبا بالجميع", "en": "Hello everybody"}[sys.argv[3]]
+    print(json.dumps({"mark": -count} if count <= 0 else {"text": f"{words} {heard // 1600}"}), flush=True)
+"""
+
+
+class CaptionsTest(unittest.TestCase):
+    def test_sound_for_the_model(self):
+        """Voices pass, sound that would come back as another tone does not, and nothing is lost at the seams."""
+        def heard(frequency):
+            voice, wave = captions.Voice(), np.sin(np.arange(48000) / 48000 * 2 * np.pi * frequency) * 16000
+            data, found = np.repeat(wave[:, None], 2, axis=1).astype(np.int16), []
+            for start in range(0, 48000, 1600):
+                found += voice.feed(data[start:start + 1600].tobytes())
+            return np.concatenate(found)
+        self.assertEqual(len(heard(300)), 16000)
+        wanted = np.sin((np.arange(16000) * 3 - 24) / 48000 * 2 * np.pi * 300) * 16000 / 32768
+        self.assertLess(np.abs(heard(300) - wanted)[100:].max(), 0.01)
+        self.assertLess(np.abs(heard(12000))[100:].max(), 0.01)
+
+    def test_lines_do_not_jump(self):
+        words = "אחת שתיים שלוש ארבע חמש שש שבע שמונה תשע עשר אחת עשרה שתים עשרה שלוש עשרה ארבע עשרה חמש עשרה".split()
+        shown = [captions.last_lines(" ".join(words[:count])) for count in range(len(words) + 1)]
+        self.assertEqual(shown[0], ())
+        self.assertLessEqual(max(len(line) for lines in shown for line in lines), captions.LINE_LETTERS)
+        for before, after in zip(shown[1:], shown[2:]):
+            self.assertTrue(after[-1].startswith(before[-1]) or after[-2] == before[-1])
+
+    def test_downloads_are_continued_and_checked(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        package = io.BytesIO()
+        with zipfile.ZipFile(package, "w") as archive:
+            for name in captions.LIBRARY_FILES:
+                archive.writestr(name, b"library")
+        files, asked = {"/library.whl": package.getvalue(), "/encoder": os.urandom(700_000), "/tokens": b"words"}, []
+        class Files(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+            def do_GET(self):
+                start = int(re.fullmatch(r"bytes=(\d+)-", self.headers["Range"])[1])
+                asked.append((self.path, start))
+                self.send_response(206)
+                self.end_headers()
+                self.wfile.write(files[self.path][start:start + 300_000])       # the line is cut again and again
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Files)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        entry = lambda path: (f"http://127.0.0.1:{server.server_address[1]}{path}", hashlib.sha256(files[path]).hexdigest(), len(files[path]))
+        program = Path(folder.name) / "recognizer.py"
+        program.write_text(FAKE_RECOGNIZER, encoding="utf-8")
+        real, told = subprocess.Popen, []
+        def popen(command, **options):
+            return real([str(program) if str(word).endswith("recognizer.py") else word for word in command], **options)
+        model = {"encoder.onnx": entry("/encoder"), "tokens.txt": entry("/tokens")}
+        with mock.patch.object(captions, "LIBRARY", {captions.platform.machine(): entry("/library.whl")}), mock.patch.object(captions, "supported", lambda language: True), \
+                mock.patch.object(captions, "MODELS", {"hebrew": model, "many": model}), mock.patch.object(captions.subprocess, "Popen", popen):
+            found = captions.Captions(folder.name, told.append)
+            self.addCleanup(found.close)
+            self.assertEqual(found.status("en")["bytes"], sum(map(len, files.values())))
+            found.start("program", "en")
+            with self.assertRaisesRegex(store.Refused, "captions_one"):
+                found.start("p2", "en")
+            self.assertTrue(wait_for(lambda: found.process and not found.waiting, 10))
+            self.assertEqual(asked, [("/library.whl", 0), ("/encoder", 0), ("/encoder", 300_000), ("/encoder", 600_000), ("/tokens", 0)])
+            self.assertEqual((told, found.status("en")["ready"], found.status("en")["percent"]), (["captions_ready"], True, None))
+            self.assertEqual((Path(folder.name) / "captions" / "work" / "tokens.txt").read_bytes(), b"words")
+            lines = lambda channel="program": found.lines(channel, time.monotonic())
+            second = bytes(4 * 48000)
+            found.hear("p2", second, False)
+            found.hear("program", second, False)
+            self.assertTrue(wait_for(lambda: lines() == ("Hello everybody 10",), 5), lines())
+            self.assertEqual(lines("p2"), ())
+            self.assertEqual(found.lines("program", time.monotonic() + captions.SHOWN_SECONDS), ())
+            found.hear("program", second, True)                     # hidden: nothing of it is left
+            self.assertEqual(lines(), ())
+            time.sleep(0.3)
+            self.assertEqual(lines(), ())
+            found.hear("program", second, False)
+            self.assertTrue(wait_for(lambda: lines() == ("Hello everybody 10",), 5), lines())
+            found.hear("program", second * 10, False)               # more than any computer can do at once
+            self.assertEqual((lines(), found.problem), ((), "captions_slow"))
+            process = found.process
+            found.stop("program")
+            self.assertTrue(wait_for(lambda: process.poll() is not None and not found.thread, 5))
+            found.start("p2", "he")
+            self.assertTrue(wait_for(lambda: found.process and not found.waiting, 5))
+            found.process.kill()                                    # it is started again, a minute later
+            self.assertTrue(wait_for(lambda: found.problem == "captions_failed", 5))
+            self.assertEqual((len(asked), told), (9, ["captions_ready", "captions_ready", "captions_failed"]))      # another language, another model
 
 
 class ScheduleTest(unittest.TestCase):

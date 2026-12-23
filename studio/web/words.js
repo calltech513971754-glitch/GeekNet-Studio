@@ -282,6 +282,17 @@ const WORDS = {
   no_channel: ["עוד לא נתנו לכם ערוץ. מנהל האולפן בוחר אותו במסך משתמשים.", "لم تُمنحوا قناة بعد. يختارها مدير الاستوديو في شاشة المستخدمين.", "You have not been given a channel yet. The studio's administrator chooses it on the Users screen."],
   deleted_channel: ["ערוץ שנמחק", "قناة محذوفة", "Deleted channel"],
   // running text and files
+  captions: ["כתוביות", "ترجمة نصية", "Captions"],
+  captions_on: ["להציג בשידור את מה שאומרים", "عرض ما يُقال نصًا في البث", "Show what is said as text on air"],
+  captions_language: ["השפה שמדברים בה", "لغة الكلام", "The language spoken"],
+  captions_help: ["הטקסט מופיע שנייה או שתיים אחרי הדיבור, ויש בו טעויות. הזיהוי נעשה במחשב הזה, והקול לא נשלח לשום מקום.", "يظهر النص بعد ثانية أو اثنتين من الكلام وفيه أخطاء. يتم التعرف في هذا الحاسوب، ولا يُرسل الصوت إلى أي مكان.", "The text appears a second or two after the words, and has mistakes in it. It is made on this computer, and the sound is not sent anywhere."],
+  captions_download: ["בפעם הראשונה בכל שפה האולפן מוריד את מה שצריך לזיהוי, {} MB, מהאתרים Hugging Face ו-PyPI. אחר כך הכתוביות עובדות בלי אינטרנט. אפשר להפעיל אותן בערוץ אחד בכל פעם.", "في المرة الأولى لكل لغة يُنزّل الاستوديو ما يلزم للتعرف، {} MB، من موقعي Hugging Face وPyPI. بعدها تعمل الترجمة دون إنترنت. يمكن تشغيلها في قناة واحدة كل مرة.", "The first time for each language, the studio downloads what it needs, {} MB, from the Hugging Face and PyPI sites. After that captions work without the internet. One channel at a time can have them."],
+  captions_get: ["הורדה והפעלה", "تنزيل وتشغيل", "Download and turn on"],
+  captions_loading: ["מוריד: {}%", "جارٍ التنزيل: {}%", "Downloading: {}%"],
+  captions_ready: ["הכתוביות מוכנות", "الترجمة النصية جاهزة", "Captions are ready"], captions_failed: ["הכתוביות לא עובדות כרגע. ננסה שוב בעוד דקה.", "الترجمة النصية لا تعمل الآن. سنحاول مجددًا بعد دقيقة.", "Captions do not work now. It will be tried again in a minute."],
+  captions_slow: ["המחשב לא מספיק לזהות הכול, ולכן חלק מהכתוביות חסרות.", "لا يستطيع الحاسوب التعرف على كل شيء، لذلك ينقص بعض النص.", "This computer cannot keep up, so some of the captions are missing."],
+  captions_unsupported: ["המחשב הזה חלש מדי לכתוביות בשפה הזו. לעברית צריך מעבד עם 2 ליבות לפחות, ולערבית ולאנגלית 4.", "هذا الحاسوب أضعف من أن يدعم الترجمة بهذه اللغة. تحتاج العبرية إلى معالج بنواتين على الأقل، والعربية والإنجليزية إلى أربع.", "This computer is not strong enough for captions in this language. Hebrew needs a processor with at least 2 cores, and Arabic and English need 4."],
+  captions_one: ["ערוץ אחר כבר משתמש בכתוביות. מכבים אותן שם קודם.", "قناة أخرى تستخدم الترجمة النصية. أوقفوها هناك أولًا.", "Another channel has captions. Turn them off there first."],
   slide: ["כשהמצלמה נופלת", "عند انقطاع الكاميرا", "When the camera is lost"],
   slide_on: ["להציג לצופים שקופית", "عرض شريحة للمشاهدين", "Show viewers a slide"],
   slide_text: ["טקסט בשקופית", "نص الشريحة", "Text on the slide"],
@@ -409,6 +420,7 @@ const WORDS = {
     "audio": ["שינוי קול של מצלמה", "تغيير صوت كاميرا", "Changed a camera's sound"],
     "master": ["שינוי העוצמה הכללית", "تغيير المستوى العام", "Changed the master volume"],
     "transition": ["שינוי המעבר", "تغيير الانتقال", "Changed the transition"],
+    "captions": ["כתוביות", "الترجمة النصية", "Captions"], "captions_ready": ["הכתוביות מוכנות", "الترجمة النصية جاهزة", "Captions are ready"], "captions_failed": ["הכתוביות נפלו", "تعطلت الترجمة النصية", "Captions failed"],
     "slide": ["שינוי השקופית", "تغيير الشريحة", "Changed the slide"],
     "delay": ["שינוי השהיית השידור", "تغيير تأخير البث", "Changed the broadcast delay"],
     "discover": ["חיפוש מצלמות ברשת", "البحث عن كاميرات", "Searched for cameras"],
@@ -446,6 +458,7 @@ const WORDS = {
     key: ["מפתח שידור", "مفتاح البث", "Stream key"], platform: ["פלטפורמה", "المنصة", "Platform"],
     server: ["שרת", "الخادم", "Server"], sources: ["מצלמות", "الكاميرات", "Cameras"],
     listed: ["ברשימה", "في القائمة", "In the list"], playing: ["מתנגן", "قيد التشغيل", "Playing"], loop: ["חוזר להתחלה", "يعود إلى البداية", "Starts over"], file: ["קובץ", "ملف", "File"],
+    captions_on: ["כתוביות", "الترجمة النصية", "Captions"], captions_language: ["שפת הדיבור", "لغة الكلام", "Spoken language"],
     slide_on: ["שקופית כשמצלמה נופלת", "شريحة عند انقطاع الكاميرا", "Slide when a camera is lost"], slide_text: ["טקסט השקופית", "نص الشريحة", "Slide text"], delay: ["השהיה בשניות", "التأخير بالثواني", "Delay in seconds"],
     clip: ["קטע", "المقطع", "Clip"], schedule_action: ["פעולה", "الإجراء", "Action"], schedule_target: ["מה או לאן", "ماذا أو إلى أين", "What or where"], schedule_on: ["פעיל", "مفعّل", "On"], schedule_days: ["ימים", "الأيام", "Days"], schedule_time: ["שעה", "الساعة", "Time"],
     recordings_clean: ["מחיקה כשהדיסק מתמלא", "حذف عند امتلاء القرص", "Delete when the disk fills"], recordings_days: ["מחיקה אחרי ימים", "حذف بعد أيام", "Delete after days"],
@@ -569,6 +582,9 @@ const WORDS = {
 const LANGUAGES = { he: "עברית", ar: "العربية", en: "English" };
 // Newest first. Each change: [Hebrew, Arabic, English]
 const NEWS = [
+  { version: "0.12.0", date: "2026-12-23", changes: [
+    ["כתוביות על השידור: מה שאומרים בעברית, בערבית או באנגלית מופיע כטקסט בתמונה, בלי לשלוח את הקול לשום מקום", "ترجمة نصية على البث: ما يُقال بالعبرية أو العربية أو الإنجليزية يظهر نصًا في الصورة دون إرسال الصوت إلى أي مكان", "Captions on air: what is said in Hebrew, Arabic or English appears as text in the picture, and the sound is not sent anywhere"],
+  ] },
   { version: "0.11.0", date: "2026-12-23", changes: [
     ["אולפן ניסיון: מחשב אחד מקבל כל עדכון לילה לפני האחרים, ותקלה בו מדווחת לפני שהגרסה מגיעה לכולם", "استوديو تجريبي: حاسوب واحد يحصل على كل تحديث قبل البقية بليلة، ويُبلَّغ عن أي عطل فيه قبل أن يصل الإصدار إلى الجميع", "Trial studio: one computer gets every update a night before the others, and a fault on it is reported before the version reaches everyone"],
   ] },
