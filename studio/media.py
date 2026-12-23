@@ -243,6 +243,7 @@ class SourceWorker(Supervised):
         self.width, self.height = video["width"], video["height"]
         self.frame = None
         self.frame_time = 0.0
+        self.since = None           # when it connected
         self.private = source.get("private")        # what nobody may see of this camera
         self.sound = sound.Buffer()
         self.has_sound = True       # until ffmpeg says there is no such stream
@@ -319,6 +320,7 @@ class SourceWorker(Supervised):
                     return
                 if self.frame is None:
                     log.info("%s: connected", self.label)
+                    self.since = time.time()
                 # Hidden here, before anything else can use the picture.
                 private = self.private
                 frame = np.frombuffer(bytearray(data) if private else data, np.uint8).reshape(self.height * 3 // 2, self.width)
@@ -327,6 +329,7 @@ class SourceWorker(Supervised):
                 self.error = None
         finally:
             finished.set()
+            self.since = None
             self.frame = None       # show NO SIGNAL now, not a frozen picture
             stop_process(process)
             self.error_reader.join(2)

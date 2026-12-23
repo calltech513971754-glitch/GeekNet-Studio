@@ -5,6 +5,7 @@
 
 import base64
 import contextlib
+import copy
 import functools
 import hashlib
 import http.server
@@ -33,7 +34,7 @@ sys.path[:0] = [str(Path(__file__).parent.parent), str(Path(__file__).parent.par
 import numpy as np
 from PIL import Image
 
-from studio import VERSION, activity, alerts, delay, media, picture, sound, store, support
+from studio import VERSION, activity, alerts, backup, delay, media, picture, sound, store, support
 import network
 import repair
 import updater
@@ -404,7 +405,7 @@ class StudioTest(unittest.TestCase):
         run = {"preview", "cut", "auto", "hide", "audio", "master", "transition", "rotation", "overlays", "slide", "delay",
                "logo", "background", "green", "green-image", "player", "file-set", "file-remove", "destination-start", "destination-stop", "record"}
         viewer, operator = self.as_role("viewer"), self.as_role("operator")
-        manage = {"user-save", "user-remove"}
+        manage = {"user-save", "user-remove", "backup", "restore"}
         for name in set(self.studio.COMMANDS) | manage:
             self.assertEqual(self.request(name, {}, viewer)[0], 403, name)
             if name not in run:
@@ -1398,6 +1399,99 @@ class NetworkTest(unittest.TestCase):
             subprocess.run([sys.executable, "-B", "-m", "studio", "--data", str(folder), *command], check=True, capture_output=True, cwd=Path(__file__).parent.parent)
         with mock.patch.object(network, "DATA", folder):
             self.assertEqual((network.port(), network.server()), (9000, {"port": 9000, "network": False}))
+
+
+class BackupTest(unittest.TestCase):
+    """Everything that a backup holds, on a studio of its own that is not running."""
+
+    def studio(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        studio = Studio(folder.name)
+        studio._start_media()
+        self.addCleanup(studio.close)
+        return studio
+
+    def test_round_trip_to_another_computer(self):
+        first, second = self.studio(), self.studio()
+        first.command("source-save", {"name": "שער", "kind": "rtsp", "url": "rtsp://127.0.0.1:9/x", "user": "viewer", "password": "camera-secret"})
+        source = first.state["sources"][0]["id"]
+        first.command("source-private", {"id": source, "areas": [[0, 0, 0.5, 0.5]], "style": "blur"})
+        first.command("channel-save", {"name": "حدث"})
+        first.command("destination-save", {"name": "YouTube", "platform": "youtube", "key": "abcd-stream-secret"})
+        first.command("audio", {"id": source, "mode": "on", "low": 5})
+        image = io.BytesIO()
+        Image.new("RGBA", (60, 40), (200, 0, 0, 255)).save(image, "PNG")
+        first.command("logo", {"image": base64.b64encode(image.getvalue()).decode()})
+        first.command("preview", {"id": source})
+        first.state["channels"][0]["destinations"][0]["on"] = True
+        data = first.make_backup("a-good-password")
+        for secret in (b"camera-secret", b"abcd-stream-secret", "שער".encode(), b"youtube"):
+            self.assertNotIn(secret, data)
+
+        kept = {"id": "f1", "name": "mine.mp4", "bytes": 5, "seconds": 1, "audio": False, "listed": True}
+        second.state["channels"][0]["library"].append(kept)
+        second.restore(data, "a-good-password")
+        self.assertEqual(second.state["sources"], first.state["sources"])
+        self.assertEqual([channel["name"] for channel in second.state["channels"]], ["ראשי", "حدث"])
+        channel = second.channels["program"]
+        self.assertEqual((channel.state["preview"], channel.audio(source)["low"], channel.state["library"]), (source, 5, [kept]))
+        self.assertEqual((channel.state["destinations"][0]["key"], channel.state["destinations"][0]["on"]), ("abcd-stream-secret", False))
+        self.assertIsNotNone(channel.logo)
+        self.assertIn(source, second.workers)
+        second.command("source-save", {"name": "new", "kind": "test"})
+        numbers = re.findall(r'"id": "([a-z]\d+)"', json.dumps(second.state))
+        self.assertEqual(len(numbers), len(set(numbers)))
+        self.assertEqual(store.Store(second.store.folder).state, second.state)
+
+    def test_what_is_refused(self):
+        studio = self.studio()
+        data, before = studio.make_backup("a-good-password"), copy.deepcopy(studio.state)
+        def refused(code, data, password="a-good-password"):
+            with self.assertRaises(store.Refused) as caught:
+                studio.restore(data, password)
+            self.assertEqual(caught.exception.code, code)
+            self.assertEqual(studio.state, before)
+        refused("backup_wrong_password", data, "a-wrong-password")
+        refused("backup_wrong_password", data[:-1] + bytes([data[-1] ^ 1]))
+        refused("not_a_backup", b"PK" + data)
+        refused("not_a_backup", data[:40])
+        refused("backup_password", data, "short")
+        changes = {"id": "../../x", "url": "file:///etc/passwd"}
+        for key, value in changes.items():
+            state = copy.deepcopy(before)
+            state["sources"] = [{"id": "s1", "name": "a", "kind": "http", "url": "http://127.0.0.1/a", key: value}]
+            with self.assertRaises(store.Refused):
+                studio.restore(backup.pack(studio.store, state, "a-good-password"), "a-good-password")
+        for change in (lambda state: state["channels"][0].update(id="p1/../x"), lambda state: state["channels"][0]["library"].append({"id": "../users.json"}),
+                       lambda state: state["video"].update(encoder="copy"), lambda state: state.update(channels=[]) or state.update(scenes=[{"id": "c1"}]),
+                       lambda state: state["channels"][0]["overlays"].update(lower=None)):
+            state = copy.deepcopy(before)
+            change(state)
+            refused("not_a_backup", backup.pack(studio.store, state, "a-good-password"))
+
+    def test_old_recordings_are_deleted_only_when_asked(self):
+        studio, now = self.studio(), time.time()
+        def make():
+            for path in studio.store.recordings.iterdir():
+                path.unlink()
+            for days in (0, 3, 10, 40):
+                path = studio.store.recordings / f"program-20260101-0000{days:02}.mp4"
+                path.write_bytes(b"x")
+                os.utime(path, (now - days * 86400 - 60,) * 2)
+            (studio.store.recordings / "notes.txt").write_text("mine")
+        def left():
+            return sorted(int(path.stem[-2:]) for path in studio.store.recordings.glob("*.mp4"))
+        for free, wanted, expected in ((1, {"clean": False, "days": 0}, [0, 3, 10, 40]), (10 ** 12, {"clean": True, "days": 0}, [0, 3, 10, 40]),
+                                       (1, {"clean": True, "days": 0}, [0]), (10 ** 12, {"clean": False, "days": 30}, [0, 3, 10]), (1, {"clean": False, "days": 7}, [0, 3])):
+            make()
+            studio.command("recordings", wanted)
+            with mock.patch.object(studio, "_free_bytes", return_value=free):
+                studio._clean_recordings(now)
+            self.assertEqual(left(), expected, wanted)
+            self.assertTrue((studio.store.recordings / "notes.txt").exists())
+        found = studio.condition()
+        self.assertEqual((found["live"], found["memory"]["total"] > 0, 0 <= found["cpu"] <= 100), (0, True, True))
 
 
 class DelayTest(unittest.TestCase):

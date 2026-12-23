@@ -4,6 +4,7 @@ import base64
 import binascii
 import copy
 import io
+import json
 import logging
 import os
 import re
@@ -17,11 +18,12 @@ from urllib.parse import urlsplit
 from PIL import Image
 
 from . import channel as channels
-from . import alerts, delay, media, picture, sound, store
+from . import alerts, backup, delay, media, picture, sound, store
 from .activity import Activity
 from .channel import Channel
 from .store import PLAYER, Refused, choice, flag, number, text
 from .support import Support
+from .system import System
 
 log = logging.getLogger("studio")
 
@@ -30,6 +32,8 @@ MONITOR_SIZE = (640, 360)
 THUMB_FPS = 4
 THUMB_SIZE = (320, 180)
 MIN_FREE_BYTES = 2_000_000_000
+CLEAN_BYTES = 15_000_000_000     # old recordings are deleted until so much is free, if that was asked for
+KEEP_SECONDS = 24 * 3600        # a recording newer than this is never deleted by itself
 MAX_LOGO_SIDE = 2000
 MAX_FILES = 200         # in one channel's library
 RECORDING_NAME = re.compile(r"(program|p\d+)-\d{8}-\d{6}(-\d+)?\.mp4")
@@ -55,6 +59,11 @@ class Studio:
         self.nvenc = None
         self.support = Support(self, folder)
         self.alerts = alerts.Alerts(folder, lambda: self.state["alerts"])
+        self.system = System()
+        self.started = time.time()
+        self.outages = {}                   # source -> when it was lost, in the last day
+        self.pace = (time.monotonic(), 0)   # when the measuring began, and rounds of the program loop since
+        self.fps = None
         self.threads = [threading.Thread(target=target, daemon=True)
                         for target in (self._program_loop, self._monitor_loop, self._care_loop)]
 
@@ -186,6 +195,10 @@ class Studio:
                 for channel, frame, samples in zip(active, frames, mixed):
                     channel.offer(frame, samples)
                 self.drawn = time.monotonic()
+                since, rounds = self.pace
+                self.pace = (since, rounds + 1)
+                if self.drawn - since >= 5:
+                    self.fps, self.pace = round((rounds + 1) / (self.drawn - since), 1), (self.drawn, 0)
             except Exception:       # one bad frame must not end the broadcast
                 log.exception("drawing the program failed")
                 time.sleep(0.2)
@@ -242,8 +255,14 @@ class Studio:
     def _care_loop(self):
         """Watches the disk and reports changes of state as events."""
         self.nvenc = media.encoder_works("h264_nvenc")
-        known = {}
+        known, cleaned = {}, 0.0
         while not self.closing.wait(1):
+            if time.monotonic() - cleaned > 60:
+                cleaned = time.monotonic()
+                try:
+                    self._clean_recordings(time.time())
+                except OSError as error:
+                    log.error("old recordings cannot be deleted: %s", error)
             self.activity.settle()
             with self.lock:
                 status = {("source", key): (worker.status(), None) for key, worker in self.workers.items()}
@@ -255,6 +274,9 @@ class Studio:
                 for (kind, key), (value, channel) in status.items():
                     if value != known.get((kind, key)) and value != "connecting":
                         self.event(f"{kind}_{value}", names.get(key, ""), channel)
+                        if (kind, value) == ("source", "offline") and known.get((kind, key)) == "online":
+                            recent = [moment for moment in self.outages.get(key, []) if moment > time.time() - 86400]
+                            self.outages[key] = [*recent, time.time()][-500:]
                 known = {key: value for key, (value, _) in status.items()}
                 self.alerts.watch({
                     ("camera" if kind == "source" else "stream", key): (
@@ -269,6 +291,23 @@ class Studio:
                     if channel.too_slow():
                         self.event("too_slow", channel=channel)
                         log.warning("the computer is too slow for these video settings")
+
+    def _clean_recordings(self, now):
+        """Deletes the oldest recordings, if an administrator asked for that."""
+        wanted = self.state["recordings"]
+        if not wanted["clean"] and not wanted["days"]:
+            return
+        with self.lock:
+            active = [channel.recorder.path for channel in self.channels.values() if channel.recorder]
+            finished = sorted((path.stat().st_mtime, path) for path in self.store.recordings.iterdir()
+                              if RECORDING_NAME.fullmatch(path.name) and path.is_file() and not path.is_symlink() and path not in active)
+            for ended, path in finished:
+                too_old = wanted["days"] and now - ended > wanted["days"] * 86400
+                too_full = wanted["clean"] and self._free_bytes() < CLEAN_BYTES
+                if now - ended < KEEP_SECONDS or not (too_old or too_full):
+                    break
+                path.unlink()
+                self.event("recording_cleaned", path.name, self.channels.get(path.name.partition("-")[0]))
 
     def _free_bytes(self):
         return shutil.disk_usage(self.store.recordings).free
@@ -302,6 +341,7 @@ class Studio:
                 "video": {**state["video"], "effective_bitrate": self.video["bitrate"],
                           "locked": any(item.busy() for item in self.channels.values())},
                 "nvenc": bool(self.nvenc),
+                "recordings": state["recordings"],
                 "free_gb": round(self._free_bytes() / 1e9),
                 "events": [event for event in self.events if channel and event["channel"] in (None, channel.id)][:50],
                 "alerts": self.alerts.snapshot() if role == "admin" else None,
@@ -312,6 +352,77 @@ class Studio:
             for destination in found["destinations"]:
                 destination["server"] = ""
         return found
+
+    def condition(self):
+        """For the page about the computer and the cameras. Administrators only."""
+        with self.lock:
+            disk, since = shutil.disk_usage(self.store.recordings), time.time() - 86400
+            live = sum(len(channel.destinations) for channel in self.channels.values())
+            return {**self.system.read(),
+                    "disk": {"free": disk.free, "total": disk.total, "recordings": sum(path.stat().st_size for path in self.store.recordings.iterdir() if path.is_file())},
+                    "hour": self.video["bitrate"] * 1000 // 8 * 3600,       # what one recorded hour takes
+                    "studio_up": time.time() - self.started,
+                    "fps": self.fps, "wanted_fps": self.video["fps"],
+                    "needed": live * (self.video["bitrate"] + 128), "live": live,
+                    "destinations": [{"name": item["name"], "channel": self.said(channel), "kbps": channel.destinations[item["id"]].kbps, "status": channel.destinations[item["id"]].status()}
+                                     for channel in self.channels.values() for item in channel.state["destinations"] if item["id"] in channel.destinations],
+                    "cameras": [{"id": item["id"], "name": item["name"], "status": self.workers[item["id"]].status(), "error": self.workers[item["id"]].error,
+                                 "since": self.workers[item["id"]].since, "outages": len(recent := [moment for moment in self.outages.get(item["id"], []) if moment > since]),
+                                 "last": recent[-1] if recent else None} for item in self.state["sources"]]}
+
+    # ------------------------------------------------------------ backup
+
+    def make_backup(self, password, user="", address=""):
+        with self.lock:
+            state = copy.deepcopy(self.state)
+        result = backup.pack(self.store, state, password)
+        self.activity.add(user, "backup", "", (), address)
+        return result
+
+    def restore(self, data, password, user="", address=""):
+        """Every setting is replaced, except users. Files that are already here stay."""
+        state, images = backup.unpack(data, password)
+        images = {name: clean_image(base64.b64encode(image)) for name, image in images.items()}
+        with self.lock:
+            if any(channel.busy() for channel in self.channels.values()):
+                raise Refused("stop_first")
+            self._require_memory(store.video_settings(state), [channel["delay"]["seconds"] for channel in state["channels"]])
+            here = {item["id"]: (item, channel["id"]) for channel in self.state["channels"] for item in channel["library"]}
+            for channel in state["channels"]:
+                channel["library"] = [item for item in channel["library"] if item["id"] in here and here[item["id"]][0]["bytes"] == item["bytes"]]
+                for item in channel["library"]:
+                    del here[item["id"]]
+            for item, owner in here.values():
+                next((channel for channel in state["channels"] if channel["id"] == owner), state["channels"][0])["library"].append(item)
+            for channel in state["channels"]:
+                if channel["player"]["file"] not in [item["id"] for item in channel["library"]]:
+                    channel["player"].update(on=False, file=None)
+            state["next_number"] = max(state["next_number"], self.state["next_number"], *(int(number) for number in re.findall(r'"id": "[a-z](\d+)"', json.dumps(state))), 0) + 1
+            if state["video"]["encoder"] == "h264_nvenc" and not self.nvenc:
+                state["video"]["encoder"] = "libx264"
+            self._stop_media()
+            for channel in self.channels.values():
+                channel.stop_media()
+            for path in self.store.images.iterdir():
+                path.unlink()
+            for name, image in images.items():
+                store.write_private_bytes(self.store.images / name, image)
+            before = dict(self.state["alerts"])
+            self.state.clear()
+            self.state.update(state)
+            for channel in self.state["channels"]:
+                for kind in ("logo", "background", "green"):
+                    if f"{kind}-{channel['id']}.png" not in images:
+                        channel[kind]["version"] = 0
+                        channel[kind].update({"on": False} if kind == "logo" else {})
+            self.channels = {channel["id"]: Channel(self, channel) for channel in self.state["channels"]}
+            self.images, self.outages = {}, {}
+            self._start_media()
+            self.alerts.changed(before)
+            self.store.save()
+            self.activity.add(user, "restore", "", (), address)
+        with self.changed:
+            self.changed.notify_all()
 
     def camera_picture(self, identifier):
         worker = self.workers.get(identifier)
@@ -428,6 +539,8 @@ class Studio:
             return "", {f"slide_{key}": value for key, value in state["slide"].items()}
         if name == "delay":
             return "", {"delay": state["delay"]["seconds"]}
+        if name == "recordings":
+            return "", {"recordings_clean": state[name]["clean"], "recordings_days": state[name]["days"]}
         if name == "hide":
             return "", {"on": state["hidden"]}
         if name == "record":
@@ -887,6 +1000,9 @@ class Studio:
             raise Refused("stop_first")
         path.unlink()
 
+    def _set_recordings(self, request):
+        self.state["recordings"] = {"clean": flag(request.get("clean")), "days": choice(request.get("days"), (0, 7, 14, 30, 90))}
+
     def _set_video(self, request):
         if any(channel.busy() for channel in self.channels.values()):
             raise Refused("stop_first")
@@ -915,6 +1031,7 @@ class Studio:
         "channel-save": _save_channel,
         "channel-remove": _remove_channel,
         "recording-remove": _remove_recording,
+        "recordings": _set_recordings,
         "video": _set_video,
         "source-private": _set_private,
         "alerts": _set_alerts,

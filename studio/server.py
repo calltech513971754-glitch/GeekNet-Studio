@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from . import VERSION
+from . import VERSION, backup
 from .activity import GROUPS
 from .picture import qr_code
 from .store import KEEP, Refused, User, allowed
@@ -302,6 +302,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/camera":
             if self.signed_in("admin"):
                 self.camera(self.query().get("id"))
+        elif path == "/api/system":
+            if self.signed_in("admin"):
+                self.reply(200, self.server.studio.condition())
         elif path == "/api/users":
             if self.signed_in("admin"):
                 self.reply(200, {"users": self.server.sessions.users.list()})
@@ -336,10 +339,10 @@ class Handler(BaseHTTPRequestHandler):
         large = self.path in ("/api/logo", "/api/background", "/api/green-image") and length.isdigit() and int(length) > MAX_BODY
         if large and not self.signed_in("operator"):
             return None
-        report = self.path == "/api/report"
-        if report and not self.signed_in():
+        report, restore = self.path == "/api/report", self.path == "/api/restore"
+        if (report and not self.signed_in()) or (restore and not self.signed_in("admin")):
             return None
-        if not length.isdigit() or int(length) > (MAX_REPORT_BODY if report else MAX_IMAGE_BODY if large else MAX_BODY):
+        if not length.isdigit() or int(length) > (backup.MAX_BYTES if restore else MAX_REPORT_BODY if report else MAX_IMAGE_BODY if large else MAX_BODY):
             return self.refuse(413, "bad_request")
         try:
             request = json.loads(self.rfile.read(int(length)))
@@ -371,6 +374,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {})
             if name in ("report", "report-details", "update"):
                 return self.reply(200, self.support(name, user, request))
+            if name in ("backup", "restore"):
+                return self.backup(name, user, request)
             if name == "recording-play":
                 return self.recording_to_library(user, request)
             if name in ("user-save", "user-remove"):
@@ -466,6 +471,22 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             if path:
                 Path(path).unlink(missing_ok=True)
+
+    def backup(self, name, user, request):
+        if not allowed(user.role, "admin"):
+            raise Refused("not_allowed")
+        studio, address = self.server.studio, self.client_address[0]
+        if name == "backup":
+            data = studio.make_backup(request.get("password"), user.name, address)
+            self.head(200, "application/octet-stream", len(data))
+            self.wfile.write(data)
+            return None
+        try:
+            data = base64.b64decode(request.get("file"), validate=True)
+        except (TypeError, ValueError):
+            raise Refused("not_a_backup") from None
+        studio.restore(data, request.get("password"), user.name, address)
+        return self.reply(200, {})
 
     def recording_to_library(self, user, request):
         studio = self.server.studio

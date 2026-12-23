@@ -245,7 +245,7 @@ textarea:focus { outline: none; border-color: var(--line); box-shadow: 0 0 0 3px
 .page-body > :first-child .heading:first-child, .page-body > .heading:first-child { margin-top: 0; }
 .list, .card { background: var(--surface); border: 1px solid var(--hairline); border-radius: 12px; box-shadow: 0 1px 2px rgb(0 0 0 / .12); }
 .card { padding: 18px 20px; }
-.toolbar + .list { margin-top: 16px; }
+.toolbar + .list, .cleaning { margin-top: 16px; }
 .list { list-style: none; padding: 0; overflow: hidden; }
 .list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 14px; border-bottom: 1px solid var(--wa-div); }
 .list li:last-child { border-bottom: 0; }

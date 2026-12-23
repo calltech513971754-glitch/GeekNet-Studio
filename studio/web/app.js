@@ -1142,7 +1142,17 @@ function outputsPage() {
       !item.active && !item.deleted_channel && button(t("to_files"), async () => { if (await act("recording-play", { name: item.name })) toast(t("file_added", item.name)); }, "", { symbol: "files" }),
       is("admin") && !item.active && button(t("remove"), () => confirmRemove(item.name, "recording-remove", { name: item.name }, loadRecordings), "quiet", { symbol: "remove" })))
       : h("li", { className: "empty" }, t("no_recordings"))),
+    is("admin") && cleaningControls(),
   ];
+}
+
+function cleaningControls() {
+  return part("div", "", () => state.recordings, () => {
+    const clean = h("input", { type: "checkbox", checked: state.recordings.clean, onchange: () => save() });
+    const days = h("select", { onchange: () => save() }, options([[0, t("clean_never")], ...[7, 14, 30, 90].map((value) => [value, t("clean_after", value)])], state.recordings.days));
+    async function save() { await act("recordings", { clean: clean.checked, days: Number(days.value) }); }
+    return h("div", { className: "card cleaning" }, h("label", { className: "check" }, clean, t("clean_full")), field(t("clean_days"), days, t("clean_help")));
+  });
 }
 
 async function loadUsers() {
@@ -1251,7 +1261,7 @@ function reportGroup(action) {
   if (/^channel/.test(action)) return "channels";
   if (/^(file|player)/.test(action)) return "files";
   if (/^(source|scene)/.test(action)) return "cameras";
-  return /^(video|studio-|too_slow|disk_full|settings_damaged|update|fault|alerts)/.test(action) ? "system" : "production";
+  return /^(video|backup|restore|studio-|too_slow|disk_full|settings_damaged|update|fault|alerts)/.test(action) ? "system" : "production";
 }
 
 async function fetchReports(before, limit) {
@@ -1359,6 +1369,90 @@ function passwordDialog() {
     });
 }
 
+// ---------------------------------------------------------------- the computer
+
+const gigabytes = (bytes) => `${(bytes / 1e9).toFixed(bytes < 1e10 ? 1 : 0)} GB`;
+const megabits = (kilobits) => `${(kilobits / 1000).toFixed(1)} Mbps`;
+const howLong = (seconds) => seconds >= 172800 ? t("days_long", Math.floor(seconds / 86400)) : seconds >= 7200 ? t("hours_long", Math.floor(seconds / 3600)) : seconds >= 120 ? t("minutes_long", Math.floor(seconds / 60)) : t("minute_long");
+
+function systemPage() {
+  const box = h("div", { className: "about" }, h("p", { className: "muted" }, t("system_loading")));
+  // what: shown when it is not as it should be.
+  const line = (name, value, what, note) => h("li", {}, h("div", { className: "what" }, h("bdi", {}, name), note && h("div", { className: "muted" }, note)),
+    h("bdi", { className: "numbers" }, value), what !== null && h("span", { className: what ? "error" : "muted" }, what || t("system_good")));
+  function show(found) {
+    const memory = found.memory.used / found.memory.total, full = found.disk.free / found.hour;
+    const slow = found.fps !== null && found.fps < found.wanted_fps * 0.97;
+    const cameras = found.cameras.map((item) => {
+      const online = item.status === "online";
+      return h("li", {}, avatar("sources"), h("div", { className: "what" }, h("bdi", {}, item.name),
+        h("div", { className: "muted" }, item.outages ? t("outages", item.outages) : t("outages_none"), item.last && [" · ", t("outage_last", clockTime(item.last))])),
+      h("span", { className: online ? "muted" : "error" }, online && item.since ? t("connected_for", howLong(found.time - item.since)) : t(item.error && item.status === "offline" ? item.error : item.status)));
+    });
+    box.replaceChildren(
+      h("ul", { className: "list" },
+        line(t("system_cpu"), `${found.cpu}%`, found.cpu > 85 && t("system_busy"), t("system_cores", found.cores)),
+        line(t("system_pace"), found.fps === null ? "–" : `${found.fps} / ${found.wanted_fps}`, slow && t("system_slow"), t("system_pace_help")),
+        line(t("system_memory"), `${gigabytes(found.memory.used)} / ${gigabytes(found.memory.total)}`, memory > 0.9 && t("system_busy")),
+        found.heat !== null && line(t("system_heat"), `${found.heat}°C`, found.heat > 88 && t("system_hot")),
+        line(t("system_disk"), gigabytes(found.disk.free), full < 5 && t("system_full"), t("system_disk_help", howLong(full * 3600))),
+        line(t("system_sent"), megabits(found.sent), found.live > 0 && found.sent < found.needed * 0.7 && t("system_upload"), found.live ? t("system_needed", megabits(found.needed)) : t("system_not_live")),
+        line(t("system_received"), megabits(found.received), null),
+        line(t("system_up"), howLong(found.up), null, t("system_studio_up", howLong(found.studio_up)))),
+      ...(found.destinations.length ? [heading(t("destinations")), h("ul", { className: "list" }, found.destinations.map((item) => h("li", {}, avatar("outputs"),
+        h("div", { className: "what" }, h("bdi", {}, item.name), item.channel && h("div", { className: "muted" }, h("bdi", {}, item.channel))),
+        h("bdi", { className: "numbers" }, megabits(item.kbps)), h("span", { className: item.status === "live" ? "muted" : "error" }, t(item.status)))))] : []),
+      heading(t("sources")), h("ul", { className: "list" }, cameras.length ? cameras : h("li", { className: "empty" }, t("no_sources"))));
+  }
+  (async () => {
+    await null;     // the page is built first, and only then is the box on it
+    while (box.isConnected) {
+      try {
+        const found = await (await fetch("/api/system")).json();
+        if (found.memory) show({ ...found, time: Date.now() / 1000 });
+      } catch { /* the page already says that the connection is lost */ }
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  })();
+  return box;
+}
+
+function backupPage() {
+  const password = (autocomplete) => h("input", { type: "password", required: true, minLength: 10, maxLength: 200, autocomplete });
+  const first = password("new-password"), second = password("new-password"), error = h("p", { className: "error", role: "alert" });
+  const save = h("form", { className: "card", onsubmit: async (event) => {
+    event.preventDefault();
+    error.textContent = "";
+    if (first.value !== second.value) { error.textContent = t("backup_different"); return; }
+    try {
+      const response = await fetch("/api/backup", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: first.value }) });
+      if (!response.ok) throw new Error(t((await response.json()).error));
+      const address = URL.createObjectURL(await response.blob());
+      h("a", { href: address, download: `geeknet-studio-${new Date().toLocaleDateString("sv")}.backup` }).click();
+      setTimeout(() => URL.revokeObjectURL(address), 60000);
+      first.value = second.value = "";
+      toast(t("backup_saved"));
+    } catch (problem) { error.textContent = problem.message; }
+  } }, h("div", { className: "row" }, field(t("backup_password"), first, t("backup_password_help")), field(t("backup_again"), second)), error,
+  h("div", { className: "actions" }, h("button", { type: "submit", className: "main" }, icon("download"), t("backup_download"))));
+  const file = h("input", { type: "file", accept: ".backup", hidden: true, onchange: () => {
+    const chosen = file.files[0];
+    file.value = "";
+    if (!chosen) return;
+    const old = password("off");
+    dialog(t("restore_question"), [h("p", {}, t("restore_help")), h("p", { className: "muted" }, h("bdi", {}, chosen.name)), field(t("backup_password"), old)], t("restore_now"), async () => {
+      const data = await new Promise((resolve, reject) => {
+        const reader = Object.assign(new FileReader(), { onload: () => resolve(reader.result.split(",")[1] ?? ""), onerror: () => reject(new Error(t("not_a_backup"))) });
+        reader.readAsDataURL(chosen);
+      });
+      await post("restore", { file: data, password: old.value });
+      toast(t("restored"));
+    }, true);
+  } });
+  return h("div", { className: "about" }, h("p", {}, t("backup_help")), save, heading(t("restore")), h("p", { className: "muted" }, t("restore_about")),
+    h("div", { className: "actions" }, button(t("restore_choose"), () => file.click(), "", { symbol: "upload" }), file));
+}
+
 const SETTINGS = {
   theme: ["picture", () => themePicker()],
   language: ["language", () => languagePicker(draw)],
@@ -1367,6 +1461,8 @@ const SETTINGS = {
     button(t("change_password"), passwordDialog, "", { symbol: "password" })))],
   picture_quality: ["production", videoSettings, "admin"],
   alerts: ["alerts", alertsPage, "admin"],
+  system: ["system", systemPage, "admin"],
+  backup: ["download", backupPage, "admin"],
   about: ["news", aboutPage],
   events: ["events", () => part("ul", "list", () => state.events, () => state.events.map((event) =>
     h("li", {}, h("span", { className: "muted numbers ltr" }, clockTime(event.time)), h("span", {}, t(event.code, event.name)))))],

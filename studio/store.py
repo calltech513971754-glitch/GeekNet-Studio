@@ -37,6 +37,7 @@ DEFAULTS = {
     "next_number": 1,
     "sources": [], "scenes": [], "channels": [],
     "video": {"height": 720, "fps": 30, "bitrate": 0, "encoder": "libx264"},
+    "recordings": {"clean": False, "days": 0},      # delete old ones when the disk fills, and after so many days (0: never)
     "alerts": {"on": False, "topic": "", "cameras": True, "streams": True, "computer": True, "seconds": 30, "language": "he"},
 }
 CHANNEL_DEFAULTS = {
