@@ -82,9 +82,15 @@ def console_text():
         return ""
 
 
+def read(prompt):
+    # input() would write the prompt to the error output, which is the journal at the first start.
+    print(prompt, end="", flush=True)
+    return input().strip()
+
+
 def ask(question, default, check, help_text):
     while True:
-        answer = input(f"  {question} [{default}]: ").strip() or str(default)
+        answer = read(f"  {question} [{default}]: ") or str(default)
         value = check(answer)
         if value is not None and value is not False:
             return value
@@ -233,7 +239,7 @@ def main():
         choose_port()
         show()
         if first:
-            input("  Press Enter to finish. ")
+            read("  Press Enter to finish. ")
     except (KeyboardInterrupt, EOFError):
         print()
         if not first:

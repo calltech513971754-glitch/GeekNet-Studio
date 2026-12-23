@@ -136,7 +136,7 @@ def main():
     computer = Computer(folder, "-nic", f"user,hostfwd=tcp:127.0.0.1:{PORT}-:8480,hostfwd=tcp:127.0.0.1:{OTHER_PORT}-:9000", bios=bios)
     computer.wait_for(PORT, 300 * patience)
     time.sleep(20 * patience)
-    computer.picture("first-screen")
+    computer.show("first-screen")
     # The first screen: a fixed address, the one it has now, with everything as suggested, and port 9000.
     for keys in (["2"], [], [], [], ["9", "0", "0", "0"]):
         computer.press(*keys, "ret")

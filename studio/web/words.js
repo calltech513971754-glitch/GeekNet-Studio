@@ -438,6 +438,9 @@ const WORDS = {
 const LANGUAGES = { he: "עברית", ar: "العربية", en: "English" };
 // Newest first. Each change: [Hebrew, Arabic, English]
 const NEWS = [
+  { version: "0.6.1", date: "2026-12-23", changes: [
+    ["תוקן: בהפעלה הראשונה, השאלות על הכתובת והפורט לא הופיעו על מסך המחשב", "إصلاح: عند التشغيل الأول لم تظهر أسئلة العنوان والمنفذ على شاشة الحاسوب", "Fixed: at the first start, the questions about the address and the port were missing from the computer's screen"],
+  ] },
   { version: "0.6.0", date: "2026-12-23", changes: [
     ["עדכונים אוטומטיים: גרסה חדשה מותקנת לבד בלילה, ואם היא לא עובדת הקודמת חוזרת", "تحديثات تلقائية: يُثبّت الإصدار الجديد وحده ليلًا، وإذا لم يعمل يعود السابق", "Automatic updates: a new version installs itself at night, and the previous one returns if it does not work"],
     ["דיווח על תקלה מתוך האולפן, עם תמונה ופרטים טכניים", "الإبلاغ عن عطل من داخل الاستوديو، مع صورة وتفاصيل تقنية", "Report a fault from inside the studio, with a picture and technical details"],

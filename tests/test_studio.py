@@ -4,6 +4,7 @@
 """
 
 import base64
+import contextlib
 import functools
 import hashlib
 import http.server
@@ -1203,6 +1204,12 @@ class NetworkTest(unittest.TestCase):
         self.assertEqual(list(map(str, network.addresses_in("1.1.1.1, 8.8.8.8"))), ["1.1.1.1", "8.8.8.8"])
         self.assertIsNone(network.addresses_in("1.1.1.1, x"))
         self.assertEqual([network.port_in(text) for text in ("8480", "443", "70000", "x")], [8480, None, None, None])
+
+    def test_the_question_is_on_the_screen(self):
+        with mock.patch("builtins.input", side_effect=["x", ""]) as typed, contextlib.redirect_stdout(io.StringIO()) as screen:
+            self.assertEqual(network.ask("Port", 8480, network.port_in, "A number."), 8480)
+        self.assertEqual(screen.getvalue(), "  Port [8480]:   A number.\n  Port [8480]: ")
+        typed.assert_called_with()          # a prompt given to input() goes to the journal at the first start
 
     def test_the_port_is_kept_beside_the_other_choice(self):
         folder = Path(tempfile.mkdtemp())
