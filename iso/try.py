@@ -5,6 +5,7 @@ that the studio answers and that the screen shows its address and code.
 
 It uses KVM when there is one. Pictures of the screen are kept in FOLDER."""
 
+import base64
 import json
 import os
 import re
@@ -19,6 +20,9 @@ from pathlib import Path
 
 PORT = 18480
 ANSWERS = """
+  # What went wrong is written to the serial port, which this program reads.
+  error-commands:
+    - sh -c 'tail -c 6000 /var/log/installer/curtin-install.log /var/log/installer/subiquity-server-debug.log > /dev/ttyS0; echo THE-INSTALLATION-FAILED > /dev/ttyS0'
   identity: {hostname: studio, username: studio, password: "$6$test1234$PUUDe0jOSUkYxlbqWRf6vbMVGU2AfU1f60KQFAF9v/k2FdgjdY06aAXRLcZCdHcWZkN.W8x0T2Xam5JENHDLB/"}
 """
 
@@ -96,11 +100,15 @@ def main():
     started = time.monotonic()
     while computer.process.poll() is None:
         passed = time.monotonic() - started
-        if passed > 1800 * patience:
+        if passed > 900 * patience:
             computer.picture("stuck")
             computer.process.kill()
+            print("the last screen, as a PNG in base64:", base64.b64encode((folder / "stuck.png").read_bytes()).decode())
             sys.exit("the installation did not end")
         time.sleep(20)
+        if "THE-INSTALLATION-FAILED" in (serial := (folder / "serial.txt").read_text(errors="replace")):
+            computer.process.kill()
+            sys.exit(serial[-14000:])
         if computer.process.poll() is None:
             try:
                 computer.picture(f"install-{int(passed) // 60:03}")
