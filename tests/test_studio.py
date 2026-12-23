@@ -1223,7 +1223,7 @@ class UpdaterTest(unittest.TestCase):
             (self.root / name).mkdir(parents=True)
         self.calls, self.healthy = [], True
         for name, value in {"HOME": self.root / "home", "DATA": self.root / "data", "STATUS": self.root / "status" / "status.json",
-                            "UNITS": self.root / "units", "COMMAND": self.root / "command", "NETWORK_COMMAND": self.root / "command2", "ISSUE": self.root / "issue" / "x.issue",
+                            "UNITS": self.root / "units", "COMMAND": self.root / "command", "NETWORK_COMMAND": self.root / "command2", "OWNER": f"{os.getuid()}:{os.getgid()}", "ISSUE": self.root / "issue" / "x.issue",
                             "START_SECONDS": 0, "STEADY_SECONDS": 0, "install_packages": lambda source: None,
                             "systemctl": lambda *words: self.calls.append(words), "as_studio": lambda *words: updater.run(*words),
                             "fetch": lambda name, limit: self.release[name],

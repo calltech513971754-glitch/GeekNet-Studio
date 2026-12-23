@@ -28,7 +28,7 @@ UNITS = Path("/etc/systemd/system")
 COMMAND = Path("/usr/local/bin/geeknet-studio")
 NETWORK_COMMAND = Path("/usr/local/bin/geeknet-network")
 ISSUE = Path("/etc/issue.d/geeknet-studio.issue")
-USER = "geeknet-studio"
+USER, OWNER = "geeknet-studio", "root:root"         # who runs the studio, and who owns its program
 SERVICE, WATCHER = "geeknet-studio.service", "geeknet-studio-update.path"
 RELEASE = "https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/latest/download/"
 PACKAGE = "geeknet-studio.tar.gz"
@@ -128,7 +128,7 @@ def store(source):
     coming.mkdir()
     for name in ("studio", "system"):
         shutil.copytree(source / name, coming / name, ignore=shutil.ignore_patterns("__pycache__"))
-    run("chown", "-R", "root:root", str(coming))
+    run("chown", "-R", OWNER, str(coming))
     run("chmod", "-R", "u=rwX,go=rX", str(coming))
     shutil.rmtree(target, ignore_errors=True)
     coming.rename(target)
