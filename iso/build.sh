@@ -14,7 +14,9 @@ LIMIT=2147483648        # GitHub takes files smaller than 2 GiB
 
 output=$(realpath "$1")
 here=$(cd "$(dirname "$0")" && pwd)
-work=$(realpath "${2:-$(mktemp -d)}")
+work=${2:-$(mktemp -d)}
+mkdir -p "$work"
+work=$(realpath "$work")
 live=ubuntu-server-minimal.ubuntu-server.installer.squashfs
 cd "$work"
 
@@ -46,7 +48,8 @@ cp -r "$here/../install.sh" "$here/../studio" "$here/../system" disc/geeknet/gee
 find disc/geeknet -name __pycache__ -prune -exec rm -r {} +
 cp "$here/setup.sh" disc/geeknet/
 mv apt/cache/archives/*.deb disc/geeknet/debs/
-(cd disc/geeknet/debs && dpkg-scanpackages --multiversion . > Packages 2>/dev/null)
+# Not named Packages, or Ubuntu's installer finds it and adds the folder to its own sources.
+(cd disc/geeknet/debs && dpkg-scanpackages --multiversion . > ../debs.index 2>/dev/null)
 
 # ---------------------------------------------------------------- smaller than Ubuntu's own disc
 

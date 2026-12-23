@@ -27,7 +27,7 @@ jobs:
       - name: Build
         run: |
           sudo iso/build.sh "$PWD/geeknet-studio.iso" /mnt/disc
-          sudo chown "$USER" geeknet-studio.iso
+          sudo chown "$USER" geeknet-studio.iso /mnt/disc
           sha256sum geeknet-studio.iso > geeknet-studio.iso.sha256
       - name: Install from it on an empty computer
         run: |

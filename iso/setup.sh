@@ -7,7 +7,10 @@ packages=$(cat "$disc/geeknet-studio/system/packages.txt")
 
 # The packages lie next to this file, on the same disc, so the disc itself is what is trusted.
 list=$(mktemp -d)
-echo "deb [trusted=yes] file:$disc/debs ./" > "$list/sources.list"
+mkdir "$list/debs"
+ln -s "$disc"/debs/*.deb "$list/debs/"
+cp "$disc/debs.index" "$list/debs/Packages"
+echo "deb [trusted=yes] file:$list/debs ./" > "$list/sources.list"
 offline() {
     apt-get -o Dir::Etc::sourcelist="$list/sources.list" -o Dir::Etc::sourceparts=/dev/null \
         -o Dir::State::lists="$list" -o APT::Sandbox::User=root "$@"
