@@ -18,6 +18,8 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $(cat system/packages.txt)
+      - name: Keep the test studios away from the makers' servers
+        run: grep -oh "https://[a-z0-9.-]*workers\.dev" studio/*.py | sort -u | sed "s,https://,0.0.0.0 ," | sudo tee -a /etc/hosts
       - run: /usr/bin/python3 -B -m unittest discover -s tests -v
       - name: Install, update, and go back from a broken update
         run: sudo bash tests/update.sh
