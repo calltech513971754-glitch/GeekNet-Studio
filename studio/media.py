@@ -222,6 +222,8 @@ def examine(path):
 
 def input_arguments(source, video):
     """The input, and where its sound is."""
+    if source["kind"] == "guest":        # guests.py brings it
+        return [], None
     if source["kind"] == "test":
         pattern = TEST_PATTERNS[source["number"] % len(TEST_PATTERNS)]
         return ["-re", "-f", "lavfi", "-i",

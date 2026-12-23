@@ -106,7 +106,9 @@ def _check(state):
     sources = ids(state["sources"], "s")
     for source in state["sources"]:
         store.text(source["name"], 80, "bad_name")
-        if source["kind"] != "test":
+        if source["kind"] == "guest":       # one link belongs to one studio
+            source.update(url=guests.NOWHERE, room=guests.new_room())
+        elif source["kind"] != "test":
             source["url"] = store.source_url({"kind": source["kind"], "url": source["url"]})
         if source.get("private"):
             source["private"] = store.private_areas(source["private"])

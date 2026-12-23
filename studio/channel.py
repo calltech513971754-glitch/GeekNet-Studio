@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import media, picture, sound, store
+from . import guests, media, picture, sound, store
 from .store import PLAYER
 
 log = logging.getLogger("studio")
@@ -37,6 +37,8 @@ class Channel:
         self.frame = None                   # the newest Program picture, or None while nobody needs it
         self.mixer = sound.Mixer()
         self.levels = {}
+        self.mixed = None                   # what the last piece of Program's sound was made of
+        self.returns = {}                   # guest -> the mixer of what they hear
         self.listeners = []
         self.viewers = 0
         self.encoder = None
@@ -191,7 +193,7 @@ class Channel:
 
     def draw(self, now):
         """The Program picture. Nothing is drawn while nobody watches, streams or records."""
-        if not self.viewers and not self.encoder.wanted.is_set():
+        if not self.viewers and not self.encoder.wanted.is_set() and not self.guests():
             return None
         width, height = self.studio.video["width"], self.studio.video["height"]
         if self.state["hidden"]:
@@ -270,7 +272,20 @@ class Channel:
             inputs[source] = (block, sound.amplitude(audio["volume"]), share, sound.settings(audio))
         master = self.state["master"]
         silent = self.state["hidden"] or master["muted"]
-        return self.mixer.mix(samples, inputs, 0.0 if silent else sound.amplitude(master["volume"]), sound.settings(master))
+        self.mixed = inputs, 0.0 if silent else sound.amplitude(master["volume"]), sound.settings(master)
+        return self.mixer.mix(samples, *self.mixed)
+
+    def guests(self):
+        """The remote guests who see and hear this channel's Program."""
+        return [(identifier, worker) for identifier, worker in self.studio.workers.items() if isinstance(worker, guests.Guest) and worker.follows(self.id)]
+
+    def for_guests(self, samples):
+        """What each of them hears: everything except their own voice, which would come back as an echo."""
+        inputs, master, equalizer = self.mixed
+        present = dict(self.guests())
+        self.returns = {identifier: self.returns.get(identifier) or sound.Mixer() for identifier in present}
+        return [(present[identifier], mixer.mix(samples, {name: item for name, item in inputs.items() if name != identifier}, master, equalizer),
+                 self.shows(identifier) and not self.state["hidden"]) for identifier, mixer in self.returns.items()]
 
     # ------------------------------------------------------------ switching
 

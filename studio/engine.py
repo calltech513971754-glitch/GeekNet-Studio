@@ -19,9 +19,10 @@ from urllib.parse import urlsplit
 from PIL import Image
 
 from . import channel as channels
-from . import alerts, backup, captions, clips, delay, discover, media, picture, schedule, sound, store
+from . import alerts, backup, captions, clips, delay, discover, guests, media, picture, schedule, sound, store
 from .activity import Activity
 from .channel import Channel
+from .office import Office
 from .store import PLAYER, Refused, choice, flag, number, text
 from .support import Support
 from .system import System
@@ -60,6 +61,7 @@ class Studio:
         self.changed = threading.Condition()
         self.nvenc = None
         self.support = Support(self, folder)
+        self.office = Office(self)
         self.alerts = alerts.Alerts(folder, lambda: self.state["alerts"])
         self.captions = captions.Captions(folder, lambda code: self.event(code, channel=self.channels.get(self.captions.owner)))
         self.system = System()
@@ -67,6 +69,7 @@ class Studio:
         self.finding = threading.Lock()
         self.clip = {"making": False, "name": None, "channel": None}
         self.minute = int(time.time() // 60) - 1        # the last one whose schedule was carried out
+        self.asked = set()                  # guests who wait, and were announced
         self.outages = {}                   # source -> when it was lost, in the last day
         self.pace = (time.monotonic(), 0)   # when the measuring began, and rounds of the program loop since
         self.fps = None
@@ -84,6 +87,7 @@ class Studio:
             for channel in self.channels.values():
                 channel.resume()
         self.support.start()
+        self.office.start()
         self.alerts.start()
 
     def healthy(self):
@@ -104,6 +108,7 @@ class Studio:
     def close(self):
         self.closing.set()
         self.support.close()
+        self.office.close()
         self.alerts.close()
         self.captions.close()
         with self.lock:
@@ -117,7 +122,7 @@ class Studio:
         self.activity.add("", "studio-stop")
 
     def _start_worker(self, source):
-        worker = media.SourceWorker(source, self.video)
+        worker = guests.Guest(source, self.video, self.support.number, self.office.key()) if source["kind"] == "guest" else media.SourceWorker(source, self.video)
         self.workers[source["id"]] = worker
         worker.start()
 
@@ -197,10 +202,13 @@ class Studio:
                     for channel in active:
                         channel.advance(now)
                     mixed = [channel.mix(now, blocks, samples) for channel in active]
+                    back = [channel.for_guests(samples) for channel in active]
                     frames = [active[0].draw(now)] if len(active) == 1 else \
                         list(self.drawing.map(lambda channel: channel.draw(now), active))
-                for channel, frame, samples in zip(active, frames, mixed):
+                for channel, frame, samples, following in zip(active, frames, mixed, back):
                     channel.offer(frame, samples)
+                    for guest, heard, on_air in following:
+                        guest.give(channel.frame, heard, on_air)
                 self.drawn = time.monotonic()
                 since, rounds = self.pace
                 self.pace = (since, rounds + 1)
@@ -280,7 +288,7 @@ class Studio:
                     status |= {("destination", key): (item.status(), channel)
                                for key, item in channel.destinations.items()}
                 for (kind, key), (value, channel) in status.items():
-                    if value != known.get((kind, key)) and value != "connecting":
+                    if value != known.get((kind, key)) and value not in ("connecting", "waiting"):
                         self.event(f"{kind}_{value}", names.get(key, ""), channel)
                         if (kind, value) == ("source", "offline") and known.get((kind, key)) == "online":
                             recent = [moment for moment in self.outages.get(key, []) if moment > time.time() - 86400]
@@ -290,7 +298,12 @@ class Studio:
                     ("camera" if kind == "source" else "stream", key): (
                         value in ("online", "live"), names.get(key, "") + (f" ({self.said(channel)})" if self.said(channel) else ""))
                     for (kind, key), (value, channel) in status.items()})
-                full = self._free_bytes() < MIN_FREE_BYTES
+                asking = {(key, guest): name for key, worker in self.workers.items() if isinstance(worker, guests.Guest)
+                          for guest, name in list(worker.waiting.items())}
+                for key in asking.keys() - self.asked:
+                    self.event("guest_waiting", f"{asking[key]} ({names.get(key[0], '')})")
+                self.asked = set(asking)
+                full = self.disk_is_full()
                 for channel in self.channels.values():
                     if channel.recorder and full:
                         channel.stop_recording()
@@ -351,6 +364,9 @@ class Studio:
                 path.unlink()
                 self.event("recording_cleaned", path.name, self.channels.get(path.name.partition("-")[0]))
 
+    def disk_is_full(self):
+        return self._free_bytes() < MIN_FREE_BYTES
+
     def _free_bytes(self):
         return shutil.disk_usage(self.store.recordings).free
 
@@ -372,7 +388,8 @@ class Studio:
             for source in state["sources"] if channel else []:
                 worker = self.workers[source["id"]]
                 sources.append({**store.public_source(source), "audio": channel.audio(source["id"]),
-                                "status": worker.status(), "error": worker.error, "has_sound": worker.has_sound})
+                                "status": worker.status(), "error": worker.error, "has_sound": worker.has_sound,
+                                **({"guest": {**worker.snapshot(), "link": guests.link(source)}} if isinstance(worker, guests.Guest) and store.allowed(role, "operator") else {})})
             mine = channel.snapshot() if channel else {
                 **store.CHANNEL_DEFAULTS, "channel": None, "recording": {"on": False, "since": None}}
             mine.pop("audio", None)
@@ -474,7 +491,7 @@ class Studio:
         if not self.finding.acquire(blocking=False):
             raise Refused("busy")
         try:
-            known = {urlsplit(source["url"]).hostname for source in self.state["sources"] if source["kind"] != "test"}
+            known = {urlsplit(source["url"]).hostname for source in self.state["sources"] if source["kind"] not in ("test", "guest")}
             return discover.find(known)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             log.error("looking for cameras failed: %s", error)
@@ -566,6 +583,14 @@ class Studio:
             if kind == "scene":
                 values["sources"] = ", ".join(names.get(member, "") for member in item["sources"])
             return item["name"], values
+        if name == "guest":
+            source = self.find("sources", request.get("id"))
+            worker = source and self.workers.get(source["id"])
+            if not isinstance(worker, guests.Guest):
+                return "", {}
+            found = worker.snapshot()
+            who = next((item["name"] for item in found["waiting"] if item["id"] == request.get("guest")), found["name"])
+            return f"{who} ({source['name']})" if who and request.get("action") != "new-link" else source["name"], {}
         if kind == "file":
             item = channel.file(request.get("id"))
             return (item["name"], {"listed": item["listed"]}) if item else ("", {})
@@ -628,7 +653,9 @@ class Studio:
         changes = [[key, *((None, None) if key in self.UNSEEN_FIELDS else (old.get(key), new.get(key)))]
                    for key in {**old, **new} if (old.get(key) or None) != (new.get(key) or None)]
         action = name
-        if name.endswith("-remove"):
+        if name == "guest":
+            action = f"guest-{request['action']}"
+        elif name.endswith("-remove"):
             changes = []
         elif not changes:
             return
@@ -981,16 +1008,18 @@ class Studio:
 
     def _save_source(self, request):
         name = text(request.get("name"), 80, "bad_name")
-        kind = choice(request.get("kind"), ("rtsp", "http", "test"))
+        kind = choice(request.get("kind"), ("rtsp", "http", "test", "guest"))
         existing = self._require("sources", request["id"]) if request.get("id") else None
         if not existing and len(self.state["sources"]) >= 36:
             raise Refused("too_many")
         fields = {"name": name, "kind": kind}
-        if kind != "test":
+        if kind == "guest":
+            fields.update(url=guests.NOWHERE, room=existing["room"] if existing and "room" in existing else guests.new_room())
+        elif kind != "test":
             fields["url"] = store.source_url(request, existing.get("url") if existing else None)
         if existing:
             same_place = (kind, fields.get("url")) == (existing["kind"], existing.get("url"))
-            for key in ("name", "kind", "url"):
+            for key in ("name", "kind", "url", "room"):
                 existing.pop(key, None)
             existing.update(fields)
             if same_place:      # a new name must not interrupt the picture
@@ -1008,6 +1037,24 @@ class Studio:
                 channel["program"] = identifier
             elif not channel["preview"]:
                 channel["preview"] = identifier
+
+    def _guest(self, channel, request):
+        """A producer lets in or refuses whoever opened the link, ends the call, or replaces the link."""
+        source = self._require("sources", request.get("id"))
+        worker = self.workers[source["id"]]
+        if not isinstance(worker, guests.Guest):
+            raise Refused("not_found")
+        action = choice(request.get("action"), ("admit", "refuse", "end", "new-link"))
+        if action == "admit":
+            return {"name": worker.admit(request.get("guest"), channel.id)}
+        if action == "refuse":
+            return {"name": worker.refuse(request.get("guest"))}
+        if action == "end":
+            return {"name": worker.hang_up()}
+        source["room"] = guests.new_room()
+        self.workers.pop(source["id"]).close(wait=False)
+        self._start_worker(source)
+        return {}
 
     def _set_private(self, request):
         """The areas that are hidden in every use of this camera. All of them, each time."""
@@ -1182,6 +1229,7 @@ class Studio:
     }
     CHANNEL_COMMANDS = {
         "preview": _preview,
+        "guest": _guest,
         "cut": lambda self, channel, request: self._take(channel, True),
         "auto": lambda self, channel, request: self._take(channel, False),
         "hide": _hide,

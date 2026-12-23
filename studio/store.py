@@ -168,7 +168,7 @@ def private_areas(request):
 def public_source(source):
     result = {key: source[key] for key in ("id", "name", "kind")}
     result["private"] = source.get("private")
-    if source["kind"] != "test":
+    if source["kind"] not in ("test", "guest"):
         parts = urlsplit(source["url"])
         result["url"] = urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
         result["user"] = unquote(parts.username or "")

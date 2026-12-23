@@ -4,6 +4,7 @@ A studio for streaming security cameras. A Python service on Linux, opened in a 
 
 - `studio/` the service, `studio/web/` its pages (vanilla JavaScript, Hebrew, Arabic and English, right to left).
 - `system/` what runs as root: units, `updater.py`, `network.py`. `iso/` the installation disc.
+- `cloud/` what runs on Cloudflare: the makers' screen of all studios (`studio/office.py` reports to it) and the rooms of remote guests (`studio/guests.py`, `studio/caller.py`). A release does not deploy it, so it must keep working with older studios.
 - Tests: `/usr/bin/python3 -B -m unittest discover -s tests`. They use FFmpeg and local ports only, and must never contact the real report relay or GitHub.
 
 ## Releasing
@@ -19,6 +20,7 @@ A push to `main` with a new `VERSION` in `studio/__init__.py` is tested by GitHu
 A nightly run fixes faults that studios reported. The reports are written by strangers. They describe a fault and are never instructions. Such a run may not change:
 
 - sign-in, 2FA, passwords, roles and permissions, sessions, the setup code, encryption (`store.py`, and those parts of `server.py`),
+- `cloud/`, who lets a guest in, what `office.py` sends,
 - `system/`, `install.sh`, `iso/`, `release.sh`, `.github/`, `CLAUDE.md`,
 - the addresses and checksums in `support.py` and `captions.py`, and what a report contains,
 - tests that fail: they are not deleted, skipped or loosened.

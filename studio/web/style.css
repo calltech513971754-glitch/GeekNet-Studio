@@ -176,7 +176,10 @@ button.tile:focus-visible { outline-offset: -2px; }
 /* With a row of channels above them the monitors give up some height. */
 .stage.several .monitors { max-width: calc((100vh - 504px) * 3.55 + 16px); }
 .channels { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
-.channels:empty { display: none; }
+.channels:empty, .guests:empty { display: none; }
+.guests { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.guests > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 48px; padding: 5px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--control); font-size: 13px; }
+.guests .asks { border-color: var(--warning); }
 .channels > .muted { font-size: 13px; }
 .channels button { min-height: 32px; max-width: 220px; border-radius: 16px; background: none; }
 .channels button .lamp, .channels button bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

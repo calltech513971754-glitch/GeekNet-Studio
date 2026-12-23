@@ -14,7 +14,7 @@ MERGE_SECONDS = 2           # a slider sends many values; only the first and las
 GROUPS = {
     "people": ("sign-in", "sign-in-failed", "sign-out", "password", "user-", "denied"),
     "broadcast": ("destination", "record", "clip", "schedule"),
-    "cameras": ("source", "scene", "discover"),
+    "cameras": ("source", "scene", "discover", "guest"),
     "channels": ("channel",),
     "files": ("file", "player"),
     "production": ("preview", "cut", "auto", "hide", "show", "audio", "master", "transition",

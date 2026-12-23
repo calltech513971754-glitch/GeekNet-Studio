@@ -37,7 +37,7 @@ NIGHT = range(3, 5)             # local hours in which an update may start by it
 TRIAL_SECONDS = 20 * 3600       # trial studios install a version one night before the others
 LONGEST_WAIT = 3 * 86400        # but new versions every day do not keep the others waiting for ever
 KEPT_REPORTS = 50
-SETTINGS = ("automatic_reports", "automatic_updates", "interrupt", "trial")
+SETTINGS = ("automatic_reports", "automatic_updates", "interrupt", "trial", "office")
 LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"        # without I, L, O and U, which are misread
 
 
@@ -93,7 +93,7 @@ class Support:
             saved = read_json(self.path, {})
         except ValueError:
             saved = {}
-        self.state = {"number": new_number(), "automatic_reports": True, "automatic_updates": True, "interrupt": False, "trial": False, "found": None,
+        self.state = {"number": new_number(), "automatic_reports": True, "automatic_updates": True, "interrupt": False, "trial": False, "office": True, "found": None,
                       "reports": [], "times": [], "seen": {}, **(saved if isinstance(saved, dict) else {})}
         self.available = None           # a newer version that can be installed
         self.update_error = None
@@ -353,6 +353,7 @@ class Support:
         with self.lock:
             self._save()
         self.wake.set()
+        self.studio.office.changed()
 
     def snapshot(self, user, admin):
         """Everyone sees the studio's number and their own reports; administrators see all of them."""
@@ -364,6 +365,7 @@ class Support:
         if admin:
             result.update({key: self.state[key] for key in SETTINGS}, waiting=self.waiting(),
                           available=self.available, checked=self.checked, error=self.update_error, failed=self.failed(),
-                          installing=bool(self.installing), service=self.can_install())
+                          installing=bool(self.installing), service=self.can_install(),
+                          office_seen=self.studio.office.answered, approved=self.studio.office.approved)
         return result
 

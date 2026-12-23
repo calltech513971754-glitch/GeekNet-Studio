@@ -70,6 +70,15 @@ const GUIDE = [
       ["**סיום שידור** עוצר. סגירת הדפדפן לא עוצרת את השידור.", "**إنهاء البث** يوقفه. إغلاق المتصفح لا يوقف البث.", "**Stop streaming** ends it. Closing the browser does not."],
     ],
     tip: ["בפעם הראשונה בוחרים ביוטיוב Private או Unlisted, כדי לבדוק לפני שכולם רואים.", "في المرة الأولى اختاروا في يوتيوب Private أو Unlisted للتجربة قبل أن يرى الجميع.", "The first time, choose Private or Unlisted on YouTube, to check before everyone can see."] },
+  { symbol: "guest", role: "operator", go: "production",
+    title: ["אורח מרחוק", "ضيف عن بُعد", "A remote guest"],
+    steps: [
+      ["מנהל מוסיף מקור מסוג **אורח מרחוק, בקישור** במסך **מקורות**. מקור אחד לכל אורח שיהיה באותו זמן.", "يضيف المدير مصدرًا من نوع **ضيف عن بُعد، برابط** في شاشة **المصادر**. مصدر واحد لكل ضيف في الوقت نفسه.", "An administrator adds a source of the type **Remote guest, by link** in **Sources**. One source for each guest at the same time."],
+      ["במסך **הפקה** לוחצים על **העתקת הקישור לאורח** ושולחים אותו, למשל בוואטסאפ. האורח פותח אותו, כותב שם ומאשר מצלמה ומיקרופון.", "في شاشة **الإنتاج** اضغطوا **نسخ رابط الضيف** وأرسلوه، مثلًا عبر واتساب. يفتحه الضيف ويكتب اسمه ويوافق على الكاميرا والميكروفون.", "In **Production**, press **Copy guest link** and send it, for example on WhatsApp. The guest opens it, writes a name and allows the camera and microphone."],
+      ["הבקשה מופיעה מעל המסכים. לוחצים על **אישור כניסה**, והתמונה מופיעה ברשימת המקורות.", "يظهر الطلب فوق الشاشات. اضغطوا **السماح بالدخول** فتظهر الصورة في قائمة المصادر.", "The request appears above the monitors. Press **Let in**, and the picture appears in the list of sources."],
+      ["תחת **קול** מדליקים את הקול של האורח, כמו במצלמה. ואז מעבירים אותו ל-Program.", "ضمن **الصوت** شغّلوا صوت الضيف كما في الكاميرا، ثم انقلوه إلى Program.", "Under **Sound**, turn on the guest's sound, as for a camera. Then bring the guest to Program."],
+    ],
+    tip: ["הקישור עובד עד שמחליפים אותו ב**מקורות**, עם **קישור חדש**. כדאי להחליף אחרי כל תוכנית.", "يعمل الرابط حتى تستبدلوه في **المصادر** بزر **رابط جديد**. يُستحسن استبداله بعد كل برنامج.", "The link works until you replace it in **Sources**, with **New link**. It is best to do so after every show."] },
   { symbol: "all", role: "operator", go: "production",
     title: ["כתוביות לדיבור", "ترجمة نصية للكلام", "Captions for speech"],
     steps: [

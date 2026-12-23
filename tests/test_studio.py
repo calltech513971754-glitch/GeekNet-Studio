@@ -3,6 +3,7 @@
     python3 -m unittest discover -s tests -v
 """
 
+import asyncio
 import base64
 import contextlib
 import copy
@@ -32,10 +33,14 @@ from unittest import mock
 
 sys.path[:0] = [str(Path(__file__).parent.parent), str(Path(__file__).parent.parent / "system")]
 
+import av
 import numpy as np
+import websockets
+from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc.mediastreams import AudioStreamTrack, VideoStreamTrack
 from PIL import Image
 
-from studio import VERSION, activity, alerts, backup, captions, clips, delay, discover, media, picture, schedule, sound, store, support
+from studio import VERSION, activity, alerts, backup, captions, clips, delay, discover, guests, media, office, picture, schedule, sound, store, support
 import network
 import repair
 import updater
@@ -44,7 +49,7 @@ from studio.engine import Studio
 from studio.server import Server
 
 # Nobody answers there. A test that needs an answer brings its own server.
-support.REPORT_URL = support.UPDATE_URL = alerts.SERVICE = "http://127.0.0.1:9/"
+support.REPORT_URL = support.UPDATE_URL = alerts.SERVICE = office.CLOUD = "http://127.0.0.1:9/"
 
 
 def free_port():
@@ -77,6 +82,9 @@ class Relay(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         found = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/studio/beat":         # cloud/worker.js
+            self.received.append(found)
+            return self.reply(200, b'{"approved": true, "next": 5}')
         good = found["v"] == 1 and found["brand"] in ("calltech", "geeknet") and 3 <= len(found["text"]) <= 5000 \
             and len(found["contact"]) <= 200 and len(found["install"]) <= 20
         status = self.answer if self.answer != 200 else 200 if good else 400
@@ -87,6 +95,118 @@ class Relay(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         body = self.files.get(self.path.rpartition("/")[2])
         self.reply(200 if body else 404, body or b"")
+
+
+class Rooms:
+    """Passes messages like the rooms of cloud/worker.js, without its rules about who may enter."""
+
+    def __init__(self):
+        self.loop, self.rooms = asyncio.new_event_loop(), {}
+        threading.Thread(target=self.loop.run_forever, daemon=True).start()
+        self.server = self.run(self._serve())
+        self.address = f"http://127.0.0.1:{self.server.sockets[0].getsockname()[1]}"
+
+    def run(self, work):
+        return asyncio.run_coroutine_threadsafe(work, self.loop).result(20)
+
+    async def _serve(self):
+        return await websockets.serve(self._enter, "127.0.0.1", 0)
+
+    async def _enter(self, socket, path):
+        _, _, room, role = path.split("/")
+        members = self.rooms.setdefault(room, {})
+        name = role if role == "studio" else str(id(socket))
+        members[name] = socket
+        try:
+            async for message in socket:
+                found = json.loads(message)
+                if role == "guest":
+                    await members["studio"].send(json.dumps({**found, "guest": name}))
+                elif found["type"] == "state":
+                    for other in members.values():
+                        await other.send(message)
+                elif found["guest"] in members:
+                    await members[found["guest"]].send(message)
+                    if found["type"] == "admit":
+                        await socket.send(json.dumps({"type": "ice", "guest": found["guest"], "ice": []}))
+        except websockets.ConnectionClosed:
+            pass
+        finally:
+            del members[name]
+            if role == "guest" and "studio" in members:
+                await members["studio"].send(json.dumps({"type": "leave", "guest": name}))
+
+    def close(self):
+        async def end():
+            self.server.close()
+            await self.server.wait_closed()
+            others = asyncio.all_tasks() - {asyncio.current_task()}
+            for task in others:
+                task.cancel()
+            await asyncio.gather(*others, return_exceptions=True)
+        self.run(end())
+        self.loop.call_soon_threadsafe(self.loop.stop)
+
+
+class White(VideoStreamTrack):
+    async def recv(self):
+        frame = av.VideoFrame.from_ndarray(np.full((360 * 3 // 2, 480), 128, np.uint8), "yuv420p")
+        frame.planes[0].update(bytes([235]) * frame.planes[0].buffer_size)
+        frame.pts, frame.time_base = await self.next_timestamp()
+        return frame
+
+
+class Tone(AudioStreamTrack):
+    async def recv(self):
+        frame = await super().recv()
+        wave = (np.sin((frame.pts + np.arange(frame.samples)) * 2 * np.pi * 440 / frame.sample_rate) * 12000).astype(np.int16)
+        frame.planes[0].update(wave.tobytes())
+        return frame
+
+
+class Caller:
+    """A guest's browser: what cloud/page/guest.js does."""
+
+    def __init__(self, rooms, room, name):
+        self.rooms, self.heard, self.tracks = rooms, [], []
+        self.connection = None
+        self.socket = rooms.run(self._open(room, name))
+        asyncio.run_coroutine_threadsafe(self._listen(), rooms.loop)
+
+    async def _open(self, room, name):
+        socket = await websockets.connect(f"{self.rooms.address.replace('http', 'ws')}/room/{room}/guest")
+        await socket.send(json.dumps({"type": "knock", "name": name}))
+        return socket
+
+    async def _listen(self):
+        with contextlib.suppress(websockets.ConnectionClosed):
+            async for message in self.socket:
+                found = json.loads(message)
+                self.heard.append(found)
+                if found["type"] == "admit":
+                    self.connection = RTCPeerConnection()
+                    self.connection.on("track", self.tracks.append)
+                    self.connection.addTrack(White())
+                    self.connection.addTrack(Tone())
+                    await self.connection.setLocalDescription(await self.connection.createOffer())
+                    await self.socket.send(json.dumps({"type": "offer", "sdp": self.connection.localDescription.sdp}))
+                elif found["type"] == "answer":
+                    await self.connection.setRemoteDescription(RTCSessionDescription(found["sdp"], "answer"))
+
+    def types(self):
+        return [item["type"] for item in self.heard]
+
+    def picture(self):
+        track = next(track for track in self.tracks if track.kind == "video")
+        return self.rooms.run(track.recv())
+
+    async def _close(self):
+        await self.socket.close()
+        if self.connection:
+            await self.connection.close()
+
+    def close(self):
+        self.rooms.run(self._close())
 
 
 def probe(path):
@@ -407,7 +527,7 @@ class StudioTest(unittest.TestCase):
 
     def test_each_role_gets_only_its_own_commands(self):
         run = {"preview", "cut", "auto", "hide", "audio", "master", "transition", "rotation", "overlays", "slide", "delay",
-               "logo", "background", "green", "green-image", "player", "file-set", "file-remove", "destination-start", "destination-stop", "record", "clip", "captions", "schedule-save", "schedule-remove"}
+               "logo", "background", "green", "green-image", "player", "file-set", "file-remove", "destination-start", "destination-stop", "record", "clip", "captions", "guest", "schedule-save", "schedule-remove"}
         viewer, operator = self.as_role("viewer"), self.as_role("operator")
         manage = {"user-save", "user-remove", "backup", "restore"}
         for name in set(self.studio.COMMANDS) | manage:
@@ -1345,6 +1465,97 @@ class StudioTest(unittest.TestCase):
         time.sleep(0.3)
         self.assertEqual(len(Relay.received), 1)
         self.command("update", {"automatic_reports": True})
+
+    def test_a_guest_comes_in_only_after_the_producer_agrees(self):
+        rooms = Rooms()
+        self.addCleanup(rooms.close)
+        with mock.patch.object(office, "CLOUD", rooms.address):
+            self.command("source-save", {"name": "Guest", "kind": "guest"})
+        source = self.studio.state["sources"][-1]
+        worker = self.studio.workers[source["id"]]
+        send = lambda action, guest=None, expect=None: self.command("guest", {"id": source["id"], "action": action, "guest": guest}, expect)
+        def seen():
+            return next(item for item in self.studio.snapshot()["sources"] if item["id"] == source["id"])
+        try:
+            self.assertTrue(wait_for(lambda: worker.room, 15))
+            self.assertEqual((seen()["status"], seen()["guest"]["waiting"]), ("waiting", []))
+            self.assertIn(source["room"], seen()["guest"]["link"])
+            self.assertNotIn(source["room"], json.dumps(self.studio.snapshot("viewer")))
+            self.assertTrue(source["url"])      # or the version before could not read the settings
+
+            refused = Caller(rooms, source["room"], "Not today")
+            self.assertTrue(wait_for(lambda: worker.waiting))
+            self.assertTrue(wait_for(lambda: "guest_waiting" in [event["code"] for event in self.studio.snapshot()["events"]]))
+            send("refuse", seen()["guest"]["waiting"][0]["id"])
+            self.assertTrue(wait_for(lambda: "refuse" in refused.types()))
+            self.assertIsNone(refused.connection)
+            refused.close()
+
+            guest = Caller(rooms, source["room"], "Dana\u202e <b>")
+            self.assertTrue(wait_for(lambda: worker.waiting))
+            waiting = seen()["guest"]["waiting"][0]
+            self.assertEqual(waiting["name"], "Dana <b>")
+            self.assertIsNone(worker.current())
+            send("admit", "somebody else", "guest_gone")
+            send("admit", waiting["id"])
+            self.assertTrue(wait_for(lambda: seen()["status"] == "online", 20))
+            self.assertEqual(self.studio.activity.read()[0][0]["action"], "guest-admit")
+            frame = worker.current()
+            height, width = frame.shape[0] * 2 // 3, frame.shape[1]
+            self.assertGreater(frame[height // 2, width // 2], 200)
+            self.assertLess(frame[height // 2, 4], 40)              # a narrower picture gets black sides
+            self.assertEqual(guest.picture().width, 640)
+
+            # Heard on Program, but never by the guest, who would hear an echo.
+            self.command("preview", {"id": source["id"]})
+            self.command("cut")
+            self.command("audio", {"id": source["id"], "mode": "on"})
+            self.assertTrue(wait_for(lambda: {"type": "state", "on_air": True} in guest.heard))
+            heard = []
+            with mock.patch.object(worker, "give", lambda frame, samples, on_air: heard.append(samples)):
+                self.assertTrue(wait_for(lambda: self.channel.mixer.gains.get(source["id"]) == 1))
+                self.channel.mixer.take_levels()
+                time.sleep(0.5)
+                self.assertGreater(self.channel.mixer.take_levels()["program"], -20)
+            self.assertFalse(np.frombuffer(b"".join(heard), np.int16).any())
+
+            guest.close()
+            self.assertTrue(wait_for(lambda: seen()["status"] == "waiting" and seen()["guest"]["name"] is None, 20))
+            again = Caller(rooms, source["room"], "Dana")
+            self.assertTrue(wait_for(lambda: worker.waiting))
+            send("admit", seen()["guest"]["waiting"][0]["id"])
+            self.assertTrue(wait_for(lambda: seen()["status"] == "online", 20))
+            send("end")
+            self.assertTrue(wait_for(lambda: "refuse" in again.types() and seen()["status"] == "waiting"))
+            send("end", None, "guest_gone")
+            before = source["room"]
+            with mock.patch.object(office, "CLOUD", rooms.address):
+                send("new-link")
+            self.assertNotEqual(source["room"], before)
+            self.assertTrue(wait_for(lambda: "studio" in rooms.rooms.get(source["room"], {}) and "studio" not in rooms.rooms[before], 20))
+            again.close()
+        finally:
+            self.command("preview", {"id": self.ids()[0]})
+            self.command("cut")
+            self.command("preview", {"id": self.ids()[1]})
+            self.command("source-remove", {"id": source["id"]})
+
+    def test_the_makers_see_that_the_studio_is_there_and_nothing_more(self):
+        folder, desk = Path(tempfile.mkdtemp()), self.studio.office
+        self.addCleanup(shutil.rmtree, folder)
+        self.relay()
+        with mock.patch.object(office, "CLOUD", support.REPORT_URL.rsplit("/", 1)[0]):
+            self.assertEqual(desk.beat(), 60)
+            self.assertTrue(desk.approved)
+            sent = Relay.received[-1]
+            self.assertEqual(set(sent), {"number", "key", "version", "started", "on_air", "trial", "faults"})
+            self.assertEqual((sent["number"], sent["version"], sent["key"]), (self.studio.support.number, VERSION, desk.key()))
+            self.assertNotIn("כניסה", json.dumps(sent, ensure_ascii=False))
+            with mock.patch.object(self.studio, "disk_is_full", return_value=True):
+                self.assertIn({"code": "disk", "count": 1}, desk.facts()["faults"])
+            desk.beat(off=True)
+            self.assertEqual(set(Relay.received[-1]), {"number", "key", "version", "off"})
+        self.assertNotIn(desk.key(), json.dumps(self.studio.snapshot()) + json.dumps(self.studio.support.snapshot("operator", True)))
 
     def test_updates_are_offered_only_when_newer(self):
         folder = Path(tempfile.mkdtemp())

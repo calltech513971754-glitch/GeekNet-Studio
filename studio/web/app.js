@@ -361,7 +361,8 @@ function dock(names) {
       name === "sources" && part("b", "badge", offlineCount, offlineBadge))));
 }
 
-const offlineCount = () => state.sources.filter((source) => source.status !== "online").length;
+const isLost = (source) => source.status !== "online" && source.status !== "waiting";
+const offlineCount = () => state.sources.filter(isLost).length;
 const offlineBadge = () => offlineCount() ? [String(offlineCount()), h("span", { className: "hidden-text" }, t("filter_offline"))] : null;
 
 function onAir() {
@@ -406,7 +407,7 @@ function productionPage() {
   const monitors = h("div", { className: "monitors" }, monitor("preview", "PREVIEW"), monitor("program", "PROGRAM"));
   const several = state.channels.length > 1 ? "stage several" : "stage";
   if (!is("operator")) return [sidePanel(), h("div", { className: several }, channelPicker(), monitors)];
-  return [sidePanel(), h("div", { className: several }, channelPicker(), monitors,
+  return [sidePanel(), h("div", { className: several }, channelPicker(), guestStrip(), monitors,
     part("div", "switch", () => state.hidden, () => [
       button("CUT", () => act("cut"), "main"),
       button("AUTO", () => act("auto")),
@@ -420,6 +421,26 @@ function productionPage() {
     ...(panel === "sound" ? [mixer()] : panel === "files" ? [filesPanel()] : panel === "green" ? [greenPanel()] : [
       h("div", { className: "controls" }, transitionControls(), rotationControls(), overlayControls(), lowerControls(), tickerControls(), captionControls(), slideControls(), logoControls()),
       h("p", { className: "muted" }, t("shortcuts"))]))];
+}
+
+// ---------------------------------------------------------------- remote guests
+
+async function copyLink(source) {
+  try { await navigator.clipboard.writeText(source.guest.link); toast(t("guest_copied")); } catch { prompt(t("guest_copy"), source.guest.link); }
+}
+
+const guestLine = (source) => source.guest.name ? t("guest_here", source.guest.name) : t(source.guest.room ? "guest_room" : "guest_no_room");
+
+/** Who asks to come in, and who is in. Above the monitors, because a guest is waiting for an answer. */
+function guestStrip() {
+  const send = (source, action, guest) => act("guest", { id: source.id, action, guest });
+  return part("div", "guests", () => state.sources.map((source) => source.guest && [source.id, source.name, source.guest]), () => state.sources.filter((source) => source.guest).flatMap((source) => [
+    ...source.guest.waiting.map((guest) => h("div", { className: "asks", role: "alert" }, h("span", {}, h("b", {}, h("bdi", {}, guest.name)), " ", t("guest_asks", source.name)),
+      button(t("guest_admit"), () => send(source, "admit", guest.id), "main"), button(t("guest_refuse"), () => send(source, "refuse", guest.id)))),
+    source.guest.name && h("div", {}, h("span", { className: `lamp ${source.guest.since ? "good" : "wait"}` }, h("bdi", {}, source.guest.name), " · ", h("bdi", {}, source.name)),
+      button(t("guest_end"), () => send(source, "end"), "danger")),
+    !source.guest.name && !source.guest.waiting.length && source.guest.room && h("div", {}, h("span", { className: "muted" }, t("guest_free", source.name)), button(t("guest_copy"), () => copyLink(source), "quiet")),
+  ].filter(Boolean)));
 }
 
 const FILTERS = { all: "all", offline: "offline", scenes: "scenes" };
@@ -446,7 +467,7 @@ function sidePanel() {
 function matches(item) {
   if (sourceFilter === "scenes" && item.status) return false;
   if (item.id === PLAYER && sourceFilter !== "all") return false;
-  if (sourceFilter === "offline" && (!item.status || item.status === "online")) return false;
+  if (sourceFilter === "offline" && (!item.status || !isLost(item))) return false;
   return item.name.toLowerCase().includes(sourceSearch.trim().toLowerCase());
 }
 
@@ -898,7 +919,8 @@ function aboutPage() {
       support.service && [tick("automatic_updates", "update_automatic"), support.automatic_updates && [tick("interrupt", "update_interrupt"), tick("trial", "update_trial"), h("p", { className: "muted" }, t("update_trial_help"))]]],
       heading(t("faults"), button(t("report_fault"), () => faultDialog(), "main", { symbol: "fault" })),
       h("p", {}, t("faults_help")),
-      admin && tick("automatic_reports", "fault_automatic"),
+      admin && [tick("automatic_reports", "fault_automatic"), tick("office", "office_tick"), h("p", { className: "muted" }, t("office_help"),
+        support.office && ` ${support.office_seen ? t(support.approved ? "office_approved" : "office_waiting") : t("office_soon")}`)],
       h("ul", { className: "list" }, support.reports.length ? support.reports.map((item) => h("li", {}, avatar("fault"),
         h("div", { className: "what" }, h("bdi", {}, item.text), h("div", { className: "muted" }, item.user ? h("bdi", {}, item.user) : t("the_studio"), " · ",
           h("bdi", { className: "ltr numbers" }, fullTime(item.time)), " · ", t("version", item.version))),
@@ -940,7 +962,7 @@ function sourceDialog(source, found) {
   const name = h("input", { value: source?.name ?? found?.name ?? "", required: true, maxLength: 80, dir: "auto" });
   const device = h("select", { onchange: arrange }, options([
     ...Object.entries(DEVICES).map(([key, value]) => [key, value[0]]),
-    ["rtsp", t("other_rtsp")], ["http", t("web_video")], ["test", t("test")]], start));
+    ["rtsp", t("other_rtsp")], ["http", t("web_video")], ["guest", t("guest_kind")], ["test", t("test")]], start));
   const host = h("input", { className: "ltr", value: found?.address ?? "", placeholder: "192.168.1.20" });
   const channel = h("input", { type: "number", min: 1, max: 256, value: 1 });
   const url = h("input", { className: "ltr", value: source?.url ?? (found ? `rtsp://${found.address}:554/` : ""), placeholder: "rtsp://192.168.1.20:554/stream1" });
@@ -950,15 +972,18 @@ function sourceDialog(source, found) {
     host: field(t("host"), host), channel: field(t("channel"), channel), url: field(t("address"), url),
     user: field(t("device_user"), user), password: field(t("device_password"), password, source?.has_password && t("keep_secret")),
   };
+  const help = h("p", { className: "muted" }, t("guest_help"));
   function arrange() {
     const known = device.value in DEVICES;
     fields.host.hidden = !known;
     fields.channel.hidden = !known || device.value === "tapo";
-    fields.url.hidden = known || device.value === "test";
-    fields.user.hidden = fields.password.hidden = device.value === "test";
+    const plain = device.value === "test" || device.value === "guest";
+    fields.url.hidden = known || plain;
+    fields.user.hidden = fields.password.hidden = plain;
+    help.hidden = device.value !== "guest";
   }
   arrange();
-  dialog(t(source ? "edit_source" : "add_source"), [field(t("name"), name), field(t("device"), device), ...Object.values(fields)],
+  dialog(t(source ? "edit_source" : "add_source"), [field(t("name"), name), field(t("device"), device), help, ...Object.values(fields)],
     t("save"), async () => {
       const known = DEVICES[device.value];
       const place = host.value.trim();
@@ -1119,8 +1144,10 @@ function sourcesPage() {
     h("div", { className: "toolbar" }, button(t("add_source"), () => sourceDialog(), "main", { symbol: "plus" }), button(t("discover"), discoverDialog, "", { symbol: "search" })),
     part("ul", "list", () => state.sources, () => state.sources.length ? state.sources.map((source) => h("li", {}, avatar("sources"),
       h("div", { className: "what" }, h("bdi", {}, source.name), h("div", { className: "muted" },
-        source.kind === "test" ? t("test") : h("bdi", { className: "ltr" }, source.url), source.private && ` · ${t("private_count", source.private.areas.length)}`)),
+        source.kind === "test" ? t("test") : source.guest ? guestLine(source) : h("bdi", { className: "ltr" }, source.url), source.private && ` · ${t("private_count", source.private.areas.length)}`)),
       status(source),
+      source.guest && button(t("guest_copy"), () => copyLink(source), "main", { symbol: "guest" }),
+      source.guest && button(t("guest_new"), () => dialog(t("guest_new_question"), h("p", {}, t("guest_new_help")), t("guest_new"), () => post("guest", { id: source.id, action: "new-link" })), "", { symbol: "refresh" }),
       button(t("private"), () => privateDialog(source), "", { symbol: "hide" }),
       button(t("edit"), () => sourceDialog(source), "", { symbol: "edit" }),
       button(t("remove"), () => confirmRemove(source.name, "source-remove", { id: source.id }), "quiet", { symbol: "remove" })))
@@ -1373,7 +1400,7 @@ function reportGroup(action) {
   if (/^(destination|record|clip|schedule)/.test(action)) return "broadcast";
   if (/^channel/.test(action)) return "channels";
   if (/^(file|player)/.test(action)) return "files";
-  if (/^(source|scene|discover)/.test(action)) return "cameras";
+  if (/^(source|scene|discover|guest)/.test(action)) return "cameras";
   return /^(video|backup|restore|studio-|too_slow|disk_full|settings_damaged|update|fault|alerts)/.test(action) ? "system" : "production";
 }
 
