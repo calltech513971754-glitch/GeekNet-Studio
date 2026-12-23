@@ -22,7 +22,7 @@ PORT = 18480
 ANSWERS = """
   # What went wrong is written to the serial port, which this program reads.
   error-commands:
-    - sh -c 'tail -c 6000 /var/log/installer/curtin-install.log /var/log/installer/subiquity-server-debug.log > /dev/ttyS0; echo THE-INSTALLATION-FAILED > /dev/ttyS0'
+    - sh -c '(tail -c 3000 /var/log/installer/curtin-install.log; journalctl --no-pager -o cat -n 80) > /dev/ttyS0; echo THE-INSTALLATION-FAILED > /dev/ttyS0'
   identity: {hostname: studio, username: studio, password: "$6$test1234$PUUDe0jOSUkYxlbqWRf6vbMVGU2AfU1f60KQFAF9v/k2FdgjdY06aAXRLcZCdHcWZkN.W8x0T2Xam5JENHDLB/"}
 """
 

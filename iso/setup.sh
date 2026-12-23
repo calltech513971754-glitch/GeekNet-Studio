@@ -13,9 +13,9 @@ cp "$disc/debs.index" "$list/debs/Packages"
 echo "deb [trusted=yes] file:$list/debs ./" > "$list/sources.list"
 offline() {
     apt-get -o Dir::Etc::sourcelist="$list/sources.list" -o Dir::Etc::sourceparts=/dev/null \
-        -o Dir::State::lists="$list" -o APT::Sandbox::User=root "$@"
+        -o Dir::State::lists="$list/lists" -o APT::Sandbox::User=root "$@"
 }
-mkdir "$list/partial"
+mkdir -p "$list/lists/partial"
 # With internet, the installer may already have put newer packages here that do not fit those on the disc.
 # shellcheck disable=SC2086
 if ! { offline update && offline install -y --no-install-recommends $packages; }; then
