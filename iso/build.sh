@@ -54,12 +54,19 @@ mv apt/cache/archives/*.deb disc/geeknet/debs/
 # ---------------------------------------------------------------- smaller than Ubuntu's own disc
 
 # The newer kernel, NVIDIA's drivers for servers and the build tools are not used. Ubuntu's package
-# list still names them, and nothing asks for them.
+# list still names them. The check below makes sure that nothing which is installed is missing.
 rm -rf disc/casper/*hwe* disc/pool/restricted disc/pool/main/l/linux-hwe* disc/pool/main/l/linux-signed-hwe* \
-    disc/pool/main/l/linux-meta-hwe* disc/pool/main/l/llvm-toolchain-* disc/pool/main/m/mesa disc/pool/main/g/gcc-1* \
+    disc/pool/main/l/linux-meta-hwe* disc/pool/main/l/llvm-toolchain-19 disc/pool/main/l/llvm-toolchain-20 \
+    disc/pool/main/m/mesa disc/pool/main/g/gcc-1* \
     disc/pool/main/x/xfonts-base disc/pool/main/x/xorg-server disc/pool/main/o/openvswitch
-rm -f disc/pool/main/l/linux/*6.8.0-31-* disc/pool/main/l/linux-signed/*6.8.0-31-* disc/pool/main/l/linux/linux-tools-* \
-    disc/pool/main/l/linux/linux-libc-dev_*
+rm -f disc/pool/main/l/linux/*6.8.0-31-* disc/pool/main/l/linux-signed/*6.8.0-31-*
+
+echo "deb [trusted=yes] file:$work/disc noble main restricted" > apt/sources.list
+apt-get "${options[@]}" -qq update
+for wanted in "linux-generic grub-pc" "linux-generic grub-efi-amd64 grub-efi-amd64-signed shim-signed efibootmgr lvm2"; do
+    # shellcheck disable=SC2086
+    apt-get "${options[@]}" -qq install -y --download-only $wanted
+done
 
 # Ubuntu's disc holds the firmware twice: as packages, and unpacked inside the installer. Once is enough.
 unsquashfs -q -n -d live "disc/casper/$live" >/dev/null
