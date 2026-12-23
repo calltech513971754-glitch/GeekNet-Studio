@@ -15,6 +15,16 @@
 
 כדי לשנות כתובת או פורט אחר כך, מריצים במחשב האולפן `sudo geeknet-network`. אם הכתובת החדשה לא עובדת, הקודמת חוזרת לבד.
 
+## תיקון תקלות עם Claude Code
+
+במסך הראשון אחרי ההתקנה נשאלים אם להתקין את Claude Code. עונים `y`, והמחשב מוריד אותו מ-Anthropic ופותח חיבור SSH לרשת המקומית בלבד. אפשר גם אחר כך: `sudo geeknet-repair setup`.
+
+1. במחשב אחר באותה רשת פותחים מסוף (ב-Windows: ‏PowerShell) ומריצים `ssh USER@ADDRESS`, עם שם המשתמש והסיסמה שנבחרו בהתקנה.
+2. מריצים `geeknet-repair`.
+3. בפעם הראשונה בוחרים כניסה עם חשבון Claude, פותחים בדפדפן את הקישור שמופיע, מאשרים, ומדביקים במסוף את הקוד. צריך מנוי בתשלום או חשבון Console.
+
+Claude רואה את היומן ואת קוד התוכנה, אבל לא את סיסמאות המצלמות, מפתחות השידור וההקלטות. תיקון שנעשה רק במחשב הזה נמחק בעדכון הבא, ולכן תיקון שרוצים לשמור שולחים ל-GitHub. במחשב של לקוח לא נכנסים שם ל-GitHub: מי שמחובר לחשבון יכול לשנות את כל האולפנים. לכיבוי ולהסרה: `sudo geeknet-repair off`.
+
 ## התקנה על אובונטו קיים
 
 פותחים מסוף בתיקייה הזאת ומריצים:
@@ -94,6 +104,7 @@ sudo sh install.sh
 | מנהל חדש, או סיסמה חדשה או איפוס 2FA | `sudo geeknet-studio user` |
 | מחיקת משתמש | `sudo geeknet-studio remove-user NAME` |
 | כתובת קבועה או אוטומטית, ופורט | `sudo geeknet-network` |
+| תיקון תקלות עם Claude Code | `geeknet-repair` |
 | לפתוח או לסגור לרשת | `sudo geeknet-studio network on` או `off`, ואז הפעלה מחדש |
 | הפעלה מחדש | `sudo systemctl restart geeknet-studio` |
 | עצירה | `sudo systemctl stop geeknet-studio` |

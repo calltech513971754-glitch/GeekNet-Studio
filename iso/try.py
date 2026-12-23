@@ -19,11 +19,13 @@ import urllib.request
 from pathlib import Path
 
 PORT, OTHER_PORT = 18480, 18481      # here, for 8480 and 9000 in the virtual computer
+SSH_PORT = 18422
+PASSWORD = "only-for-this-test"
 ANSWERS = """
   # What went wrong is written to the serial port, which this program reads.
   error-commands:
     - sh -c '(tail -c 3000 /var/log/installer/curtin-install.log; journalctl --no-pager -o cat -n 80) > /dev/ttyS0; echo THE-INSTALLATION-FAILED > /dev/ttyS0'
-  identity: {hostname: studio, username: studio, password: "$6$test1234$PUUDe0jOSUkYxlbqWRf6vbMVGU2AfU1f60KQFAF9v/k2FdgjdY06aAXRLcZCdHcWZkN.W8x0T2Xam5JENHDLB/"}
+  identity: {hostname: studio, username: studio, password: "PASSWORD-HASH"}
 """
 
 
@@ -84,8 +86,9 @@ def disc_with_answers(folder):
     """What a person chooses, so that nobody has to be there. The rest is the disc's own file."""
     seed = folder / "seed"
     seed.mkdir()
+    secret = subprocess.run(["openssl", "passwd", "-6", PASSWORD], capture_output=True, text=True, check=True).stdout.strip()
     text = (Path(__file__).parent / "autoinstall.yaml").read_text(encoding="utf-8")
-    text = re.sub(r"\n  interactive-sections: .*", "", text) + ANSWERS.lstrip("\n") + "  shutdown: poweroff\n"
+    text = re.sub(r"\n  interactive-sections: .*", "", text) + ANSWERS.lstrip("\n").replace("PASSWORD-HASH", secret) + "  shutdown: poweroff\n"
     (seed / "user-data").write_text(text, encoding="utf-8")
     (seed / "meta-data").write_text("")
     subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-V", "CIDATA", "-J", "-r", "-o", str(folder / "seed.iso"), str(seed)], check=True)
@@ -100,6 +103,16 @@ def healthy(port):
             return b"GeekNet" in response.read()
     except OSError:
         return False
+
+
+def over_ssh(folder, command):
+    """As a person at another computer. ssh asks a program for the password when it has no terminal."""
+    helper = folder / "password"
+    helper.write_text(f"#!/bin/sh\necho '{PASSWORD}'\n")
+    helper.chmod(0o700)
+    return subprocess.run(["ssh", "-p", str(SSH_PORT), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10",
+                           "-o", "PubkeyAuthentication=no", "studio@127.0.0.1", command], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
+                          env={**os.environ, "SSH_ASKPASS": str(helper), "SSH_ASKPASS_REQUIRE": "force"})
 
 
 def main():
@@ -133,7 +146,7 @@ def main():
     computer.process.wait()
     print(f"installed in {int(time.monotonic() - started) // 60} minutes")
 
-    computer = Computer(folder, "-nic", f"user,hostfwd=tcp:127.0.0.1:{PORT}-:8480,hostfwd=tcp:127.0.0.1:{OTHER_PORT}-:9000", bios=bios)
+    computer = Computer(folder, "-nic", f"user,hostfwd=tcp:127.0.0.1:{PORT}-:8480,hostfwd=tcp:127.0.0.1:{OTHER_PORT}-:9000,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22", bios=bios)
     computer.wait_for(PORT, 300 * patience)
     time.sleep(20 * patience)
     computer.show("first-screen")
@@ -144,6 +157,21 @@ def main():
     computer.wait_for(OTHER_PORT, 90 * patience)
     time.sleep(5 * patience)
     computer.show("last-screen")
+    if over_ssh(folder, "true").returncode == 0:
+        computer.give_up("SSH is open before anybody asked for it")
+    computer.press("y", "ret")
+    started = time.monotonic()
+    while "(Claude Code)" not in (answer := over_ssh(folder, "geeknet-repair --version")).stdout:
+        if time.monotonic() - started > 600 * patience:
+            print(answer.stdout, answer.stderr)
+            computer.give_up("Claude Code was not installed")
+        time.sleep(10)
+    print("over SSH:", answer.stdout.strip().splitlines()[-1], flush=True)
+    checks = over_ssh(folder, "journalctl -u geeknet-studio -n 1 -q -o cat | grep -q . && echo log; ls /var/lib/geeknet-studio 2>/dev/null && echo secrets; "
+                              "cd geeknet-studio && git log -1 --format=ok").stdout.split()
+    if checks != ["log", "ok"]:
+        computer.give_up(f"what the person can reach is not right: {checks}")
+    computer.show("repair-screen")
     if "--keep" in sys.argv:
         print("running; monitor:", computer.monitor)
         return

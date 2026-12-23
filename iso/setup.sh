@@ -26,6 +26,7 @@ fi
 rm -rf "$list"
 
 sh "$disc/geeknet-studio/install.sh" --image
+systemctl disable ssh.socket ssh.service
 
 # The installer writes down only what was connected during the installation. A cable that is connected
 # later, or moved to another socket, has to work too. What is chosen for one interface comes before this.

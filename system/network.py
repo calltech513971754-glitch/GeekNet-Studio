@@ -25,6 +25,7 @@ DONE = Path("/var/lib/geeknet-studio-update/network-chosen")
 CONSOLE = Path("/run/geeknet-studio/console.issue")
 SERVICE = "geeknet-studio.service"
 STUDIO = "/usr/local/bin/geeknet-studio"
+REPAIR = "/usr/local/bin/geeknet-repair"
 PORT = 8480
 
 
@@ -219,6 +220,17 @@ def show():
     print("\n  To change this later:  sudo geeknet-network\n")
 
 
+def choose_repair():
+    """No answer is suggested: it opens the computer to the network, so somebody has to mean it."""
+    print("  Claude Code can find and fix faults on this computer, for a person who signs in with their"
+          "\n  own Claude account. Yes installs it from Anthropic, and lets computers on this network"
+          "\n  connect with SSH and the password of this computer. Later: sudo geeknet-repair setup\n")
+    while (answer := read("  Install it? (y/n): ").lower()) not in ("y", "n"):
+        pass
+    if answer == "y":
+        subprocess.run([REPAIR, "setup"], check=False)
+
+
 def main():
     first = sys.argv[1:] == ["first"]
     if os.geteuid() != 0:
@@ -239,6 +251,7 @@ def main():
         choose_port()
         show()
         if first:
+            choose_repair()
             read("  Press Enter to finish. ")
     except (KeyboardInterrupt, EOFError):
         print()

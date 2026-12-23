@@ -27,6 +27,7 @@ STATUS = Path("/var/lib/geeknet-studio-update/status.json")
 UNITS = Path("/etc/systemd/system")
 COMMAND = Path("/usr/local/bin/geeknet-studio")
 NETWORK_COMMAND = Path("/usr/local/bin/geeknet-network")
+REPAIR_COMMAND = Path("/usr/local/bin/geeknet-repair")
 ISSUE = Path("/etc/issue.d/geeknet-studio.issue")
 USER, OWNER = "geeknet-studio", "root:root"         # who runs the studio, and who owns its program
 SERVICE, WATCHER = "geeknet-studio.service", "geeknet-studio-update.path"
@@ -146,8 +147,9 @@ def switch(version):
     for unit in (HOME / "current" / "system").glob("geeknet-studio*.*"):
         shutil.copyfile(unit, UNITS / unit.name)
     COMMAND.write_text('#!/bin/sh\ncd /opt/geeknet-studio/current && exec /usr/bin/python3 -B -m studio "$@"\n', encoding="utf-8")
-    NETWORK_COMMAND.write_text('#!/bin/sh\nexec /usr/bin/python3 -I -B /opt/geeknet-studio/current/system/network.py "$@"\n', encoding="utf-8")
-    for command in (COMMAND, NETWORK_COMMAND):
+    for command, program in ((NETWORK_COMMAND, "network"), (REPAIR_COMMAND, "repair")):
+        command.write_text(f'#!/bin/sh\nexec /usr/bin/python3 -I -B /opt/geeknet-studio/current/system/{program}.py "$@"\n', encoding="utf-8")
+    for command in (COMMAND, NETWORK_COMMAND, REPAIR_COMMAND):
         command.chmod(0o755)
     ISSUE.parent.mkdir(exist_ok=True)
     if not ISSUE.is_symlink():

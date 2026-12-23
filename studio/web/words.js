@@ -438,6 +438,9 @@ const WORDS = {
 const LANGUAGES = { he: "עברית", ar: "العربية", en: "English" };
 // Newest first. Each change: [Hebrew, Arabic, English]
 const NEWS = [
+  { version: "0.6.2", date: "2026-12-23", changes: [
+    ["תיקון תקלות מהמסוף: הפקודה geeknet-repair מתקינה את Claude Code ומפעילה אותו על האולפן, עם החשבון שלכם", "إصلاح الأعطال من الطرفية: الأمر geeknet-repair يثبّت Claude Code ويشغّله على الاستوديو بحسابكم", "Fixing faults from the terminal: geeknet-repair installs Claude Code and starts it on the studio, with your own account"],
+  ] },
   { version: "0.6.1", date: "2026-12-23", changes: [
     ["תוקן: בהפעלה הראשונה, השאלות על הכתובת והפורט לא הופיעו על מסך המחשב", "إصلاح: عند التشغيل الأول لم تظهر أسئلة العنوان والمنفذ على شاشة الحاسوب", "Fixed: at the first start, the questions about the address and the port were missing from the computer's screen"],
   ] },

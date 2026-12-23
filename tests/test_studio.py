@@ -35,6 +35,7 @@ from PIL import Image
 
 from studio import VERSION, activity, media, picture, sound, store, support
 import network
+import repair
 import updater
 
 from studio.engine import Studio
@@ -1220,6 +1221,36 @@ class NetworkTest(unittest.TestCase):
             self.assertEqual((network.port(), network.server()), (9000, {"port": 9000, "network": False}))
 
 
+class RepairTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("gpg"), "gpg is not here")
+    def test_only_the_expected_key_is_accepted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            gpg = ["gpg", "--homedir", folder, "--batch", "-q", "--pinentry-mode", "loopback", "--passphrase", ""]
+            subprocess.run([*gpg, "--quick-gen-key", "somebody@example.com", "default", "default", "never"], check=True, stderr=subprocess.DEVNULL)
+            key = Path(folder) / "key.asc"
+            key.write_bytes(subprocess.run([*gpg, "--armor", "--export"], check=True, stdout=subprocess.PIPE).stdout)
+            (found,) = repair.fingerprints(key)
+            self.assertRegex(found, "^[0-9A-F]{40}$")
+            with mock.patch.object(repair.urllib.request, "urlopen", lambda *_, **__: open(key, "rb")), \
+                    mock.patch.object(repair, "KEY", Path(folder) / "installed" / "key.asc"), self.assertRaises(SystemExit):
+                repair.install()
+            self.assertFalse((Path(folder) / "installed").exists())
+
+    @unittest.skipUnless(shutil.which("sshd") or Path("/usr/sbin/sshd").exists(), "sshd is not here")
+    def test_passwords_only_from_the_local_network(self):
+        with tempfile.TemporaryDirectory() as folder:
+            key, config = Path(folder) / "key", Path(folder) / "config"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+            (Path(folder) / "ours").write_text(repair.SSH_TEXT)
+            config.write_text(f"HostKey {key}\nInclude {folder}/ours\nPasswordAuthentication yes\nPermitRootLogin yes\nKbdInteractiveAuthentication yes\n")
+            for address, wanted in (("192.168.1.7", "yes"), ("10.1.2.3", "yes"), ("100.100.1.1", "yes"), ("fe80::1", "yes"), ("8.8.8.8", "no"), ("172.32.0.1", "no"), ("2001:db8::1", "no")):
+                found = subprocess.run(["/usr/sbin/sshd", "-T", "-f", str(config), "-C", f"user=a,host=a,addr={address}"],
+                                       capture_output=True, text=True, check=True).stdout
+                self.assertIn(f"\npasswordauthentication {wanted}\n", found)
+                self.assertIn("\npermitrootlogin no\n", found)
+                self.assertIn("\nkbdinteractiveauthentication no\n", found)
+
+
 class UpdaterTest(unittest.TestCase):
     """The root updater, on folders of its own. The studio is a stand-in that is healthy or not."""
 
@@ -1230,7 +1261,7 @@ class UpdaterTest(unittest.TestCase):
             (self.root / name).mkdir(parents=True)
         self.calls, self.healthy = [], True
         for name, value in {"HOME": self.root / "home", "DATA": self.root / "data", "STATUS": self.root / "status" / "status.json",
-                            "UNITS": self.root / "units", "COMMAND": self.root / "command", "NETWORK_COMMAND": self.root / "command2", "OWNER": f"{os.getuid()}:{os.getgid()}", "ISSUE": self.root / "issue" / "x.issue",
+                            "UNITS": self.root / "units", "COMMAND": self.root / "command", "NETWORK_COMMAND": self.root / "command2", "REPAIR_COMMAND": self.root / "command3", "OWNER": f"{os.getuid()}:{os.getgid()}", "ISSUE": self.root / "issue" / "x.issue",
                             "START_SECONDS": 0, "STEADY_SECONDS": 0, "install_packages": lambda source: None,
                             "systemctl": lambda *words: self.calls.append(words), "as_studio": lambda *words: updater.run(*words),
                             "fetch": lambda name, limit: self.release[name],

@@ -14,8 +14,10 @@ autoinstall:
       sizing-policy: all
   apt:
     fallback: offline-install
+  # Installed, but closed until somebody asks for it on the first screen or with geeknet-repair.
   ssh:
-    install-server: false
+    install-server: true
+    allow-pw: true
   late-commands:
     # The recordings need the whole disk, also when the installer was left at its defaults.
     - lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv || true
