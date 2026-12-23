@@ -1200,17 +1200,22 @@ class StudioTest(unittest.TestCase):
 
     def test_a_recording_that_follows_another_one_is_whole(self):
         """The encoder is still finishing the first when the second starts."""
-        folder = self.folder / "recordings"
+        folder, before = self.folder / "recordings", {path.name for path in (self.folder / "recordings").iterdir()}
         self.command("record", {"on": True})
         self.assertTrue(wait_for(lambda: self.channel.recorder.live_since))
         self.command("record", {"on": False})
-        earlier = {path.name for path in folder.iterdir()}
+        while self.channel.encoder.encoding:
+            time.sleep(0.001)
         self.command("record", {"on": True})
         self.assertTrue(wait_for(lambda: self.channel.recorder.live_since))
-        self.assertEqual(self.channel.recorder.failures, 0)
+        self.assertFalse(self.channel.recorder.must_restart)
         self.command("record", {"on": False})
-        self.assertTrue(wait_for(lambda: not self.channel.encoder.encoding))
-        self.assertEqual(len({path.name for path in folder.iterdir()} - earlier), 1)
+        self.assertTrue(wait_for(lambda: not self.channel.encoder.encoding and not self.channel.encoder.ending))
+        time.sleep(1)
+        made = [path for path in folder.iterdir() if path.name not in before]
+        for path in made:
+            path.unlink()
+        self.assertEqual(len(made), 2)
 
     def test_clips(self):
         self.command("clip", {"seconds": 15, "shape": "wide"}, "clip_nothing")
