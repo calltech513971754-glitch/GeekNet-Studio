@@ -407,7 +407,7 @@ class Channel:
                 "since": consumer.live_since if consumer else None,
                 "kbps": consumer.kbps if consumer else 0})
         return {**{key: self.state[key] for key in ("program", "preview", "transition", "rotation",
-                                                    "overlays", "hidden", "master", "logo", "background", "green", "library", "slide", "delay")},
+                                                    "overlays", "hidden", "master", "logo", "background", "green", "library", "slide", "delay", "schedule")},
                 "player": {**self.state["player"], "audio": self.audio(PLAYER),
                            "position": self.player.position() if self.state["player"]["on"] else 0},
                 "channel": self.id, "destinations": destinations,

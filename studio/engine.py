@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import shutil
+import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -18,7 +19,7 @@ from urllib.parse import urlsplit
 from PIL import Image
 
 from . import channel as channels
-from . import alerts, backup, delay, media, picture, sound, store
+from . import alerts, backup, clips, delay, discover, media, picture, schedule, sound, store
 from .activity import Activity
 from .channel import Channel
 from .store import PLAYER, Refused, choice, flag, number, text
@@ -36,7 +37,8 @@ CLEAN_BYTES = 15_000_000_000     # old recordings are deleted until so much is f
 KEEP_SECONDS = 24 * 3600        # a recording newer than this is never deleted by itself
 MAX_LOGO_SIDE = 2000
 MAX_FILES = 200         # in one channel's library
-RECORDING_NAME = re.compile(r"(program|p\d+)-\d{8}-\d{6}(-\d+)?\.mp4")
+RECORDING_NAME = re.compile(r"(program|p\d+)-\d{8}-\d{6}(-\d+)?(-clip\d*)?\.mp4")
+SCHEDULE = "(schedule)"         # who did it, in the reports; no user can have this name
 
 
 class Studio:
@@ -61,6 +63,9 @@ class Studio:
         self.alerts = alerts.Alerts(folder, lambda: self.state["alerts"])
         self.system = System()
         self.started = time.time()
+        self.finding = threading.Lock()
+        self.clip = {"making": False, "name": None, "channel": None}
+        self.minute = int(time.time() // 60) - 1        # the last one whose schedule was carried out
         self.outages = {}                   # source -> when it was lost, in the last day
         self.pace = (time.monotonic(), 0)   # when the measuring began, and rounds of the program loop since
         self.fps = None
@@ -264,6 +269,7 @@ class Studio:
                 except OSError as error:
                     log.error("old recordings cannot be deleted: %s", error)
             self.activity.settle()
+            self._keep_schedule(int(time.time() // 60))
             with self.lock:
                 status = {("source", key): (worker.status(), None) for key, worker in self.workers.items()}
                 names = {item["id"]: item["name"] for item in self.state["sources"]}
@@ -292,6 +298,40 @@ class Studio:
                         self.event("too_slow", channel=channel)
                         log.warning("the computer is too slow for these video settings")
 
+    def _keep_schedule(self, now):
+        before, self.minute = self.minute, max(self.minute, now)
+        with self.lock:
+            due = [(channel, item) for channel in self.channels.values() for item in schedule.due(channel.state["schedule"], before, now)]
+        for channel, item in due:
+            try:
+                for name, request in self._scheduled(channel, item):
+                    self.command(name, {**request, "channel": channel.id}, user=SCHEDULE)
+            except Refused as error:
+                log.warning("the schedule could not be kept: %s", error.code)
+                self.event("schedule_failed", item["time"], channel)
+                self.alerts.add("schedule_failed", [(item["time"] + (f" ({self.said(channel)})" if self.said(channel) else ""), time.time())])
+            if item["date"]:        # it happens once
+                with self.lock:
+                    item["on"] = False
+                    self.store.save()
+
+    def _scheduled(self, channel, item):
+        """The commands that a person would have used."""
+        action, target = item["action"], item["target"]
+        if action == "live":
+            return [("destination-start", {"id": target})]
+        if action == "live-stop":
+            return [("destination-stop", {"id": found["id"]}) for found in channel.state["destinations"] if found["on"] and target in ("", found["id"])]
+        if action.startswith("record"):
+            return [("record", {"on": action == "record"})]
+        start = [("player", {"on": True, "file": target or None})] if action == "play" else []
+        wanted = PLAYER if action == "play" else target
+        if channel.state["program"] == wanted:
+            return start
+        chosen = channel.state["preview"]       # what the producer has ready stays ready
+        return [*start, ("preview", {"id": wanted}), ("cut" if channel.transition else "auto", {}),
+                *([("preview", {"id": chosen})] if chosen not in (None, wanted) else [])]
+
     def _clean_recordings(self, now):
         """Deletes the oldest recordings, if an administrator asked for that."""
         wanted = self.state["recordings"]
@@ -300,7 +340,7 @@ class Studio:
         with self.lock:
             active = [channel.recorder.path for channel in self.channels.values() if channel.recorder]
             finished = sorted((path.stat().st_mtime, path) for path in self.store.recordings.iterdir()
-                              if RECORDING_NAME.fullmatch(path.name) and path.is_file() and not path.is_symlink() and path not in active)
+                              if RECORDING_NAME.fullmatch(path.name) and "-clip" not in path.name and path.is_file() and not path.is_symlink() and path not in active)
             for ended, path in finished:
                 too_old = wanted["days"] and now - ended > wanted["days"] * 86400
                 too_full = wanted["clean"] and self._free_bytes() < CLEAN_BYTES
@@ -342,6 +382,8 @@ class Studio:
                           "locked": any(item.busy() for item in self.channels.values())},
                 "nvenc": bool(self.nvenc),
                 "recordings": state["recordings"],
+                "clip": self.clip if channel and self.clip["channel"] == channel.id else None,
+                "replay": round(channel.encoder.replay.seconds()) if channel and channel.encoder else 0,
                 "free_gb": round(self._free_bytes() / 1e9),
                 "events": [event for event in self.events if channel and event["channel"] in (None, channel.id)][:50],
                 "alerts": self.alerts.snapshot() if role == "admin" else None,
@@ -423,6 +465,18 @@ class Studio:
             self.activity.add(user, "restore", "", (), address)
         with self.changed:
             self.changed.notify_all()
+
+    def find_cameras(self):
+        if not self.finding.acquire(blocking=False):
+            raise Refused("busy")
+        try:
+            known = {urlsplit(source["url"]).hostname for source in self.state["sources"] if source["kind"] != "test"}
+            return discover.find(known)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            log.error("looking for cameras failed: %s", error)
+            raise Refused("discover_failed") from None
+        finally:
+            self.finding.release()
 
     def camera_picture(self, identifier):
         worker = self.workers.get(identifier)
@@ -535,6 +589,16 @@ class Studio:
             behind = channel.file(green["behind"]) or {"name": names.get(green["behind"], "(image)")}
             return "", {"green": ", ".join(names.get(source, "") for source in green["sources"]), "color": green["color"],
                         "strength": green["strength"], "behind": behind["name"], "background": green["version"]}
+        if kind == "schedule":
+            wanted = request.get("id") or max((item["id"] for item in state["schedule"]), key=lambda identifier: int(identifier[1:]), default=None)
+            item = next((item for item in state["schedule"] if item["id"] == wanted), None)
+            if not item:
+                return "", {}
+            names |= {found["id"]: found["name"] for found in state["destinations"] + state["library"]}
+            return item["time"], {"schedule_action": item["action"], "schedule_target": names.get(item["target"], ""), "schedule_on": item["on"],
+                                  "schedule_days": item["date"] or " ".join(str(day + 1) for day in item["days"]), "schedule_time": item["time"]}
+        if name == "clip":
+            return self.clip["name"] or "", {"clip": self.clip["name"]}
         if name == "slide":
             return "", {f"slide_{key}": value for key, value in state["slide"].items()}
         if name == "delay":
@@ -612,6 +676,69 @@ class Studio:
         """Black picture and no sound right now, while the broadcast and the recording go on."""
         channel.hide(flag(request.get("on")))
         self.event("hidden" if channel.state["hidden"] else "shown", channel=channel)
+
+    def _save_schedule(self, channel, request):
+        found = schedule.entry(request)
+        items = channel.state["schedule"]
+        if request.get("id"):
+            self._scheduled_item(channel, request).update(found)
+        elif len(items) >= schedule.LIMIT:
+            raise Refused("too_many")
+        else:
+            items.append({"id": self.store.new_id("t")[0], **found})
+        items.sort(key=lambda item: (item["date"] or "9", item["time"]))
+
+    @staticmethod
+    def _scheduled_item(channel, request):
+        found = next((item for item in channel.state["schedule"] if item["id"] == request.get("id")), None)
+        if not found:
+            raise Refused("not_found")
+        return found
+
+    def _make_clip(self, channel, request):
+        """Of a finished recording from "start", or without a name of what was just on air."""
+        shape, name = choice(request.get("shape"), clips.SHAPES), request.get("name")
+        if self.clip["making"]:
+            raise Refused("clip_busy")
+        if self._free_bytes() < MIN_FREE_BYTES:
+            raise Refused("disk_full")
+        folder = self.store.recordings
+        if name is None:
+            start, seconds = None, choice(request.get("seconds"), clips.LAST_SECONDS)
+            if channel.encoder.replay.seconds() < 5:
+                raise Refused("clip_nothing")
+            source = self.store.library / f"upload-{secrets.token_hex(8)}"
+            stem = channel.id + time.strftime("-%Y%m%d-%H%M%S")
+        else:
+            start, seconds = number(request.get("start"), 0, 1_000_000, "bad_request"), number(request.get("seconds"), 1, clips.MAX_SECONDS, "clip_long")
+            source = self.recording_path(name, [channel.id])
+            if any(item.recorder and source == item.recorder.path for item in self.channels.values()):
+                raise Refused("stop_first")
+            stem = source.stem.partition("-clip")[0]
+        used = {path.stem for path in folder.iterdir()}
+        count = next(count for count in range(1, 10000) if f"{stem}-clip{count}" not in used)
+        target = folder / f"{stem}-clip{count}.mp4"
+        self.clip = {"making": True, "name": target.name, "channel": channel.id}
+        threading.Thread(target=self._clip, args=(channel, source, start, seconds, shape, target), daemon=True).start()
+
+    def _clip(self, channel, source, start, seconds, shape, target):
+        unfinished = self.store.library / f"upload-{secrets.token_hex(8)}"
+        try:
+            if start is None:
+                channel.encoder.replay.write(source)
+            clips.make(source, start, seconds, shape, self.video["height"], unfinished)
+            if not media.examine(unfinished):
+                raise ValueError("it is empty")
+            os.replace(unfinished, target)
+            self.event("clip_ready", target.name, channel)
+        except (OSError, ValueError, Refused, subprocess.SubprocessError) as error:
+            log.error("the clip could not be made: %s", error)
+            self.event("clip_failed", channel=channel)
+        finally:
+            unfinished.unlink(missing_ok=True)
+            if start is None:
+                source.unlink(missing_ok=True)
+            self.clip = {**self.clip, "making": False}
 
     def _set_slide(self, channel, request):
         """What viewers see when the camera on Program is lost."""
@@ -1047,6 +1174,9 @@ class Studio:
         "master": _set_master,
         "transition": _set_transition,
         "slide": _set_slide,
+        "schedule-save": _save_schedule,
+        "schedule-remove": lambda self, channel, request: channel.state["schedule"].remove(self._scheduled_item(channel, request)),
+        "clip": _make_clip,
         "delay": _set_delay,
         "rotation": _set_rotation,
         "overlays": _set_overlays,

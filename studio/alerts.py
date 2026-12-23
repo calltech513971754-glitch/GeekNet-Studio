@@ -31,24 +31,27 @@ BEAT = "alive"
 WORDS = {
     "he": {"camera_down": ["מצלמה נפלה", "{}: אין תמונה מאז {time}"], "camera_back": ["המצלמה חזרה", "{}: עובדת שוב. נפלה ב-{time}"],
            "stream_down": ["השידור נפל", "{}: לא משדר מאז {time}. האולפן מנסה להתחבר שוב."], "stream_back": ["השידור חזר", "{}: משדר שוב. נפל ב-{time}"],
+           "schedule_failed": ["לוח השידורים לא בוצע", "מה שנקבע ל-{} לא קרה. בודקים באולפן."],
            "disk_full": ["ההקלטה נעצרה", "הדיסק כמעט מלא."],
            "silent": ["אין קשר עם האולפן", "המחשב, החשמל או האינטרנט נפלו. האולפן שתק 20 דקות."],
            "studio_back": ["האולפן חזר", "לא היה קשר איתו מאז {time}"],
            "test": ["התראת ניסיון", "ההתראות מהאולפן מגיעות לטלפון הזה."]},
     "ar": {"camera_down": ["انقطعت كاميرا", "{}: لا صورة منذ {time}"], "camera_back": ["عادت الكاميرا", "{}: تعمل من جديد. انقطعت في {time}"],
            "stream_down": ["انقطع البث", "{}: لا يبث منذ {time}. الاستوديو يحاول الاتصال من جديد."], "stream_back": ["عاد البث", "{}: يبث من جديد. انقطع في {time}"],
+           "schedule_failed": ["لم يُنفّذ جدول البث", "ما حُدد للساعة {} لم يحدث. افحصوا الاستوديو."],
            "disk_full": ["توقف التسجيل", "القرص شبه ممتلئ."],
            "silent": ["لا اتصال بالاستوديو", "انقطع الحاسوب أو الكهرباء أو الإنترنت. الاستوديو صامت منذ 20 دقيقة."],
            "studio_back": ["عاد الاستوديو", "لم يكن هناك اتصال به منذ {time}"],
            "test": ["تنبيه تجريبي", "تنبيهات الاستوديو تصل إلى هذا الهاتف."]},
     "en": {"camera_down": ["A camera is down", "{}: no picture since {time}"], "camera_back": ["The camera is back", "{}: working again. It went down at {time}"],
            "stream_down": ["The broadcast is down", "{}: not streaming since {time}. The studio keeps trying."], "stream_back": ["The broadcast is back", "{}: streaming again. It went down at {time}"],
+           "schedule_failed": ["The schedule was not kept", "What was set for {} did not happen. Check the studio."],
            "disk_full": ["Recording stopped", "The disk is nearly full."],
            "silent": ["No contact with the studio", "The computer, the power or the internet went down. The studio has been silent for 20 minutes."],
            "studio_back": ["The studio is back", "There was no contact with it since {time}"],
            "test": ["Test alert", "Alerts from the studio reach this phone."]},
 }
-LOOKS = {"down": (5, "rotating_light"), "back": (3, "white_check_mark"), "full": (4, "warning"), "silent": (5, "rotating_light"), "test": (4, "bell")}
+LOOKS = {"down": (5, "rotating_light"), "back": (3, "white_check_mark"), "full": (4, "warning"), "failed": (5, "warning"), "silent": (5, "rotating_light"), "test": (4, "bell")}
 
 
 def new_topic():

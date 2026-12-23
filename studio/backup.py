@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import VERSION, delay, store
+from . import VERSION, delay, schedule, store
 from .store import Refused, choice, number
 
 MARK = b"GeekNet Studio backup 1\n"
@@ -140,6 +140,8 @@ def _check(state):
             require(isinstance(item["bytes"], int) and isinstance(item["name"], str) and isinstance(item["listed"], bool) and isinstance(item["audio"], bool))
         if channel["green"]["behind"] not in {"image"} | sources | files:
             channel["green"]["behind"] = "image"
+        ids(channel["schedule"], "t")
+        channel["schedule"] = [{"id": item["id"], **schedule.entry(item)} for item in channel["schedule"]]
         for place in ("program", "preview"):
             if channel[place] not in sources | scenes:
                 channel[place] = None

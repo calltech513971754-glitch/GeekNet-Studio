@@ -305,6 +305,13 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/system":
             if self.signed_in("admin"):
                 self.reply(200, self.server.studio.condition())
+        elif path == "/api/discover":
+            if self.signed_in("admin"):
+                self.note(self.server.sessions.user(self.token()).name, "discover")
+                try:
+                    self.reply(200, {"cameras": self.server.studio.find_cameras()})
+                except Refused as error:
+                    self.reply(400, {"error": error.code})
         elif path == "/api/users":
             if self.signed_in("admin"):
                 self.reply(200, {"users": self.server.sessions.users.list()})

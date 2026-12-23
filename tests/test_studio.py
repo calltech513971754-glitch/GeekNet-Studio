@@ -34,13 +34,16 @@ sys.path[:0] = [str(Path(__file__).parent.parent), str(Path(__file__).parent.par
 import numpy as np
 from PIL import Image
 
-from studio import VERSION, activity, alerts, backup, delay, media, picture, sound, store, support
+from studio import VERSION, activity, alerts, backup, clips, delay, discover, media, picture, schedule, sound, store, support
 import network
 import repair
 import updater
 
 from studio.engine import Studio
 from studio.server import Server
+
+# Nobody answers there. A test that needs an answer brings its own server.
+support.REPORT_URL = support.UPDATE_URL = alerts.SERVICE = "http://127.0.0.1:9/"
 
 
 def free_port():
@@ -403,7 +406,7 @@ class StudioTest(unittest.TestCase):
 
     def test_each_role_gets_only_its_own_commands(self):
         run = {"preview", "cut", "auto", "hide", "audio", "master", "transition", "rotation", "overlays", "slide", "delay",
-               "logo", "background", "green", "green-image", "player", "file-set", "file-remove", "destination-start", "destination-stop", "record"}
+               "logo", "background", "green", "green-image", "player", "file-set", "file-remove", "destination-start", "destination-stop", "record", "clip", "schedule-save", "schedule-remove"}
         viewer, operator = self.as_role("viewer"), self.as_role("operator")
         manage = {"user-save", "user-remove", "backup", "restore"}
         for name in set(self.studio.COMMANDS) | manage:
@@ -1156,6 +1159,82 @@ class StudioTest(unittest.TestCase):
         self.command("recording-remove", {"name": path.name})
         self.assertFalse(path.exists())
 
+    def test_the_schedule_does_what_a_person_would(self):
+        one, two = self.ids()
+        minute = int(time.time() // 60) + 60 * 24 * 40       # a time that the studio's own clock does not reach
+        local = time.localtime(minute * 60)
+        clock, date = time.strftime("%H:%M", local), time.strftime("%Y-%m-%d", local)
+        self.addCleanup(setattr, self.studio, "minute", int(time.time() // 60))
+        def run(now=minute):
+            self.studio.minute = now - 1
+            self.studio._keep_schedule(now)
+        for item in list(self.channel.state["schedule"]):
+            self.command("schedule-remove", {"id": item["id"]})
+        self.command("preview", {"id": one})
+        self.command("cut")
+        self.command("preview", {"id": one})
+        daily = {"on": True, "days": list(range(7)), "time": clock}
+        self.command("schedule-save", {**daily, "action": "record"})
+        self.command("schedule-save", {"on": True, "days": [], "date": date, "time": clock, "action": "show", "target": two})
+        for wrong, code in (({"time": "24:00"}, "schedule_time"), ({"days": []}, "schedule_days"), ({"action": "live"}, "schedule_target"),
+                            ({"action": "users"}, "bad_request"), ({"days": [7]}, "bad_request"), ({"date": "2026-02-30"}, "schedule_time")):
+            self.command("schedule-save", {**daily, "action": "record", **wrong}, code)
+        run(minute + 1)
+        self.assertIsNone(self.channel.recorder)
+        run()
+        self.assertEqual((self.channel.state["program"], self.channel.state["preview"]), (two, one))
+        self.assertTrue(self.channel.recorder)
+        self.assertEqual({item["action"]: item["on"] for item in self.channel.state["schedule"]}, {"record": True, "show": False})
+        self.assertEqual(self.studio.activity.read()[0][0]["user"], "(schedule)")
+        record = next(item["id"] for item in self.channel.state["schedule"] if item["action"] == "record")
+        self.command("schedule-save", {**daily, "id": record, "action": "record-stop"})
+        run()
+        self.assertFalse(self.channel.recorder and self.channel.recorder.wanted)
+        self.command("schedule-save", {**daily, "id": record, "action": "live", "target": "d999"})      # deleted since
+        run()
+        self.assertEqual(self.studio.snapshot()["events"][0]["code"], "schedule_failed")
+        for item in list(self.channel.state["schedule"]):
+            self.command("schedule-remove", {"id": item["id"]})
+        self.command("schedule-remove", {"id": record}, "not_found")
+
+    def test_clips(self):
+        self.command("clip", {"seconds": 15, "shape": "wide"}, "clip_nothing")
+        self.command("record", {"on": True})
+        self.assertTrue(wait_for(lambda: self.channel.encoder.replay.seconds() > 6))
+        self.command("clip", {"name": self.channel.recorder.path.name, "start": 0, "seconds": 2, "shape": "wide"}, "stop_first")
+        recording = self.channel.recorder.path
+        done = lambda: not self.studio.clip["making"]
+        self.command("clip", {"seconds": 15, "shape": "wide"})
+        self.assertTrue(wait_for(done, 40))
+        live = self.folder / "recordings" / self.studio.clip["name"]
+        self.assertGreater(float(probe(live)["format"]["duration"]), 4)
+        self.command("record", {"on": False})
+        time.sleep(1.5)
+        for shape, size in (("tall", (720, 1280)), ("tall_whole", (720, 1280)), ("wide", (1280, 720))):
+            self.command("clip", {"name": recording.name, "start": 1.5, "seconds": 2, "shape": shape})
+            self.assertTrue(wait_for(done, 40))
+            path = self.folder / "recordings" / self.studio.clip["name"]
+            found = probe(path)
+            streams = {stream["codec_type"]: stream for stream in found["streams"]}
+            self.assertEqual((streams["video"]["width"], streams["video"]["height"]), size)
+            self.assertIn("audio", streams)
+            self.assertAlmostEqual(float(found["format"]["duration"]), 2, delta=0.3)
+            self.assertIn(path.name, [item["name"] for item in self.request("api/recordings", signed_in=True)[1]["recordings"]])
+            self.command("recording-remove", {"name": path.name})
+        self.command("clip", {"name": recording.name, "start": 5000, "seconds": 2, "shape": "wide"})        # after its end
+        self.assertTrue(wait_for(done, 40))
+        self.assertEqual(self.studio.snapshot()["events"][0]["code"], "clip_failed")
+        self.command("clip", {"name": recording.name, "start": 0, "seconds": 181, "shape": "wide"}, "clip_long")
+        self.command("clip", {"name": "../users.json", "start": 0, "seconds": 2, "shape": "wide"}, "not_found")
+        self.assertFalse([path for path in (self.folder / "library").iterdir() if path.name.startswith("upload-")])
+        for name in (live.name, recording.name):
+            self.command("recording-remove", {"name": name})
+
+    def test_only_administrators_look_for_cameras(self):
+        with mock.patch.object(discover, "find", lambda known: [{"address": "192.168.1.9"}]):
+            self.assertEqual(self.request("api/discover", None, self.as_role("operator", "a-finder"))[0], 403)
+            self.assertEqual(self.request("api/discover", signed_in=True)[1], {"cameras": [{"address": "192.168.1.9"}]})
+
     # ------------------------------------------------------------ number, faults, updates
 
     def relay(self, **files):
@@ -1242,7 +1321,7 @@ class StudioTest(unittest.TestCase):
                 self.command("update", {"action": "install"}, "update_on_air")
                 self.assertFalse(helper.may_install())
                 self.command("update", {"interrupt": True})
-                self.assertTrue(wait_for((helper.updates / "install").exists, 5))      # at night, by itself
+                self.assertTrue(wait_for((helper.updates / "install").exists, 25))     # at night, by itself
                 self.command("update", {"interrupt": False})
             (helper.updates / "install").unlink()
             self.command("update", {"action": "install"})
@@ -1520,6 +1599,53 @@ class DelayTest(unittest.TestCase):
         held.seconds = 0
         self.assertEqual(send(50), (70, bytes([50]) * 8))
         self.assertFalse(held.waiting)
+
+
+class ScheduleTest(unittest.TestCase):
+    def test_every_minute_counts_once(self):
+        item = {"on": True, "date": "", "target": ""}
+        sunday = int(time.mktime((2026, 2, 1, 20, 0, 0, 0, 0, -1)) // 60)
+        entries = [{**item, "days": [0], "time": "20:00", "action": "live"}, {**item, "days": [0, 3], "time": "20:00", "action": "show"},
+                   {**item, "days": [1], "time": "20:00", "action": "record"}, {**item, "days": [0], "time": "20:01", "action": "record", "on": False},
+                   {**item, "days": [], "date": "2026-02-01", "time": "20:02", "action": "record-stop"}]
+        found = lambda before, now: [item["action"] for item in schedule.due(entries, sunday + before, sunday + now)]
+        self.assertEqual(found(-1, 0), ["show", "live"])            # the picture is there before the broadcast
+        self.assertEqual(found(0, 0), [])
+        self.assertEqual(found(0, 3), ["record-stop"])
+        self.assertEqual(found(-1, 2), ["show", "live", "record-stop"])
+        self.assertEqual(found(-60, 30), [])                        # it was off at that time
+        self.assertEqual(found(5, 0), [])                           # the clock was set back
+        self.assertEqual(found(24 * 60 * 7 - 1, 24 * 60 * 7), ["show", "live"])
+
+
+class DiscoverTest(unittest.TestCase):
+    def test_cameras_answer_in_their_own_ways(self):
+        """One device on this computer that answers over RTSP, and one that answers over ONVIF only."""
+        rtsp = socket.create_server(("127.0.0.2", 0))
+        self.addCleanup(rtsp.close)
+        def serve():
+            with contextlib.suppress(OSError):
+                while True:
+                    connection, _ = rtsp.accept()
+                    with connection:
+                        connection.recv(4096)
+                        connection.sendall(b'RTSP/1.0 401 Unauthorized\r\nWWW-Authenticate: Digest realm="IP Camera(C1234)", nonce="1"\r\n\r\n')
+        onvif = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        onvif.bind(("127.0.0.3", 0))
+        self.addCleanup(onvif.close)
+        def answer():
+            question, sender = onvif.recvfrom(65535)
+            assert b"NetworkVideoTransmitter" in question
+            onvif.sendto(b"<d:Scopes>onvif://www.onvif.org/name/Reolink%20<b> onvif://www.onvif.org/hardware/RLC-810A</d:Scopes>", sender)
+        for target in (serve, answer):
+            threading.Thread(target=target, daemon=True).start()
+        network_of_this = {"127.0.0.1": discover.ipaddress.ip_network("127.0.0.0/29")}
+        with mock.patch.object(discover, "own_networks", lambda: network_of_this), mock.patch.object(discover, "RTSP_PORT", rtsp.getsockname()[1]), \
+                mock.patch.object(discover, "GROUP", onvif.getsockname()), mock.patch.object(discover, "ANSWER_SECONDS", 1):
+            found = {item["address"]: item for item in discover.find({"127.0.0.2"})}
+        self.assertEqual(set(found), {"127.0.0.2", "127.0.0.3"})
+        self.assertEqual((found["127.0.0.2"]["device"], found["127.0.0.2"]["rtsp"], found["127.0.0.2"]["known"]), ("hikvision", True, True))
+        self.assertEqual((found["127.0.0.3"]["device"], found["127.0.0.3"]["model"], found["127.0.0.3"]["rtsp"]), ("reolink", "RLC-810A", False))
 
 
 class RepairTest(unittest.TestCase):

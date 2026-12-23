@@ -13,8 +13,8 @@ MAX_BYTES = 10_000_000      # then the file becomes the older one, and the one b
 MERGE_SECONDS = 2           # a slider sends many values; only the first and last are written
 GROUPS = {
     "people": ("sign-in", "sign-in-failed", "sign-out", "password", "user-", "denied"),
-    "broadcast": ("destination", "record"),
-    "cameras": ("source", "scene"),
+    "broadcast": ("destination", "record", "clip", "schedule"),
+    "cameras": ("source", "scene", "discover"),
     "channels": ("channel",),
     "files": ("file", "player"),
     "production": ("preview", "cut", "auto", "hide", "show", "audio", "master", "transition",

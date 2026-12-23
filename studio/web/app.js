@@ -917,15 +917,16 @@ const DEVICES = {
   reolink: ["Reolink", (channel) => `/h264Preview_${String(channel).padStart(2, "0")}_main`],
 };
 
-function sourceDialog(source) {
-  const start = !source ? "hikvision" : source.kind;
-  const name = h("input", { value: source?.name ?? "", required: true, maxLength: 80, dir: "auto" });
+// found: a camera that discovery found on the network.
+function sourceDialog(source, found) {
+  const start = source ? source.kind : found ? found.device ?? "rtsp" : "hikvision";
+  const name = h("input", { value: source?.name ?? found?.name ?? "", required: true, maxLength: 80, dir: "auto" });
   const device = h("select", { onchange: arrange }, options([
     ...Object.entries(DEVICES).map(([key, value]) => [key, value[0]]),
     ["rtsp", t("other_rtsp")], ["http", t("web_video")], ["test", t("test")]], start));
-  const host = h("input", { className: "ltr", placeholder: "192.168.1.20" });
+  const host = h("input", { className: "ltr", value: found?.address ?? "", placeholder: "192.168.1.20" });
   const channel = h("input", { type: "number", min: 1, max: 256, value: 1 });
-  const url = h("input", { className: "ltr", value: source?.url ?? "", placeholder: "rtsp://192.168.1.20:554/stream1" });
+  const url = h("input", { className: "ltr", value: source?.url ?? (found ? `rtsp://${found.address}:554/` : ""), placeholder: "rtsp://192.168.1.20:554/stream1" });
   const user = h("input", { className: "ltr", value: source?.user ?? "", autocomplete: "off" });
   const password = h("input", { type: "password", className: "ltr", autocomplete: "new-password" });
   const fields = {
@@ -949,6 +950,23 @@ function sourceDialog(source) {
         url: known ? `rtsp://${place}${place.includes(":") ? "" : ":554"}${known[1](Number(channel.value))}` : url.value.trim(),
         user: user.value, password: password.value });
     });
+}
+
+function discoverDialog() {
+  const list = h("div", { className: "found" }, h("p", { className: "muted" }, t("discover_wait")));
+  dialog(t("discover"), [list, h("p", { className: "muted" }, t("discover_help"))], t("close"), () => {}, false, false);
+  (async () => {
+    try {
+      const response = await fetch("/api/discover"), body = await response.json();
+      if (!response.ok) throw new Error(t(body.error));
+      list.replaceChildren(body.cameras.length ? h("ul", { className: "list" }, body.cameras.map((item) => h("li", {}, avatar("sources"),
+        h("div", { className: "what" }, h("bdi", {}, [DEVICES[item.device]?.[0], item.model || item.name].filter(Boolean).join(" ") || t("discover_unknown")),
+          h("div", { className: "muted" }, h("bdi", { className: "ltr" }, item.address), !item.rtsp && ` · ${t("discover_no_rtsp")}`)),
+        item.known ? h("span", { className: "muted" }, t("discover_known"))
+          : button(t("discover_add"), () => { list.closest("dialog").close(); sourceDialog(null, item); }, "", { symbol: "plus" }))))
+        : h("p", {}, t("discover_none")));
+    } catch (error) { list.replaceChildren(h("p", { className: "error" }, error.message)); }
+  })();
 }
 
 // The parts of a camera's picture that nobody may see. Drawn with a finger, a mouse or the keyboard.
@@ -1081,7 +1099,7 @@ function status(item) {
 
 function sourcesPage() {
   return [
-    h("div", { className: "toolbar" }, button(t("add_source"), () => sourceDialog(), "main", { symbol: "plus" })),
+    h("div", { className: "toolbar" }, button(t("add_source"), () => sourceDialog(), "main", { symbol: "plus" }), button(t("discover"), discoverDialog, "", { symbol: "search" })),
     part("ul", "list", () => state.sources, () => state.sources.length ? state.sources.map((source) => h("li", {}, avatar("sources"),
       h("div", { className: "what" }, h("bdi", {}, source.name), h("div", { className: "muted" },
         source.kind === "test" ? t("test") : h("bdi", { className: "ltr" }, source.url), source.private && ` · ${t("private_count", source.private.areas.length)}`)),
@@ -1135,15 +1153,91 @@ function outputsPage() {
         () => act("record", { on: !state.recording.on }), state.recording.on ? "danger" : "", { symbol: state.recording.on ? "stop" : "record" })),
       h("p", { className: "muted" }, t("free", state.free_gb))];
     }),
+    part("div", "actions", () => [state.replay >= 5, state.clip], () => {
+      if (state.clip && !state.clip.making && clipSeen !== state.clip.name) { clipSeen = state.clip.name; setTimeout(loadRecordings, 100); }
+      return [state.clip?.making ? h("span", { className: "muted" }, t("clip_making"))
+        : state.replay >= 5 && button(t("clip_last"), () => clipDialog(), "", { symbol: "cut" })];
+    }),
     part("ul", "list", () => recordings, () => recordings.length ? recordings.map((item) => h("li", {}, avatar("file"),
       h("div", { className: "what" }, h("bdi", { className: "ltr" }, item.name),
         h("div", { className: "muted numbers" }, h("bdi", {}, `${(item.bytes / 1e6).toFixed(1)} MB`), item.active && ` · ${t("recording_now")}`, item.deleted_channel && ` · ${t("deleted_channel")}`)),
       h("a", { href: `/recordings/${item.name}?download`, className: "download" }, icon("download"), t("download")),
       !item.active && !item.deleted_channel && button(t("to_files"), async () => { if (await act("recording-play", { name: item.name })) toast(t("file_added", item.name)); }, "", { symbol: "files" }),
+      !item.active && !item.deleted_channel && !item.name.includes("-clip") && button(t("clip"), () => clipDialog(item), "", { symbol: "cut" }),
       is("admin") && !item.active && button(t("remove"), () => confirmRemove(item.name, "recording-remove", { name: item.name }, loadRecordings), "quiet", { symbol: "remove" })))
       : h("li", { className: "empty" }, t("no_recordings"))),
     is("admin") && cleaningControls(),
+    scheduleSection(),
   ];
+}
+
+let clipSeen = null;
+
+// recording: one that is finished; without it, what was just on air.
+function clipDialog(recording) {
+  const shape = h("select", {}, options(["tall", "tall_whole", "wide"].map((value) => [value, t(`clip_${value}`)]), "tall"));
+  let time, make;
+  if (recording) {
+    const video = h("video", { src: `/recordings/${recording.name}`, controls: true, preload: "metadata", playsInline: true });
+    const second = (value) => h("input", { type: "number", min: 0, step: 0.1, value, required: true });
+    const start = second(0), seconds = Object.assign(second(30), { min: 1, max: 180 });
+    const here = (input, value) => button(t(input === start ? "clip_start_here" : "clip_end_here"), () => { input.value = Math.max(input === start ? 0 : 1, value()).toFixed(1); });
+    time = [video, h("div", { className: "actions" }, here(start, () => video.currentTime), here(seconds, () => Math.min(180, video.currentTime - start.value))),
+      h("div", { className: "row" }, field(t("clip_start"), start), field(t("clip_seconds"), seconds))];
+    make = () => ({ name: recording.name, start: Number(start.value), seconds: Number(seconds.value) });
+  } else {
+    const seconds = h("select", {}, options([15, 30, 60].map((value) => [value, t(`clip_last_${value}`)]), 30));
+    time = [field(t("clip_seconds"), seconds)];
+    make = () => ({ seconds: Number(seconds.value) });
+  }
+  dialog(t("clip"), [...time, field(t("clip_shape"), shape), h("p", { className: "muted" }, t("clip_help"))], t("clip_make"),
+    () => post("clip", { ...make(), shape: shape.value }));
+}
+
+const SCHEDULED = ["show", "play", "live", "live-stop", "record", "record-stop"];
+const dayName = (day) => new Date(2026, 1, 1 + day).toLocaleDateString(language, { weekday: "short" });       // 1.2.2026 is a Sunday
+
+function scheduledTargets(action) {
+  return { show: allScenes().map((item) => [item.id, item.name]),
+    play: [["", t("schedule_list")], ...state.library.map((item) => [item.id, item.name])],
+    live: state.destinations.map((item) => [item.id, item.name]),
+    "live-stop": [["", t("schedule_all")], ...state.destinations.map((item) => [item.id, item.name])] }[action];
+}
+
+function scheduleDialog(item) {
+  const action = h("select", { onchange: arrange }, options(SCHEDULED.map((name) => [name, t(`schedule_${name}`)]), item?.action));
+  const target = h("select"), what = field(t("schedule_target"), target);
+  const time = h("input", { type: "time", required: true, value: item?.time ?? "20:00" });
+  const repeat = h("select", { onchange: arrange }, options([["days", t("schedule_weekly")], ["date", t("schedule_once")]], item?.date ? "date" : "days"));
+  const days = [0, 1, 2, 3, 4, 5, 6].map((day) => h("input", { type: "checkbox", checked: item && !item.date ? item.days.includes(day) : true }));
+  const week = h("fieldset", { className: "days" }, h("legend", {}, t("schedule_week")), days.map((box, day) => h("label", { className: "check" }, box, dayName(day))));
+  const date = h("input", { type: "date", value: item?.date || new Date().toLocaleDateString("sv") }), once = field(t("schedule_date"), date);
+  function arrange() {
+    const targets = scheduledTargets(action.value);
+    what.hidden = !targets;
+    target.replaceChildren(...options(targets ?? [], item?.target));
+    week.hidden = repeat.value !== "days";
+    once.hidden = repeat.value !== "date";
+  }
+  arrange();
+  dialog(t(item ? "schedule_edit" : "schedule_add"), [field(t("schedule_action"), action), what, h("div", { className: "row" }, field(t("schedule_hour"), time), field(t("schedule_repeat"), repeat)), week, once],
+    t("save"), () => post("schedule-save", { id: item?.id, on: item?.on ?? true, action: action.value, target: what.hidden ? "" : target.value, time: time.value,
+      days: repeat.value === "days" ? days.flatMap((box, day) => box.checked ? [day] : []) : [], date: repeat.value === "date" ? date.value : "" }));
+}
+
+function scheduleSection() {
+  const when = (item) => item.date ? new Date(`${item.date}T12:00`).toLocaleDateString("he-IL") : item.days.length === 7 ? t("schedule_daily") : item.days.map(dayName).join(", ");
+  return h("div", {}, heading(t("schedule"), button(t("schedule_add"), () => scheduleDialog(), "", { symbol: "plus" })),
+    h("p", { className: "muted" }, t("schedule_help")),
+    part("ul", "list", () => [state.schedule, state.destinations.map((item) => item.name), state.library.length, allScenes().map((item) => item.name)], () => state.schedule.length ? state.schedule.map((item) => {
+      const found = scheduledTargets(item.action)?.find(([id]) => id === item.target);
+      return h("li", { className: item.on ? "" : "quiet" }, h("b", { className: "numbers" }, item.time),
+        h("div", { className: "what" }, h("bdi", {}, t(`schedule_${item.action}`)), found && [": ", h("bdi", {}, found[1])],
+          scheduledTargets(item.action) && !found && h("span", { className: "error" }, " ", t("schedule_missing")), h("div", { className: "muted" }, when(item))),
+        h("label", { className: "check" }, h("input", { type: "checkbox", checked: item.on, onchange: (event) => act("schedule-save", { ...item, on: event.target.checked }) }), t("schedule_on")),
+        button(t("edit"), () => scheduleDialog(item), "", { symbol: "edit" }),
+        button(t("remove"), () => confirmRemove(`${item.time} ${t(`schedule_${item.action}`)}`, "schedule-remove", { id: item.id }), "quiet", { symbol: "remove" }));
+    }) : h("li", { className: "empty" }, t("schedule_none"))));
 }
 
 function cleaningControls() {
@@ -1237,13 +1331,14 @@ const pickWord = (entry) => entry[Object.keys(LANGUAGES).indexOf(language)];
 const didWhat = (action) => WORDS.did[action] ? pickWord(WORDS.did[action]) : action;
 const fieldName = (name) => WORDS.fields[name] ? pickWord(WORDS.fields[name]) : name;
 const aboutWhat = (target) => target === "(files)" ? t("files") : target;
-const whoDid = (user) => user === "" ? t("the_studio") : user === "(console)" ? t("the_console") : user;
+const whoDid = (user) => user === "" ? t("the_studio") : user === "(console)" ? t("the_console") : user === "(schedule)" ? t("schedule") : user;
 const fullTime = (seconds) => new Date(seconds * 1000).toLocaleString("he-IL", { dateStyle: "short", timeStyle: "medium" });
 
 function fieldValue(name, value) {
   if (value === null || value === "") return "–";
   if (typeof value === "boolean") return t(value ? "yes" : "no");
   if (name === "behind" && value === "(image)") return t("behind_image");
+  if (name === "schedule_action") return t(`schedule_${value}`);
   if (name === "private_style") return t(`private_${value}`);
   if (name === "color") return t(`${value}_color`);
   if (name === "channels" && value === "*") return t("every_channel");
@@ -1257,10 +1352,10 @@ function changeParts([name, before, after]) {
 
 function reportGroup(action) {
   if (/^(sign-|password|user-|denied)/.test(action)) return "people";
-  if (/^(destination|record)/.test(action)) return "broadcast";
+  if (/^(destination|record|clip|schedule)/.test(action)) return "broadcast";
   if (/^channel/.test(action)) return "channels";
   if (/^(file|player)/.test(action)) return "files";
-  if (/^(source|scene)/.test(action)) return "cameras";
+  if (/^(source|scene|discover)/.test(action)) return "cameras";
   return /^(video|backup|restore|studio-|too_slow|disk_full|settings_damaged|update|fault|alerts)/.test(action) ? "system" : "production";
 }
 
@@ -1317,7 +1412,7 @@ function reportsPage() {
   return [
     h("div", { className: "toolbar filters-row" }, search,
       part("div", "", () => users.map((user) => user.name), () => choose("user", t("user"), [["", t("every_user")],
-        ...users.map((user) => [user.name, user.name]), ["(studio)", t("the_studio")], ["(console)", t("the_console")]])),
+        ...users.map((user) => [user.name, user.name]), ["(studio)", t("the_studio")], ["(console)", t("the_console")], ["(schedule)", t("schedule")]])),
       choose("group", t("action"), [["", t("every_action")], ...REPORT_GROUPS.map((name) => [name, t(`group_${name}`)])]),
       button(t("refresh"), () => loadReports(), "", { symbol: "refresh" }),
       button(t("download_reports"), downloadReports, "main", { symbol: "download" })),

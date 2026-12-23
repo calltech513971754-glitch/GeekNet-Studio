@@ -15,6 +15,7 @@ const GUIDE = [
     title: ["הוספת מצלמה", "إضافة كاميرا", "Adding a camera"],
     steps: [
       ["במסך **מקורות** לוחצים על **הוספת מקור**.", "في شاشة **المصادر** اضغطوا **إضافة مصدر**.", "On the **Sources** screen, press **Add source**."],
+      ["**חיפוש מצלמות ברשת** מוצא מצלמות ומקליטים לבד. לוחצים על **הוספה** ליד המכשיר.", "**البحث عن كاميرات في الشبكة** يجد الكاميرات والمسجلات تلقائيًا. اضغطوا **إضافة** بجانب الجهاز.", "**Find cameras on the network** finds cameras and recorders by itself. Press **Add** next to the device."],
       ["בוחרים את סוג המכשיר, למשל Hikvision או Dahua, ומקלידים את כתובת ה-IP שלו.", "اختاروا نوع الجهاز، مثل Hikvision أو Dahua، واكتبوا عنوان IP.", "Choose the device type, such as Hikvision or Dahua, and type its IP address."],
       ["במקליט (NVR) בוחרים גם מספר ערוץ. במצלמה בודדת משאירים 1.", "في المسجل (NVR) اختاروا أيضًا رقم القناة. للكاميرا الواحدة اتركوا 1.", "For a recorder (NVR), also choose the channel. For a single camera, leave 1."],
       ["ממלאים את שם המשתמש והסיסמה של המכשיר ושומרים. אחרי כמה שניות מופיע **מחובר**.", "املأوا اسم المستخدم وكلمة المرور للجهاز ثم احفظوا. بعد ثوانٍ يظهر **متصل**.", "Fill in the device's user name and password, and save. **Connected** appears after a few seconds."],
@@ -69,6 +70,15 @@ const GUIDE = [
       ["**סיום שידור** עוצר. סגירת הדפדפן לא עוצרת את השידור.", "**إنهاء البث** يوقفه. إغلاق المتصفح لا يوقف البث.", "**Stop streaming** ends it. Closing the browser does not."],
     ],
     tip: ["בפעם הראשונה בוחרים ביוטיוב Private או Unlisted, כדי לבדוק לפני שכולם רואים.", "في المرة الأولى اختاروا في يوتيوب Private أو Unlisted للتجربة قبل أن يرى الجميع.", "The first time, choose Private or Unlisted on YouTube, to check before everyone can see."] },
+  { symbol: "events", role: "operator", go: "outputs",
+    title: ["לוח שידורים וקטעים קצרים", "جدول البث والمقاطع القصيرة", "Schedule and short clips"],
+    steps: [
+      ["במסך **שידור**, תחת **לוח שידורים**, לוחצים על **הוספת פעולה** ובוחרים מה יקרה, באיזו שעה ובאילו ימים.", "في شاشة **البث**، ضمن **جدول البث**، اضغطوا **إضافة إجراء** واختاروا ماذا يحدث وفي أي ساعة وأي أيام.", "On the **Streaming** screen, under **Schedule**, press **Add an action** and choose what happens, at what time and on which days."],
+      ["לשידור קבוע מוסיפים שלוש פעולות: החלפה למצלמה, התחלת שידור וסיום שידור.", "لبث ثابت أضيفوا ثلاثة إجراءات: التبديل إلى كاميرا، بدء البث، إنهاء البث.", "For a regular broadcast, add three actions: switch to a camera, start streaming and stop streaming."],
+      ["בזמן שידור או הקלטה, **קטע ממה ששודר עכשיו** שומר את הדקה האחרונה.", "أثناء البث أو التسجيل، **مقطع مما بُث الآن** يحفظ الدقيقة الأخيرة.", "While streaming or recording, **Clip what was just on air** keeps the last minute."],
+      ["ליד הקלטה, **יצירת קטע** חותך חלק ממנה. צורה לאורך מתאימה ל-Shorts, ל-Reels ול-TikTok.", "بجانب تسجيل، **إنشاء مقطع** يقص جزءًا منه. الشكل الطولي مناسب لـ Shorts وReels وTikTok.", "Next to a recording, **Make a clip** cuts a part of it. The upright shape suits Shorts, Reels and TikTok."],
+    ],
+    tip: ["אם המחשב כבוי בשעה שנקבעה, הפעולה לא מתבצעת אחר כך.", "إذا كان الحاسوب مطفأ في الساعة المحددة فلن يُنفّذ الإجراء لاحقًا.", "If the computer is off at the set time, the action is not carried out later."] },
   { symbol: "system", role: "admin", go: "settings",
     title: ["גיבוי ומצב המחשב", "النسخ الاحتياطي وحالة الحاسوب", "Backup and this computer"],
     steps: [

@@ -62,6 +62,9 @@ redactor = Redactor()
 
 # ---------------------------------------------------------------- helpers
 
+REPLAY_SECONDS = 60         # how much of the past a clip can be made of
+
+
 def ffmpeg(*arguments):
     return ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "warning", *map(str, arguments)]
 
@@ -462,6 +465,35 @@ def encoder_works(name):
         return False
 
 
+class Replay:
+    """The newest minute of what a channel sends out, encoded, in memory."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.pieces = collections.deque()       # (time, MPEG-TS packets)
+
+    def feed(self, data):
+        now = time.monotonic()
+        with self.lock:
+            self.pieces.append((now, data))
+            while now - self.pieces[0][0] > REPLAY_SECONDS + 4:       # it has to begin at a keyframe
+                self.pieces.popleft()
+
+    def clear(self):
+        with self.lock:
+            self.pieces.clear()
+
+    def seconds(self):
+        with self.lock:
+            return self.pieces[-1][0] - self.pieces[0][0] if self.pieces else 0
+
+    def write(self, path):
+        with self.lock:
+            pieces = [data for _, data in self.pieces]
+        with open(path, "wb") as handle:
+            handle.writelines(pieces)
+
+
 class Encoder(Supervised):
     """Encodes the program once. Runs only while a consumer needs it."""
 
@@ -480,6 +512,7 @@ class Encoder(Supervised):
         self.sounds = queue.SimpleQueue()
         self.video = video
         self.delay = Delay(video)
+        self.replay = Replay()
 
     def _command(self, sound_pipe):
         video = self.video
@@ -532,6 +565,7 @@ class Encoder(Supervised):
         if self.closing.is_set():
             return
         self.frames.clear()
+        self.replay.clear()
         self.frame_ready = threading.Semaphore(0)
         sounds = self.sounds = queue.SimpleQueue()
         read_end, write_end = os.pipe()
@@ -562,6 +596,7 @@ class Encoder(Supervised):
             self.encoding = False
             if not self.wanted.is_set():
                 self.delay.clear()
+                self.replay.clear()
             finished.set()
             sounds.put(None)
             try:
@@ -620,6 +655,7 @@ class Encoder(Supervised):
                 consumers = list(self.consumers)
             for consumer in consumers:
                 consumer.feed(data)
+            self.replay.feed(data)
 
 
 class Consumer(Supervised):

@@ -341,3 +341,8 @@ legend { padding: 0; font-size: 13px; }
 .fault .details { max-height: 220px; overflow: auto; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 dialog.aside, dialog.aside::backdrop { opacity: 0; }
 .about { display: grid; gap: 16px; }
+.days { display: flex; flex-wrap: wrap; gap: 4px 14px; border: 0; padding: 0; margin: 0; }
+.days legend { padding: 0; margin-bottom: 4px; }
+.list .quiet .what, .list .quiet > b { opacity: .55; }
+dialog video { width: 100%; max-height: 40vh; background: #000; border-radius: 8px; }
+.actions + .list, .actions + div > .list { margin-top: 12px; }
