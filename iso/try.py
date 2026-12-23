@@ -1,5 +1,5 @@
 """Installs the disc on an empty virtual computer, starts it, and checks
-that the studio answers and that the screen shows its address and code.
+that the studio answers, also after a fixed address and another port are chosen on the first screen.
 
     try.py DISC.iso FOLDER [--bios]
 
@@ -18,7 +18,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-PORT = 18480
+PORT, OTHER_PORT = 18480, 18481      # here, for 8480 and 9000 in the virtual computer
 ANSWERS = """
   # What went wrong is written to the serial port, which this program reads.
   error-commands:
@@ -57,11 +57,22 @@ class Computer:
     def picture(self, name):
         self.tell("screendump", filename=str(self.folder / f"{name}.png"), format="png")
 
+    def show(self, name):
+        self.picture(name)
+        print(f"{name}, a PNG in base64:", base64.b64encode((self.folder / f"{name}.png").read_bytes()).decode(), flush=True)
+
     def give_up(self, reason):
-        self.picture("stuck")
+        self.show("stuck")
         self.process.kill()
-        print("the last screen, as a PNG in base64:", base64.b64encode((self.folder / "stuck.png").read_bytes()).decode())
         sys.exit(reason)
+
+    def wait_for(self, port, seconds):
+        started = time.monotonic()
+        while not healthy(port):
+            if time.monotonic() - started > seconds:
+                self.give_up(f"the studio did not answer on {port}")
+            time.sleep(3)
+        print(f"the studio answers on {port} after {int(time.monotonic() - started)} seconds", flush=True)
 
     def press(self, *keys):
         for key in keys:
@@ -80,12 +91,12 @@ def disc_with_answers(folder):
     subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-V", "CIDATA", "-J", "-r", "-o", str(folder / "seed.iso"), str(seed)], check=True)
 
 
-def healthy():
+def healthy(port):
     context = ssl.create_default_context()
     context.check_hostname, context.verify_mode = False, ssl.CERT_NONE      # its certificate is self-made
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context)).open(
-                f"https://127.0.0.1:{PORT}/", timeout=5) as response:
+                f"https://127.0.0.1:{port}/", timeout=5) as response:
             return b"GeekNet" in response.read()
     except OSError:
         return False
@@ -122,15 +133,17 @@ def main():
     computer.process.wait()
     print(f"installed in {int(time.monotonic() - started) // 60} minutes")
 
-    computer = Computer(folder, "-nic", f"user,hostfwd=tcp:127.0.0.1:{PORT}-:8480", bios=bios)
-    started = time.monotonic()
-    while not healthy():
-        if time.monotonic() - started > 300 * patience:
-            computer.give_up("the studio did not answer")
-        time.sleep(3)
-    print(f"the studio answers after {int(time.monotonic() - started)} seconds")
-    time.sleep(10 * patience)
+    computer = Computer(folder, "-nic", f"user,hostfwd=tcp:127.0.0.1:{PORT}-:8480,hostfwd=tcp:127.0.0.1:{OTHER_PORT}-:9000", bios=bios)
+    computer.wait_for(PORT, 300 * patience)
+    time.sleep(20 * patience)
     computer.picture("first-screen")
+    # The first screen: a fixed address, the one it has now, with everything as suggested, and port 9000.
+    for keys in (["2"], [], [], [], ["9", "0", "0", "0"]):
+        computer.press(*keys, "ret")
+        time.sleep(4 * patience)
+    computer.wait_for(OTHER_PORT, 90 * patience)
+    time.sleep(5 * patience)
+    computer.show("last-screen")
     if "--keep" in sys.argv:
         print("running; monitor:", computer.monitor)
         return
