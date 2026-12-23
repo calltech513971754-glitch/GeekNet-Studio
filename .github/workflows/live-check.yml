@@ -13,6 +13,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo timeout 240 apt-get install -y --no-install-recommends $(cat system/packages.txt)
+      - run: sudo apt-get update && sudo bash install.sh --image && sudo systemctl start geeknet-studio.service
       - run: cd live && npm install --silent --ignore-scripts playwright-core@1.66.1
-      - run: /usr/bin/python3 -B live/live_call.py
+      - run: timeout 700 sudo /usr/bin/python3 -B live/live_installed.py
+      - if: always()
+        run: sudo journalctl --no-pager -u geeknet-studio | tail -40
