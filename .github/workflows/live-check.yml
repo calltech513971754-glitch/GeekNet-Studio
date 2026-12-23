@@ -1,0 +1,18 @@
+# Temporary, on this branch only: one real call from a guest through the real server.
+name: Live call
+on:
+  push:
+    branches: [claude/live-check]
+permissions:
+  contents: read
+jobs:
+  call:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $(cat system/packages.txt) >/dev/null
+      - run: cd live && npm install --silent --ignore-scripts playwright-core@1.66.1
+      - run: /usr/bin/python3 -B live/live_call.py
