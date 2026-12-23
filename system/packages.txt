@@ -1,0 +1,11 @@
+ca-certificates
+ffmpeg
+openssl
+python3
+python3-numpy
+python3-opencv
+python3-pil
+fonts-dejavu-core
+avahi-daemon
+iproute2
+iputils-ping

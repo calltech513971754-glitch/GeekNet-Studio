@@ -1,0 +1,877 @@
+"""The studio: the shared cameras and scenes, the loops that run every channel, and the commands."""
+
+import base64
+import binascii
+import copy
+import io
+import logging
+import os
+import re
+import secrets
+import shutil
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
+
+from PIL import Image
+
+from . import channel as channels
+from . import media, picture, sound, store
+from .activity import Activity
+from .channel import Channel
+from .store import PLAYER, Refused, choice, flag, number, text
+from .support import Support
+
+log = logging.getLogger("studio")
+
+MONITOR_FPS = 12
+MONITOR_SIZE = (640, 360)
+THUMB_FPS = 4
+THUMB_SIZE = (320, 180)
+MIN_FREE_BYTES = 2_000_000_000
+MAX_LOGO_SIDE = 2000
+MAX_FILES = 200         # in one channel's library
+RECORDING_NAME = re.compile(r"(program|p\d+)-\d{8}-\d{6}(-\d+)?\.mp4")
+
+
+class Studio:
+    def __init__(self, folder):
+        self.store = store.Store(folder)
+        self.activity = Activity(folder)
+        self.state = self.store.state
+        self.lock = threading.RLock()       # guards the state, the workers and the channels
+        self.closing = threading.Event()
+        self.workers = {}
+        self.events = []
+        if self.store.damaged:
+            self.event("settings_damaged")
+        self.channels = {state["id"]: Channel(self, state) for state in self.state["channels"]}
+        self.drawing = ThreadPoolExecutor(channels.LIMIT, "draw")
+        self.images = {}                    # name -> (version, jpeg)
+        self.version = 0
+        self.drawn = 0.0                    # when the program loop last finished a round
+        self.changed = threading.Condition()
+        self.nvenc = None
+        self.support = Support(self, folder)
+        self.threads = [threading.Thread(target=target, daemon=True)
+                        for target in (self._program_loop, self._monitor_loop, self._care_loop)]
+
+    # ------------------------------------------------------------ life
+
+    def start(self):
+        self.activity.add("", "studio-start")
+        self._start_media()
+        for thread in self.threads:
+            thread.start()
+        with self.lock:
+            for channel in self.channels.values():
+                channel.resume()
+        self.support.start()
+
+    def healthy(self):
+        return time.monotonic() - self.drawn < 5
+
+    def _start_media(self):
+        self.video = store.video_settings(self.state)
+        for channel in self.channels.values():
+            channel.start()
+        for source in self.state["sources"]:
+            self._start_worker(source)
+
+    def _stop_media(self):
+        workers, self.workers = list(self.workers.values()), {}
+        for worker in workers:
+            worker.close(wait=False)
+
+    def close(self):
+        self.closing.set()
+        self.support.close()
+        with self.lock:
+            for channel in self.channels.values():
+                channel.close()
+            self._stop_media()
+        self.activity.add("", "studio-stop")
+
+    def _start_worker(self, source):
+        worker = media.SourceWorker(source, self.video)
+        self.workers[source["id"]] = worker
+        worker.start()
+
+    def event(self, code, name="", channel=None):
+        """channel: whose event it is; None for the whole studio."""
+        self.events = [{"time": time.time(), "code": code, "name": name,
+                        "channel": channel and channel.id}] + self.events[:199]
+        if code not in ("hidden", "shown"):     # those are reported as what a person did
+            self.activity.add("", code, name, channel=self.said(channel))
+
+    def said(self, channel):
+        """The name of a channel in the reports. With only one there is nothing to tell apart."""
+        return channel.state["name"] if channel and len(self.state["channels"]) > 1 else ""
+
+    # ------------------------------------------------------------ drawing
+
+    def find(self, kind, wanted):
+        for item in self.state[kind]:
+            if item["id"] == wanted:
+                return item
+        return None
+
+    def _source_picture(self, identifier, width, height, with_name, treat=None, lift=0):
+        source = self.find("sources", identifier)
+        worker = self.workers.get(identifier)
+        if not source or not worker:
+            return picture.blank(width, height)
+        frame = worker.current()
+        if frame is None:
+            return picture.no_signal(source["name"], width, height)
+        frame = picture.resized(frame, width, height)
+        if treat:
+            frame = treat(identifier, frame)
+        if with_name:
+            size = max(10, height // 26)
+            sprite = picture.label(source["name"], size, width // 2)
+            if not frame.flags.writeable:
+                frame = frame.copy()
+            sprite.draw(frame, size, height - sprite.height - size - lift)
+        return frame
+
+    def draw_scene(self, identifier, width, height, names=False, treat=None, lift=0):
+        """treat: changes the picture of a camera. lift: the height of whatever covers the bottom, which the names must stay above."""
+        scene = self.find("scenes", identifier)
+        if not scene:
+            return self._source_picture(identifier, width, height, names, treat, lift)
+        members = [member for member in scene["sources"] if self.find("sources", member)]
+        if not members:
+            return picture.blank(width, height)
+        if scene["kind"] == "pip":
+            main = self._source_picture(members[0], width, height, names, treat, lift)
+            if len(members) == 1:
+                return main
+            return picture.picture_in_picture(
+                main, self._source_picture(members[1], width, height, False, treat), width, height)
+        cells = picture.grid_cells(len(members), width, height)
+        return picture.grid([self._source_picture(member, cell[2], cell[3], names, treat, max(0, cell[1] + cell[3] + lift - height))
+                             for member, cell in zip(members, cells)], width, height)
+
+    def _program_loop(self):
+        next_tick = time.monotonic()
+        while not self.closing.is_set():
+            now = time.monotonic()
+            if now < next_tick:
+                time.sleep(next_tick - now)
+                continue
+            if now - next_tick > 1:     # the computer was asleep or overloaded
+                next_tick = now
+            next_tick += 1 / self.video["fps"]
+            try:
+                with self.lock:
+                    active = list(self.channels.values())
+                    samples = sound.RATE // self.video["fps"]
+                    # Each camera is read once here, and every channel gets the same piece.
+                    blocks = {identifier: worker.sound.read(samples)
+                              for identifier, worker in self.workers.items()}
+                    for channel in active:
+                        channel.advance(now)
+                    mixed = [channel.mix(now, blocks, samples) for channel in active]
+                    frames = [active[0].draw(now)] if len(active) == 1 else \
+                        list(self.drawing.map(lambda channel: channel.draw(now), active))
+                for channel, frame, samples in zip(active, frames, mixed):
+                    channel.offer(frame, samples)
+                self.drawn = time.monotonic()
+            except Exception:       # one bad frame must not end the broadcast
+                log.exception("drawing the program failed")
+                time.sleep(0.2)
+
+    # ------------------------------------------------------------ monitors
+
+    def _publish(self, name, frame, size):
+        self.images[name] = (self.version, picture.jpeg(frame, *size))
+
+    def _monitor_loop(self):
+        count = 0
+        while not self.closing.wait(1 / MONITOR_FPS):
+            if not self.watched():
+                continue
+            count += 1
+            self.version += 1
+            try:
+                with self.lock:
+                    watched = [channel for channel in self.channels.values() if channel.viewers]
+                    previews = [channel.scene(channel.state["preview"], *MONITOR_SIZE) for channel in watched]
+                    tiles = {}
+                    if count % (MONITOR_FPS // THUMB_FPS) == 0:
+                        for item in self.state["sources"] + self.state["scenes"]:
+                            tiles[item["id"]] = self.draw_scene(item["id"], *THUMB_SIZE)
+                        for channel in watched:
+                            tiles[f"{channel.id}/{PLAYER}"] = channel.scene(PLAYER, *THUMB_SIZE)
+                for channel, preview in zip(watched, previews):
+                    channel.levels = channel.mixer.take_levels()
+                    self._publish(f"{channel.id}/preview", preview, MONITOR_SIZE)
+                    if channel.frame is not None:
+                        self._publish(f"{channel.id}/program", channel.frame, MONITOR_SIZE)
+                for name, frame in tiles.items():
+                    self._publish(name, frame, THUMB_SIZE)
+                if tiles:
+                    self.images = {name: image for name, image in self.images.items()
+                                   if name in tiles or name.partition("/")[0] in self.channels}
+            except Exception:
+                log.exception("drawing the monitors failed")
+            with self.changed:
+                self.changed.notify_all()
+
+    def watched(self):
+        return any(channel.viewers for channel in list(self.channels.values()))
+
+    def watch(self, before, after):
+        """A viewer moved from one channel to another; either may be None."""
+        with self.lock:
+            for channel, change in ((before, -1), (after, 1)):
+                if channel:
+                    channel.viewers += change
+
+    # ------------------------------------------------------------ upkeep
+
+    def _care_loop(self):
+        """Watches the disk and reports changes of state as events."""
+        self.nvenc = media.encoder_works("h264_nvenc")
+        known = {}
+        while not self.closing.wait(1):
+            self.activity.settle()
+            with self.lock:
+                status = {("source", key): (worker.status(), None) for key, worker in self.workers.items()}
+                names = {item["id"]: item["name"] for item in self.state["sources"]}
+                for channel in self.channels.values():
+                    names |= {item["id"]: item["name"] for item in channel.state["destinations"]}
+                    status |= {("destination", key): (item.status(), channel)
+                               for key, item in channel.destinations.items()}
+                for (kind, key), (value, channel) in status.items():
+                    if value != known.get((kind, key)) and value != "connecting":
+                        self.event(f"{kind}_{value}", names.get(key, ""), channel)
+                known = {key: value for key, (value, _) in status.items()}
+                full = self._free_bytes() < MIN_FREE_BYTES
+                for channel in self.channels.values():
+                    if channel.recorder and full:
+                        channel.stop_recording()
+                        self.event("disk_full", channel=channel)
+                    if channel.too_slow():
+                        self.event("too_slow", channel=channel)
+                        log.warning("the computer is too slow for these video settings")
+
+    def _free_bytes(self):
+        return shutil.disk_usage(self.store.recordings).free
+
+    # ------------------------------------------------------------ what the interface sees
+
+    def channel_for(self, allowed=None, wanted=None):
+        """The wanted channel, or else the first one that this user may open; None without any."""
+        open_to = [channel for channel in list(self.channels.values())
+                   if allowed is None or channel.id in allowed]
+        return next((channel for channel in open_to if channel.id == wanted), open_to[0] if open_to else None)
+
+    def snapshot(self, role="admin", allowed=None, wanted=None):
+        """What one user sees on one channel. Only administrators see the addresses of cameras
+        and servers, and nobody sees anything of a channel that is not theirs."""
+        with self.lock:
+            channel = self.channel_for(allowed, wanted)
+            state = self.state
+            sources = []
+            for source in state["sources"] if channel else []:
+                worker = self.workers[source["id"]]
+                sources.append({**store.public_source(source), "audio": channel.audio(source["id"]),
+                                "status": worker.status(), "error": worker.error, "has_sound": worker.has_sound})
+            mine = channel.snapshot() if channel else {
+                **store.CHANNEL_DEFAULTS, "channel": None, "recording": {"on": False, "since": None}}
+            mine.pop("audio", None)
+            visible = [item for item in self.channels.values() if allowed is None or item.id in allowed]
+            found = copy.deepcopy({
+                **mine, "channels": [item.summary() for item in visible],
+                "scenes": state["scenes"] if channel else [], "sources": sources,
+                "video": {**state["video"], "effective_bitrate": self.video["bitrate"],
+                          "locked": any(item.busy() for item in self.channels.values())},
+                "nvenc": bool(self.nvenc),
+                "free_gb": round(self._free_bytes() / 1e9),
+                "events": [event for event in self.events if channel and event["channel"] in (None, channel.id)][:50],
+                "time": time.time()})
+        if role != "admin":
+            for source in found["sources"]:
+                source.update(url="", user="")
+            for destination in found["destinations"]:
+                destination["server"] = ""
+        return found
+
+    def list_recordings(self, channel, everything=False):
+        """This channel's recordings; with everything, also those whose channel was deleted."""
+        active = [item.recorder.path for item in self.channels.values() if item.recorder]
+        result = []
+        for path in sorted(self.store.recordings.iterdir(), reverse=True):
+            owner = path.name.partition("-")[0]
+            if not (channel and owner == channel.id) and not (everything and owner not in self.channels):
+                continue
+            if RECORDING_NAME.fullmatch(path.name) and path.is_file() and not path.is_symlink():
+                info = path.stat()
+                result.append({"name": path.name, "bytes": info.st_size, "time": info.st_mtime,
+                               "active": path in active, "deleted_channel": owner not in self.channels})
+        return result
+
+    def recording_path(self, name, allowed=None):
+        """Only a file the studio itself recorded, never a path from the request, and only from
+        the channels this user may open."""
+        if isinstance(name, str) and RECORDING_NAME.fullmatch(name) \
+                and (allowed is None or name.partition("-")[0] in allowed):
+            path = self.store.recordings / name
+            if path.is_file() and not path.is_symlink():
+                return path
+        raise Refused("not_found")
+
+    # ------------------------------------------------------------ commands
+
+    def command(self, name, request, role="admin", user="", address="", allowed=None):
+        """Commands about a channel work on request["channel"], or on the user's first one."""
+        handler = self.COMMANDS.get(name)
+        if not handler:
+            raise Refused("not_found")
+        if not store.allowed(role, "operator" if name in self.OPERATOR_COMMANDS else "admin"):
+            raise Refused("not_allowed")
+        with self.lock:
+            channel = None
+            if name not in self.SHARED_COMMANDS:
+                wanted = request.get("channel")
+                if allowed is not None and wanted is not None and wanted not in allowed:
+                    raise Refused("not_allowed")
+                channel = self.channel_for(allowed, wanted)
+                if not channel or wanted not in (None, channel.id):
+                    raise Refused("no_channel")
+            nothing = ("", {})
+            before = self._view(channel, name, request) if request.get("id") or not name.endswith("-save") else nothing
+            result = handler(self, request) if channel is None else handler(self, channel, request)
+            self.store.save()
+            self._report(channel, name, request, before, self._view(channel, name, request), user, address)
+        with self.changed:
+            self.changed.notify_all()
+        return result or {}
+
+    # What the activity log says about each command.
+
+    UNSEEN_FIELDS = ("password", "key", "logo", "background")       # reported only as replaced
+    MERGED_COMMANDS = ("audio", "master", "transition", "rotation", "overlays", "green")
+    SWITCHES = {"hide": ("show", "hide"), "record": ("record-stop", "record-start")}
+
+    def _view(self, channel, name, request):
+        """(name of the thing a command is about, its values that the command can change)."""
+        kind, state = name.partition("-")[0], channel.state if channel else self.state
+        names = {PLAYER: "(files)"} | {item["id"]: item["name"] for item in self.state["sources"] + self.state["scenes"]}
+        if kind in ("source", "scene", "destination", "channel"):
+            items = state[f"{kind}s"]
+            wanted = request.get("id") or (items[-1]["id"] if items else None)
+            item = next((item for item in items if item["id"] == wanted), None)
+            if not item:
+                return "", {}
+            keys = ("name",) if kind == "channel" else ("name", "kind", "platform", "server", "key", "on")
+            values = {key: item[key] for key in keys if key in item}
+            if kind == "source":
+                shown = store.public_source(item)
+                values |= {"url": shown.get("url"), "user": shown.get("user"),
+                           "password": urlsplit(item.get("url", "")).password}
+            if kind == "scene":
+                values["sources"] = ", ".join(names.get(member, "") for member in item["sources"])
+            return item["name"], values
+        if kind == "file":
+            item = channel.file(request.get("id"))
+            return (item["name"], {"listed": item["listed"]}) if item else ("", {})
+        if name == "player":
+            item = channel.file(state[name]["file"])
+            return "", {"playing": state[name]["on"], "loop": state[name]["loop"], "file": item and item["name"]}
+        if name == "audio" and request.get("id") == PLAYER:
+            return names[PLAYER], dict(channel.audio(PLAYER))
+        if name == "audio":
+            source = self.find("sources", request.get("id"))
+            return (source["name"], dict(channel.audio(source["id"]))) if source else ("", {})
+        if name in ("preview", "cut", "auto"):
+            place = "preview" if name == "preview" else "program"
+            return names.get(state[place], ""), {"on": state[place]}
+        if name == "overlays":
+            return "", {**{key: state[name][key] for key in ("clock", "names")},
+                        **{f"lower_{key}": value for key, value in state[name]["lower"].items()},
+                        **{f"ticker_{key}": value for key, value in state[name]["ticker"].items()}}
+        if name == "logo":
+            return "", {"logo": state[name]["version"], "logo_on": state[name]["on"]}
+        if name == "background":
+            return "", {name: state[name]["version"]}
+        if name in ("green", "green-image"):
+            green = state["green"]
+            behind = channel.file(green["behind"]) or {"name": names.get(green["behind"], "(image)")}
+            return "", {"green": ", ".join(names.get(source, "") for source in green["sources"]), "color": green["color"],
+                        "strength": green["strength"], "behind": behind["name"], "background": green["version"]}
+        if name == "hide":
+            return "", {"on": state["hidden"]}
+        if name == "record":
+            return "", {"on": bool(channel.recorder)}
+        if name == "recording-remove":
+            return str(request.get("name")), {}
+        return "", dict(state[name])
+
+    def _report(self, channel, name, request, before, after, user, address):
+        (old_target, old), (target, new) = before, after
+        changes = [[key, *((None, None) if key in self.UNSEEN_FIELDS else (old.get(key), new.get(key)))]
+                   for key in {**old, **new} if (old.get(key) or None) != (new.get(key) or None)]
+        action = name
+        if name.endswith("-remove"):
+            changes = []
+        elif not changes:
+            return
+        elif name.endswith("-save"):
+            action = name.replace("save", "changed" if request.get("id") else "added")
+        elif "on" in new:
+            changes = []
+            if name in self.SWITCHES:
+                action = self.SWITCHES[name][new["on"]]
+        self.activity.add(user, action, old_target or target, changes, address,
+                          name in self.MERGED_COMMANDS, self.said(channel))
+
+    def _require(self, kind, identifier):
+        item = self.find(kind, identifier)
+        if not item:
+            raise Refused("not_found")
+        return item
+
+    def _require_scene(self, identifier):
+        if not self.find("sources", identifier) and not self.find("scenes", identifier):
+            raise Refused("not_found")
+        return identifier
+
+    @staticmethod
+    def _destination(channel, request):
+        item = next((item for item in channel.state["destinations"] if item["id"] == request.get("id")), None)
+        if not item:
+            raise Refused("not_found")
+        return item
+
+    def _preview(self, channel, request):
+        wanted = request.get("id")
+        channel.state["preview"] = PLAYER if wanted == PLAYER and channel.has_files() else self._require_scene(wanted)
+
+    @staticmethod
+    def _take(channel, cut):
+        target = channel.state["preview"]
+        if not target:
+            raise Refused("nothing_in_preview")
+        if channel.transition:
+            if not cut:
+                raise Refused("busy")
+            channel.transition = None
+        before = channel.state["program"]
+        if target == before:
+            return
+        channel.switch(target, cut)
+        channel.state["preview"] = before or target
+
+    def _hide(self, channel, request):
+        """Black picture and no sound right now, while the broadcast and the recording go on."""
+        channel.state["hidden"] = flag(request.get("on"))
+        self.event("hidden" if channel.state["hidden"] else "shown", channel=channel)
+
+    def _set_transition(self, channel, request):
+        channel.state["transition"] = {
+            "kind": choice(request.get("kind"), ("mix", "wipe")),
+            "duration": number(request.get("duration"), 0.2, 5, "bad_duration")}
+
+    def _set_audio(self, channel, request):
+        # Only what changed is sent, so two quick changes cannot undo each other.
+        source = PLAYER if request.get("id") == PLAYER else self._require("sources", request.get("id"))["id"]
+        request = {**channel.audio(source), **request}
+        channel.state["audio"][source] = {
+            "mode": choice(request.get("mode"), ("off", "on", "follow")),
+            "volume": number(request.get("volume"), sound.FLOOR_DB, 12, "bad_request")}
+
+    def _set_master(self, channel, request):
+        request = {**channel.state["master"], **request}
+        channel.state["master"] = {
+            "volume": number(request.get("volume"), sound.FLOOR_DB, 12, "bad_request"),
+            "muted": flag(request.get("muted"))}
+
+    def _set_rotation(self, channel, request):
+        channel.state["rotation"] = {
+            "on": flag(request.get("on")),
+            "seconds": number(request.get("seconds"), 3, 3600, "bad_rotation")}
+        channel.last_switch = time.monotonic()
+
+    def _set_overlays(self, channel, request):
+        request = {**channel.state["overlays"], **request}
+        lower, ticker = request.get("lower"), request.get("ticker")
+        if not isinstance(lower, dict) or not isinstance(ticker, dict):
+            raise Refused("bad_request")
+        channel.state["overlays"] = {
+            "clock": flag(request.get("clock")), "names": flag(request.get("names")),
+            "lower": {"on": flag(lower.get("on")),
+                      "title": text(lower.get("title"), 80, "long_text", False),
+                      "subtitle": text(lower.get("subtitle"), 120, "long_text", False)},
+            "ticker": {"on": flag(ticker.get("on")), "text": text(ticker.get("text"), 1000, "long_text", False),
+                       "speed": choice(ticker.get("speed"), (1, 2, 3))}}
+
+    def _set_logo(self, channel, request):
+        """The client's logo: a new image, on or off. image null deletes it."""
+        logo = dict(channel.state["logo"])
+        if "image" in request:
+            path = channel.image_path("logo")
+            if request["image"] is None:
+                path.unlink(missing_ok=True)
+                logo = {"on": False, "version": 0}
+            else:
+                store.write_private_bytes(path, clean_image(request["image"]))
+                logo = {"on": True, "version": self.store.new_id("")[1]}
+        elif logo["version"]:
+            logo["on"] = flag(request.get("on"))
+        else:
+            raise Refused("not_found")
+        channel.state["logo"] = logo
+        channel.load_images()
+
+    def _set_background(self, channel, request):
+        """The picture behind sound files, or by itself. image null goes back to the plain one."""
+        path = channel.image_path("background")
+        if request.get("image") is None:
+            if channel.state["program"] == PLAYER and not channel.state["library"]:
+                raise Refused("on_program")
+            path.unlink(missing_ok=True)
+            channel.state["background"] = {"version": 0}
+            if channel.state["preview"] == PLAYER and not channel.has_files():
+                channel.state["preview"] = None
+        else:
+            store.write_private_bytes(path, clean_image(request["image"]))
+            channel.state["background"] = {"version": self.store.new_id("")[1]}
+        channel.load_images()
+
+    def _set_player(self, channel, request):
+        """loop, or on: true with an optional file to start from, or false."""
+        if "loop" in request:
+            channel.state["player"]["loop"] = flag(request["loop"])
+        if "on" not in request:
+            return
+        if not flag(request["on"]):
+            channel.stop_playing()
+            return
+        wanted = request.get("file")
+        if wanted is not None and not channel.file(wanted):
+            raise Refused("not_found")
+        if wanted is None and not any(item["listed"] for item in channel.state["library"]):
+            raise Refused("nothing_to_play")
+        channel.play(wanted)
+
+    @staticmethod
+    def _file(channel, request):
+        item = channel.file(request.get("id"))
+        if not item:
+            raise Refused("not_found")
+        return item
+
+    def _set_file(self, channel, request):
+        """listed: whether the list plays it. up: one place earlier."""
+        item, library = self._file(channel, request), channel.state["library"]
+        if "listed" in request:
+            item["listed"] = flag(request["listed"])
+        if request.get("up") is True and library[0] is not item:
+            place = library.index(item)
+            library[place - 1:place + 1] = [item, library[place - 1]]
+
+    def _remove_file(self, channel, request):
+        item, player = self._file(channel, request), channel.state["player"]
+        if channel.state["green"]["behind"] == item["id"]:
+            raise Refused("file_behind")
+        if player["file"] == item["id"]:
+            if player["on"]:
+                raise Refused("file_playing")
+            player["file"] = None
+        channel.state["library"].remove(item)
+        if channel.state["preview"] == PLAYER and not channel.has_files():
+            channel.state["preview"] = None
+        (self.store.library / item["id"]).unlink(missing_ok=True)
+
+    def room_for(self, size):
+        return self._free_bytes() - size >= MIN_FREE_BYTES
+
+    def add_file(self, channel, path, name, user="", address=""):
+        """Take a finished upload, or a second name of a recording, into the channel's library.
+        Reading a long file takes a while, so that happens before the lock."""
+        name = text(name, 120, "bad_name")
+        found = media.examine(path)
+        if not found:
+            raise Refused("bad_video")
+        with self.lock:
+            if self.channels.get(channel.id) is not channel:
+                raise Refused("no_channel")
+            if len(channel.state["library"]) >= MAX_FILES:
+                raise Refused("too_many")
+            identifier = self.store.new_id("f")[0]
+            path.rename(self.store.library / identifier)
+            channel.state["library"].append({"id": identifier, "name": name, "seconds": found[0], "audio": found[1], "listed": True,
+                                             "bytes": (self.store.library / identifier).stat().st_size})
+            self.store.save()
+            self.activity.add(user, "file-added", name, (), address, channel=self.said(channel))
+        with self.changed:
+            self.changed.notify_all()
+
+    def add_recording(self, channel, name, user="", address="", allowed=None):
+        path = self.recording_path(name, allowed)
+        if any(item.recorder and path == item.recorder.path for item in list(self.channels.values())):
+            raise Refused("stop_first")
+        # The same data under a second name: no copying, and either one can be deleted alone.
+        second = self.store.library / f"upload-{secrets.token_hex(8)}"
+        os.link(path, second)
+        try:
+            self.add_file(channel, second, name, user, address)
+        finally:
+            second.unlink(missing_ok=True)
+
+    def _set_green(self, channel, request):
+        """Which cameras have a green screen, and what is seen instead of it. Only what changes."""
+        green = {**channel.state["green"], **{key: request[key] for key in ("sources", "color", "strength", "behind") if key in request}}
+        known = [source["id"] for source in self.state["sources"]]
+        if not isinstance(green["sources"], list) or any(source not in known for source in green["sources"]):
+            raise Refused("bad_request")
+        green["sources"] = [source for source in known if source in green["sources"]]
+        choice(green["color"], picture.KEY_COLORS)
+        green["strength"] = round(number(green["strength"], 0, 100, "bad_request"))
+        file = channel.file(green["behind"])
+        if (not file or file["audio"]) and green["behind"] not in ["image", *known]:
+            raise Refused("not_found")
+        before = channel.state["green"]
+        channel.state["green"] = green
+        if (before["behind"], bool(before["sources"])) != (green["behind"], bool(green["sources"])):
+            channel.behind.change()
+
+    def _set_green_image(self, channel, request):
+        store.write_private_bytes(channel.image_path("green"), clean_image(request.get("image")))
+        channel.state["green"].update(version=self.store.new_id("")[1], behind="image")
+        channel.behind.change()
+        channel.load_images()
+
+    def _save_channel(self, request):
+        name = text(request.get("name"), 80, "bad_name")
+        if any(item["name"] == name and item["id"] != request.get("id") for item in self.state["channels"]):
+            raise Refused("channel_exists")
+        if request.get("id"):
+            self._require("channels", request["id"])["name"] = name
+            return
+        if len(self.state["channels"]) >= channels.LIMIT:
+            raise Refused("too_many")
+        state = store.new_channel(self.store.new_id("p")[0], name)
+        # Ready to switch: the first two cameras, as in a new studio.
+        for place, source in zip(("program", "preview"), self.state["sources"]):
+            state[place] = source["id"]
+        self.state["channels"].append(state)
+        channel = self.channels[state["id"]] = Channel(self, state)
+        channel.start()
+
+    def _remove_channel(self, request):
+        state = self._require("channels", request.get("id"))
+        channel = self.channels[state["id"]]
+        if channel.busy():
+            raise Refused("stop_first")
+        if len(self.state["channels"]) == 1:
+            raise Refused("last_channel")
+        self.state["channels"].remove(state)
+        del self.channels[state["id"]]
+        for kind in ("logo", "background", "green"):
+            channel.image_path(kind).unlink(missing_ok=True)
+        for item in state["library"]:
+            (self.store.library / item["id"]).unlink(missing_ok=True)
+        channel.stop_media(wait=False)
+
+    def _save_source(self, request):
+        name = text(request.get("name"), 80, "bad_name")
+        kind = choice(request.get("kind"), ("rtsp", "http", "test"))
+        existing = self._require("sources", request["id"]) if request.get("id") else None
+        if not existing and len(self.state["sources"]) >= 36:
+            raise Refused("too_many")
+        fields = {"name": name, "kind": kind}
+        if kind != "test":
+            fields["url"] = store.source_url(request, existing.get("url") if existing else None)
+        if existing:
+            same_place = (kind, fields.get("url")) == (existing["kind"], existing.get("url"))
+            for key in ("name", "kind", "url"):
+                existing.pop(key, None)
+            existing.update(fields)
+            if same_place:      # a new name must not interrupt the picture
+                self.workers[existing["id"]].label = f"source {name}"
+            else:
+                self.workers.pop(existing["id"]).close(wait=False)
+                self._start_worker(existing)
+            return
+        identifier, value = self.store.new_id("s")
+        source = {"id": identifier, "number": value, **fields}
+        self.state["sources"].append(source)
+        self._start_worker(source)
+        for channel in self.state["channels"]:
+            if not channel["program"]:
+                channel["program"] = identifier
+            elif not channel["preview"]:
+                channel["preview"] = identifier
+
+    def _remove_scene_or_source(self, kind, request):
+        item = self._require(kind, request.get("id"))
+        if any(channel.shows(item["id"]) for channel in self.channels.values()):
+            raise Refused("on_program")
+        for channel in self.channels.values():
+            channel.forget(item["id"])
+        self.state[kind].remove(item)
+        if kind == "sources":
+            for scene in self.state["scenes"]:
+                scene["sources"] = [member for member in scene["sources"] if member != item["id"]]
+            self.workers.pop(item["id"]).close(wait=False)
+
+    def _save_scene(self, request):
+        name = text(request.get("name"), 80, "bad_name")
+        kind = choice(request.get("kind"), ("grid", "pip"))
+        members = request.get("sources")
+        if not isinstance(members, list) or len(set(map(str, members))) != len(members):
+            raise Refused("bad_request")
+        for member in members:
+            self._require("sources", member)
+        if kind == "pip" and len(members) != 2:
+            raise Refused("pip_needs_two")
+        if kind == "grid" and not 2 <= len(members) <= 16:
+            raise Refused("grid_needs_two")
+        fields = {"name": name, "kind": kind, "sources": members}
+        if request.get("id"):
+            self._require("scenes", request["id"]).update(fields)
+        elif len(self.state["scenes"]) >= 24:
+            raise Refused("too_many")
+        else:
+            self.state["scenes"].append({"id": self.store.new_id("c")[0], **fields})
+
+    def _save_destination(self, channel, request):
+        name = text(request.get("name"), 80, "bad_name")
+        platform = choice(request.get("platform"), store.PLATFORMS)
+        existing = self._destination(channel, request) if request.get("id") else None
+        if existing and existing["on"]:
+            raise Refused("stop_first")
+        if not existing and len(channel.state["destinations"]) >= 10:
+            raise Refused("too_many")
+        server = ""
+        if platform == "custom":
+            parts = store.checked_url(request.get("server"), ("rtmp", "rtmps"), "bad_server")
+            if parts.username:
+                raise Refused("bad_server")
+            server = request["server"]
+        same_place = existing and (existing["platform"], existing["server"]) == (platform, server)
+        if not request.get("key") and same_place:
+            key = existing["key"]
+        else:
+            key = store.stream_key(request.get("key"))
+        # Two channels on one key would push each other off the air.
+        for other in self.state["channels"]:
+            for item in other["destinations"]:
+                if item is not existing and (item["platform"], item["server"], item["key"]) == (platform, server, key):
+                    raise Refused("key_in_use")
+        fields = {"name": name, "platform": platform, "server": server, "key": key}
+        if existing:
+            existing.update(fields)
+        else:
+            channel.state["destinations"].append(
+                {"id": self.store.new_id("d")[0], "on": False, **fields})
+
+    def _remove_destination(self, channel, request):
+        destination = self._destination(channel, request)
+        if destination["on"]:
+            raise Refused("stop_first")
+        channel.state["destinations"].remove(destination)
+
+    def _go_live(self, channel, request):
+        destination = self._destination(channel, request)
+        if not channel.state["program"]:
+            raise Refused("nothing_on_program")
+        if not destination["on"]:
+            destination["on"] = True
+            channel.start_destination(destination)
+
+    def _end_live(self, channel, request):
+        destination = self._destination(channel, request)
+        destination["on"] = False
+        channel.stop_destination(destination["id"])
+        self.event("destination_off", destination["name"], channel)
+
+    def _record(self, channel, request):
+        if flag(request.get("on")) == bool(channel.recorder):
+            return
+        if channel.recorder:
+            channel.stop_recording()
+            return
+        if self._free_bytes() < MIN_FREE_BYTES:
+            raise Refused("disk_full")
+        channel.start_recording(self.store.recordings)
+
+    def _remove_recording(self, request):
+        path = self.recording_path(request.get("name"))
+        if any(channel.recorder and path == channel.recorder.path for channel in self.channels.values()):
+            raise Refused("stop_first")
+        path.unlink()
+
+    def _set_video(self, request):
+        if any(channel.busy() for channel in self.channels.values()):
+            raise Refused("stop_first")
+        video = {"height": choice(request.get("height"), store.SIZES),
+                 "fps": choice(request.get("fps"), (25, 30, 50, 60)),
+                 "bitrate": 0,
+                 "encoder": choice(request.get("encoder"), ("libx264", "h264_nvenc"))}
+        if request.get("bitrate"):
+            video["bitrate"] = int(number(request["bitrate"], 1000, 50000, "bad_bitrate"))
+        if video["encoder"] == "h264_nvenc" and not self.nvenc:
+            raise Refused("no_nvenc")
+        if video == self.state["video"]:
+            return
+        self.state["video"] = video
+        self._stop_media()
+        for channel in self.channels.values():
+            channel.stop_media()
+        self._start_media()
+
+    SHARED_COMMANDS = {
+        "source-save": _save_source,
+        "source-remove": lambda self, request: self._remove_scene_or_source("sources", request),
+        "scene-save": _save_scene,
+        "scene-remove": lambda self, request: self._remove_scene_or_source("scenes", request),
+        "channel-save": _save_channel,
+        "channel-remove": _remove_channel,
+        "recording-remove": _remove_recording,
+        "video": _set_video,
+    }
+    CHANNEL_COMMANDS = {
+        "preview": _preview,
+        "cut": lambda self, channel, request: self._take(channel, True),
+        "auto": lambda self, channel, request: self._take(channel, False),
+        "hide": _hide,
+        "audio": _set_audio,
+        "master": _set_master,
+        "transition": _set_transition,
+        "rotation": _set_rotation,
+        "overlays": _set_overlays,
+        "logo": _set_logo,
+        "background": _set_background,
+        "green": _set_green,
+        "green-image": _set_green_image,
+        "player": _set_player,
+        "file-set": _set_file,
+        "file-remove": _remove_file,
+        "destination-save": _save_destination,
+        "destination-remove": _remove_destination,
+        "destination-start": _go_live,
+        "destination-stop": _end_live,
+        "record": _record,
+    }
+    COMMANDS = {**SHARED_COMMANDS, **CHANNEL_COMMANDS}
+    # Producing on a channel. Everything else in the table is for administrators.
+    OPERATOR_COMMANDS = frozenset(CHANNEL_COMMANDS) - {"destination-save", "destination-remove"}
+
+
+def clean_image(encoded):
+    """An uploaded image, decoded within limits and written again, so only its pixels are kept."""
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(encoded, validate=True)), formats=["PNG", "JPEG"]) as image:
+            if max(image.size) > MAX_LOGO_SIDE:
+                raise Refused("bad_image")
+            output = io.BytesIO()
+            Image.frombytes("RGBA", image.size, image.convert("RGBA").tobytes()).save(output, "PNG")
+    except (OSError, ValueError, TypeError, SyntaxError, Image.DecompressionBombError, binascii.Error):
+        raise Refused("bad_image") from None
+    return output.getvalue()

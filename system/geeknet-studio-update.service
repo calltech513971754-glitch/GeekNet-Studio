@@ -1,0 +1,10 @@
+[Unit]
+Description=GeekNet Studio update
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/geeknet-studio/current/system/updater.py update
+TimeoutStartSec=1800
+UMask=0022
+PrivateTmp=true
+ProtectHome=true

@@ -1,0 +1,16 @@
+# In the installer only. The disc holds the firmware once, in the packages for the installed system,
+# and the installer takes what network cards need from there before it looks for hardware.
+[Unit]
+Description=Firmware for network cards, from the disc
+DefaultDependencies=no
+After=systemd-remount-fs.service systemd-tmpfiles-setup-dev.service
+Before=systemd-udev-trigger.service sysinit.target
+ConditionPathIsDirectory=/cdrom/pool
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for part in broadcom-wireless intel-misc intel-wireless marvell-wireless mediatek misc qlogic qualcomm-wireless realtek; do dpkg-deb -x /cdrom/pool/main/l/linux-firmware-$part/*.deb /; done'
+
+[Install]
+WantedBy=sysinit.target

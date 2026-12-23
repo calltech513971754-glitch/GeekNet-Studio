@@ -1,0 +1,268 @@
+"""Installs a version of the studio, and goes back to the one before if the new one does not work.
+
+    updater.py place FOLDER     install the version in FOLDER, for install.sh
+    updater.py update           install the newest version from the makers' GitHub releases
+
+It runs as root, so it takes nothing from the studio, which talks to cameras and browsers and could
+be hijacked. The studio can only ask for an update. What is installed comes straight from one fixed
+address, over a verified connection, and is always newer than what is here. Standard library only."""
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import ssl
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+HOME = Path("/opt/geeknet-studio")              # versions/<version>, and current -> one of them
+DATA = Path("/var/lib/geeknet-studio")          # belongs to the studio, which may be hijacked
+STATUS = Path("/var/lib/geeknet-studio-update/status.json")
+UNITS = Path("/etc/systemd/system")
+COMMAND = Path("/usr/local/bin/geeknet-studio")
+NETWORK_COMMAND = Path("/usr/local/bin/geeknet-network")
+ISSUE = Path("/etc/issue.d/geeknet-studio.issue")
+USER = "geeknet-studio"
+SERVICE, WATCHER = "geeknet-studio.service", "geeknet-studio-update.path"
+RELEASE = "https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/latest/download/"
+PACKAGE = "geeknet-studio.tar.gz"
+MAX_PACKAGE, MAX_UNPACKED = 100_000_000, 400_000_000
+PORT = 8480
+START_SECONDS, STEADY_SECONDS = 90, 20
+
+
+class Failed(Exception):
+    pass
+
+
+def run(*command):
+    return subprocess.run(command, check=True)
+
+
+def systemctl(*arguments):
+    if Path("/run/systemd/system").is_dir():        # not inside the ISO's installer
+        run("systemctl", *arguments)
+
+
+def version_of(folder):
+    found = re.search(r'^VERSION = "(\d+\.\d+\.\d+)"', (folder / "studio" / "__init__.py").read_text(encoding="utf-8"), re.M)
+    if not found:
+        raise Failed("the package has no version")
+    return found[1]
+
+
+def number(version):
+    return tuple(map(int, version.split(".")))
+
+
+def installed():
+    try:
+        return version_of(HOME / "current")
+    except OSError:
+        return None
+
+
+# ---------------------------------------------------------------- the package
+
+def fetch(name, limit):
+    with urllib.request.urlopen(RELEASE + name, timeout=60) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise Failed(f"{name} is too large")
+    return data
+
+
+def forget_request():
+    """Or systemd would start this again and again. Done as the studio's user, whose folder it is."""
+    as_studio("rm", "-f", str(DATA / "updates" / "install"))
+
+
+def as_studio(*command):
+    return subprocess.run(["runuser", "-u", USER, "--", *command], check=True, stdout=subprocess.PIPE).stdout
+
+
+def download(folder, before):
+    """The newest version, unpacked."""
+    latest = json.loads(fetch("latest.json", 10_000))
+    if number(latest["version"]) <= number(before):     # an old version may have a known hole
+        raise Failed(f"{latest['version']} is not newer than {before}")
+    data = fetch(PACKAGE, MAX_PACKAGE)
+    if hashlib.sha256(data).hexdigest() != latest["sha256"]:
+        raise Failed("the package is damaged")
+    (folder / PACKAGE).write_bytes(data)
+    with tarfile.open(folder / PACKAGE) as archive:
+        if sum(member.size for member in archive.getmembers()) > MAX_UNPACKED:
+            raise Failed("the package is too large")
+        archive.extractall(folder, filter="data")
+    source = folder / "geeknet-studio"
+    if version_of(source) != latest["version"]:
+        raise Failed("the package is another version")
+    return source
+
+
+# ---------------------------------------------------------------- installing
+
+def install_packages(source):
+    wanted = (source / "system" / "packages.txt").read_text(encoding="utf-8").split()
+    missing = [name for name in wanted if subprocess.run(
+        ["dpkg-query", "-W", "-f", "${Status}", name], capture_output=True, text=True, check=False).stdout != "install ok installed"]
+    if missing:
+        os.environ["DEBIAN_FRONTEND"] = "noninteractive"
+        run("apt-get", "update")
+        run("apt-get", "install", "-y", "--no-install-recommends", *missing)
+
+
+def store(source):
+    """Copy a version to its own folder. The one in use is not touched."""
+    version = version_of(source)
+    versions = HOME / "versions"
+    versions.mkdir(parents=True, exist_ok=True)
+    target, coming = versions / version, versions / f".{version}"
+    shutil.rmtree(coming, ignore_errors=True)
+    coming.mkdir()
+    for name in ("studio", "system"):
+        shutil.copytree(source / name, coming / name, ignore=shutil.ignore_patterns("__pycache__"))
+    run("chown", "-R", "root:root", str(coming))
+    run("chmod", "-R", "u=rwX,go=rX", str(coming))
+    shutil.rmtree(target, ignore_errors=True)
+    coming.rename(target)
+    return version
+
+
+def switch(version):
+    """Make a version the current one. A link is replaced in one step, so a power cut leaves either
+    the old version or the new one."""
+    link = HOME / ".current"
+    link.unlink(missing_ok=True)
+    link.symlink_to(Path("versions") / version)
+    link.replace(HOME / "current")
+    os.sync()
+    for unit in (HOME / "current" / "system").glob("geeknet-studio*.*"):
+        shutil.copyfile(unit, UNITS / unit.name)
+    COMMAND.write_text('#!/bin/sh\ncd /opt/geeknet-studio/current && exec /usr/bin/python3 -B -m studio "$@"\n', encoding="utf-8")
+    NETWORK_COMMAND.write_text('#!/bin/sh\nexec /usr/bin/python3 -I -B /opt/geeknet-studio/current/system/network.py "$@"\n', encoding="utf-8")
+    for command in (COMMAND, NETWORK_COMMAND):
+        command.chmod(0o755)
+    ISSUE.parent.mkdir(exist_ok=True)
+    if not ISSUE.is_symlink():
+        ISSUE.symlink_to("/run/geeknet-studio/console.issue")
+    systemctl("daemon-reload")
+
+
+def tidy(*keep):
+    for folder in (HOME / "versions").iterdir():
+        if folder.name not in keep:
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def note(**status):
+    STATUS.parent.mkdir(mode=0o755, exist_ok=True)
+    coming = STATUS.with_suffix(".new")
+    coming.write_text(json.dumps({**status, "time": time.time()}), encoding="utf-8")
+    coming.chmod(0o644)
+    coming.replace(STATUS)
+
+
+def port():
+    try:
+        return int(json.loads(as_studio("cat", str(DATA / "server.json")))["port"])
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
+        return PORT
+
+
+def health():
+    """The version that answers, or None. Its certificate is self-made, and this never leaves the computer."""
+    context = ssl.create_default_context()
+    context.check_hostname, context.verify_mode = False, ssl.CERT_NONE
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context))
+    for scheme in ("https", "http"):
+        try:
+            with opener.open(f"{scheme}://127.0.0.1:{port()}/api/health", timeout=5) as response:
+                answer = json.loads(response.read(1000))
+                return answer["version"] if answer["ok"] else None
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return None
+
+
+def works(version):
+    """Whether the new version comes up, and is still up a while later."""
+    end = time.monotonic() + START_SECONDS
+    while health() != version:
+        if time.monotonic() > end:
+            return False
+        time.sleep(1)
+    time.sleep(STEADY_SECONDS)
+    return health() == version
+
+
+def keep_settings():
+    # The new version may write settings that the old one cannot read.
+    as_studio("sh", "-c", 'cd "$1" && rm -rf before-update && mkdir before-update && for name in *.json; do cp -p "$name" before-update/; done',
+              "sh", str(DATA))
+
+
+def return_settings():
+    as_studio("sh", "-c", 'cd "$1" && cp -p before-update/*.json .', "sh", str(DATA))
+
+
+def update():
+    before = installed()
+    forget_request()
+    with tempfile.TemporaryDirectory(dir=HOME) as folder:
+        source = download(Path(folder), before)
+        version = version_of(source)
+        install_packages(source)
+        store(source)
+    systemctl("stop", SERVICE)
+    try:
+        keep_settings()
+        switch(version)
+        systemctl("start", SERVICE)
+        good = works(version)
+    except (OSError, subprocess.CalledProcessError) as error:
+        print(f"the update stopped: {error}", file=sys.stderr)
+        good = False
+    if good:
+        note(version=version, result="installed", before=before)
+        tidy(version, before)
+        print(f"updated from {before} to {version}")
+        return
+    systemctl("stop", SERVICE)
+    return_settings()
+    switch(before)
+    systemctl("start", SERVICE)
+    note(version=version, result="failed", before=before)
+    tidy(before)
+    raise Failed(f"{version} did not work, so {before} is back")
+
+
+def place(source):
+    version = store(source)
+    switch(version)
+    shutil.rmtree(HOME / "studio", ignore_errors=True)      # where versions before 0.6.0 were
+    STATUS.parent.mkdir(mode=0o755, exist_ok=True)
+    tidy(version)
+
+
+def main():
+    os.umask(0o022)
+    try:
+        if sys.argv[1:2] == ["place"] and len(sys.argv) == 3:
+            place(Path(sys.argv[2]))
+        elif sys.argv[1:] == ["update"]:
+            update()
+        else:
+            sys.exit(__doc__)
+    except (Failed, OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError, tarfile.TarError) as error:
+        sys.exit(f"update: {error}")
+
+
+if __name__ == "__main__":
+    main()

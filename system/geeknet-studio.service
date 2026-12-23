@@ -1,0 +1,38 @@
+[Unit]
+Description=GeekNet Studio
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=geeknet-studio
+Group=geeknet-studio
+WorkingDirectory=/opt/geeknet-studio/current
+ExecStart=/usr/bin/python3 -B -m studio run
+Restart=always
+RestartSec=5
+TimeoutStopSec=40
+StateDirectory=geeknet-studio
+StateDirectoryMode=0700
+RuntimeDirectory=geeknet-studio
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+CapabilityBoundingSet=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,20 @@
+[Unit]
+Description=GeekNet Studio asks for the address and the port, once
+ConditionPathExists=!/var/lib/geeknet-studio-update/network-chosen
+After=geeknet-studio.service network-online.target systemd-user-sessions.service plymouth-quit-wait.service
+Before=getty@tty1.service
+Conflicts=getty@tty1.service
+
+[Service]
+Type=idle
+ExecStart=/usr/bin/python3 -I -B /opt/geeknet-studio/current/system/network.py first
+ExecStopPost=+/bin/systemctl --no-block start getty@tty1.service
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+
+[Install]
+WantedBy=multi-user.target

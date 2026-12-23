@@ -1,0 +1,1291 @@
+"""Runs the real studio with test pictures and a local RTMP receiver.
+
+    python3 -m unittest discover -s tests -v
+"""
+
+import base64
+import functools
+import hashlib
+import http.server
+import io
+import json
+import os
+import re
+import shutil
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+sys.path[:0] = [str(Path(__file__).parent.parent), str(Path(__file__).parent.parent / "system")]
+
+import numpy as np
+from PIL import Image
+
+from studio import VERSION, activity, media, picture, sound, store, support
+import network
+import updater
+
+from studio.engine import Studio
+from studio.server import Server
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def wait_for(condition, seconds=20):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if condition():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+class Relay(http.server.BaseHTTPRequestHandler):
+    """Answers like the real report relay (What's New, report-relay/worker.js), and serves updates."""
+    received, files, answer = [], {}, 200
+
+    def log_message(self, *_):
+        pass
+
+    def reply(self, status, body):
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        found = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        good = found["v"] == 1 and found["brand"] in ("calltech", "geeknet") and 3 <= len(found["text"]) <= 5000 \
+            and len(found["contact"]) <= 200 and len(found["install"]) <= 20
+        status = self.answer if self.answer != 200 else 200 if good else 400
+        if status == 200:
+            self.received.append(found)
+        self.reply(status, json.dumps({"ok": status == 200, "number": len(self.received)}).encode())
+
+    def do_GET(self):
+        body = self.files.get(self.path.rpartition("/")[2])
+        self.reply(200 if body else 404, body or b"")
+
+
+def probe(path):
+    output = subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json",
+                             str(path)], stdout=subprocess.PIPE, check=True).stdout
+    return json.loads(output)
+
+
+class PictureTest(unittest.TestCase):
+    def test_grid_keeps_cells_inside_the_picture(self):
+        for count in range(1, 17):
+            for x, y, width, height in picture.grid_cells(count, 1280, 720):
+                self.assertTrue(x >= 0 and y >= 0 and x + width <= 1280 and y + height <= 720)
+                self.assertFalse(x % 2 or y % 2 or width % 2 or height % 2)
+
+    def test_transitions_start_and_end_on_the_right_picture(self):
+        dark, light = picture.blank(320, 180, 16), picture.blank(320, 180, 200)
+        for effect in (picture.mix, picture.wipe):
+            np.testing.assert_array_equal(effect(dark, light, 0), dark)
+            np.testing.assert_array_equal(effect(dark, light, 1), light)
+
+    def test_text_never_leaves_the_picture(self):
+        frame = picture.blank(320, 180)
+        sprite = picture.label("מצלמה " * 40, 20, 5000)
+        for x, y in ((-50, -50), (300, 170), (5000, 5000)):
+            sprite.draw(frame, x, y)
+
+
+def tone(level, samples, frequency=1000):
+    wave = np.sin(np.arange(samples) * 2 * np.pi * frequency / sound.RATE) * level
+    return (np.repeat(wave[:, None], 2, 1) * 32767).astype(np.int16)
+
+
+class SoundTest(unittest.TestCase):
+    def play(self, share, level=0.5, volume=1.0, master=1.0, blocks=30):
+        mixer, buffer, result = sound.Mixer(), sound.Buffer(), []
+        wave = tone(level, 1600 * (blocks + 4))
+        buffer.write(wave[:1600 * 4].tobytes())
+        for index in range(blocks):
+            result.append(mixer.mix(1600, {"a": (buffer.read(1600), volume, share)}, master))
+            buffer.write(wave[1600 * (index + 4):1600 * (index + 5)].tobytes())
+        return np.frombuffer(b"".join(result), np.int16).reshape(-1, 2) / 32768, mixer
+
+    def test_sound_that_is_off_never_reaches_the_program(self):
+        for share, volume, master in ((0, 1, 1), (1, 0, 1), (1, 1, 0)):
+            self.assertEqual(np.abs(self.play(share, volume=volume, master=master)[0]).max(), 0)
+
+    def test_level_is_kept_and_loud_sound_is_limited(self):
+        self.assertAlmostEqual(np.abs(self.play(1, 0.5)[0][-8000:]).max(), 0.5, delta=0.01)
+        loud = np.abs(self.play(1, 0.9, volume=4)[0])
+        self.assertLessEqual(loud.max(), sound.CEILING + 0.001)
+
+    def test_changes_do_not_click(self):
+        output, _ = self.play(1, 0.5)
+        steepest = 0.5 * 2 * np.pi * 1000 / sound.RATE
+        self.assertLess(np.abs(np.diff(output[:, 0])).max(), steepest * 1.1)
+
+    def test_buffer_does_not_fall_behind(self):
+        buffer = sound.Buffer()
+        for _ in range(100):
+            buffer.write(tone(0.1, 4800).tobytes())
+        self.assertLessEqual(len(buffer.waiting), sound.MAX_SAMPLES)
+
+
+class SecretsTest(unittest.TestCase):
+    def test_log_lines_hide_secrets(self):
+        media.redactor.add("p@ss w0rd")
+        for line in ("rtsp://admin:p%40ss%20w0rd@10.0.0.1/x", "password p@ss w0rd",
+                     "rtsp://u:unknown@10.0.0.1/x", "rtmps://a.example.com:443/live2/unknown-key: failed"):
+            cleaned = media.redactor.clean(line)
+            for secret in ("w0rd", "unknown"):
+                self.assertNotIn(secret, cleaned)
+
+    def test_totp_matches_the_rfc(self):
+        secret = base64.b32encode(b"12345678901234567890").decode()
+        self.assertEqual(store.totp(secret, 59 // 30), "287082")
+        self.assertEqual(store.totp(secret, 1111111109 // 30), "081804")
+
+
+class CertificateTest(unittest.TestCase):
+    def data_sent_to(self, host, trusted):
+        """What a server with a self-made certificate receives after the handshake."""
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1",
+                        "-nodes", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost",
+                        "-keyout", str(folder / "key"), "-out", str(folder / "crt")],
+                       check=True, stderr=subprocess.DEVNULL)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(folder / "crt", folder / "key")
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+        received = []
+
+        def serve():
+            try:
+                connection = context.wrap_socket(listener.accept()[0], server_side=True)
+                connection.settimeout(3)
+                received.append(connection.recv(100))
+                connection.close()
+            except OSError:
+                pass
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        before = media.CA_FILE
+        media.CA_FILE = str(folder / "crt") if trusted else before
+        try:
+            arguments = media.Destination("x", f"rtmps://{host}:{listener.getsockname()[1]}/live/key").arguments()
+        finally:
+            media.CA_FILE = before
+        result = subprocess.run(media.ffmpeg("-f", "lavfi", "-i", "testsrc2=s=320x180", "-t", "1", *arguments),
+                                stderr=subprocess.PIPE, timeout=20)
+        thread.join(5)
+        return b"".join(received), media.error_code(result.stderr.decode())
+
+    def test_stream_key_goes_only_to_a_verified_server(self):
+        self.assertEqual(self.data_sent_to("localhost", trusted=False), (b"", "certificate"))
+        self.assertTrue(self.data_sent_to("localhost", trusted=True)[0])
+
+    def test_platforms_are_always_verified(self):
+        for address in filter(None, store.PLATFORMS.values()):
+            self.assertIn("-tls_verify", media.tls_arguments(address))
+
+
+class StudioTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = Path(tempfile.mkdtemp())
+        cls.users = store.Users(cls.folder)
+        cls.users.set("operator", "a-long-password")
+        cls.studio = Studio(cls.folder)
+        cls.channel = cls.studio.channels["program"]
+        cls.channel.viewers += 1        # as if somebody watches, or nothing would be drawn
+        cls.server = Server(("127.0.0.1", 0), cls.studio, cls.users)
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        cls.studio.start()
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        first = cls.request("login", {"name": "operator", "password": "a-long-password"})[1]
+        cls.secret = first["secret"]
+        code = store.totp(cls.secret, int(time.time()) // 30)
+        _, data, headers = cls.request("login", {"ticket": first["ticket"], "code": code})
+        cls.recovery, cls.used_code = data["recovery"], code
+        cls.cookie = headers["Set-Cookie"].split(";")[0]
+        for name in ("כניסה", "Yard"):
+            cls.command("source-save", {"name": name, "kind": "test"})
+        assert wait_for(lambda: all(s["status"] == "online" for s in cls.studio.snapshot()["sources"]))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.studio.close()
+        shutil.rmtree(cls.folder)
+
+    @classmethod
+    def request(cls, path, body=None, headers=(), signed_in=False):
+        url = path if path.startswith("http") else f"{cls.base}/{path if body is None else 'api/' + path}"
+        data = None if body is None else body if isinstance(body, bytes) else json.dumps(body).encode()
+        request = urllib.request.Request(url, data, {"Content-Type": "application/json", **dict(headers)})
+        if signed_in:
+            request.add_header("Cookie", cls.cookie)
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                raw, status, found = response.read(), response.status, response.headers
+        except urllib.error.HTTPError as error:
+            raw, status, found = error.read(), error.code, error.headers
+        kind = found.get_content_type()
+        return status, json.loads(raw) if kind == "application/json" else raw, found
+
+    @classmethod
+    def command(cls, name, body=None, expect=None):
+        status, data, _ = cls.request(name, body or {}, signed_in=True)
+        if expect:
+            assert (status, data.get("error")) == (400, expect), (name, body, status, data)
+        else:
+            assert status == 200, (name, status, data)
+        return data
+
+    def ids(self):
+        return [source["id"] for source in self.studio.snapshot()["sources"]][:2]
+
+    # ------------------------------------------------------------ security
+
+    def test_everything_needs_a_login(self):
+        for name in self.studio.COMMANDS:
+            self.assertEqual(self.request(name, {})[0], 401, name)
+        for path in ("api/stream", "api/listen", "api/users", "api/recordings", "recordings/program-20260101-000000.mp4"):
+            self.assertEqual(self.request(path)[0], 401, path)
+        status, _, _ = self.request("cut", {}, [("Cookie", "session=wrong")])
+        self.assertEqual(status, 401)
+
+    def test_password_alone_does_not_sign_in(self):
+        status, data, headers = self.request("login", {"name": "operator", "password": "a-long-password"})
+        self.assertEqual((status, data["step"]), (200, "code"))
+        self.assertNotIn("secret", data)
+        self.assertNotIn("Set-Cookie", headers)
+        # A code that was already used does not work again.
+        status, data, _ = self.request("login", {"ticket": data["ticket"], "code": self.used_code})
+        self.assertEqual((status, data["error"]), (400, "bad_code"))
+
+    def test_recovery_code_works_once(self):
+        for expected in (200, 400):
+            ticket = self.request("login", {"name": "operator", "password": "a-long-password"})[1]["ticket"]
+            self.assertEqual(self.request("login", {"ticket": ticket, "code": self.recovery[0]})[0], expected)
+
+    def test_guessing_is_stopped(self):
+        sessions = type(self.server.sessions)(self.users)
+        codes = []
+        for _ in range(7):
+            try:
+                sessions.password_step("10.0.0.9", "operator", "wrong")
+            except store.Refused as error:
+                codes.append(error.code)
+        self.assertEqual(codes, ["bad_login"] * 5 + ["wait"] * 2)
+
+    def test_other_web_sites_cannot_send_commands(self):
+        for headers, status in (([("Origin", "https://evil.example")], 403), ([("Content-Type", "text/plain")], 415)):
+            self.assertEqual(self.request("cut", {}, headers, signed_in=True)[0], status)
+
+    def test_paths_cannot_escape(self):
+        (self.folder / "recordings" / "notes.txt").write_text("x")
+        for path in ("recordings/..%2fstate.json", "recordings/../users.json", "recordings/notes.txt",
+                     "../store.py", "%2e%2e/store.py", "app.js/../../store.py"):
+            self.assertEqual(self.request(path, signed_in=True)[0], 404, path)
+        for name in ("../state.json", "notes.txt", "", None, ["x"]):
+            self.command("recording-remove", {"name": name}, "not_found")
+
+    def test_bad_input_is_refused(self):
+        camera = {"name": "x", "kind": "rtsp"}
+        for url in ("", "file:///etc/passwd", "concat:/etc/passwd", "rtsp://", "http://10.0.0.1/x",
+                    "rtsp://a b/", "rtsp://h:99999/", "-i", None, 5):
+            self.command("source-save", {**camera, "url": url}, "bad_camera_url")
+        for name in ("", "   ", "x" * 81, None, "a\x00b"):
+            self.command("source-save", {"name": name, "kind": "test"}, "bad_name")
+        self.command("source-save", {"name": "x", "kind": "file", "url": "/etc/passwd"}, "bad_request")
+        self.command("preview", {"id": "s999"}, "not_found")
+        self.command("preview", {"id": {"a": 1}}, "not_found")
+        self.command("transition", {"kind": "mix", "duration": -1}, "bad_duration")
+        self.command("rotation", {"on": True, "seconds": float("nan")}, "bad_rotation")
+        self.command("video", {"height": 99, "fps": 30, "encoder": "libx264"}, "bad_request")
+        self.command("destination-save", {"name": "x", "platform": "custom", "server": "http://x", "key": "abcd"}, "bad_server")
+        self.command("destination-save", {"name": "x", "platform": "youtube", "key": "a b c d"}, "bad_key")
+        self.command("scene-save", {"name": "x", "kind": "pip", "sources": self.ids()[:1]}, "pip_needs_two")
+        for body in (b"[]", b"{", b"[" * 60000):
+            self.assertEqual(self.request("cut", body, signed_in=True)[0], 400)
+
+    def test_secrets_are_not_shown_and_files_are_private(self):
+        self.command("source-save", {"name": "Hidden", "kind": "rtsp", "url": "rtsp://127.0.0.1:9/x",
+                                     "user": "admin", "password": "camera-secret"})
+        self.command("destination-save", {"name": "Hidden", "platform": "youtube", "key": "stream-secret"})
+        shown = json.dumps(self.studio.snapshot())
+        source = next(s for s in self.studio.state["sources"] if s["name"] == "Hidden")
+        destination = next(d for d in self.channel.state["destinations"] if d["name"] == "Hidden")
+        self.assertIn("camera-secret", source["url"])
+        for secret in ("camera-secret", "stream-secret"):
+            self.assertNotIn(secret, shown)
+        for name in ("state.json", "users.json"):
+            self.assertEqual((self.folder / name).stat().st_mode & 0o077, 0)
+        # Editing keeps the password for the same device, never for another address.
+        edit = {"id": source["id"], "name": "Hidden", "kind": "rtsp", "user": "admin", "password": ""}
+        self.command("source-save", {**edit, "url": "rtsp://127.0.0.1:9/y"})
+        self.assertIn("camera-secret", source["url"])
+        self.command("source-save", {**edit, "url": "rtsp://127.0.0.2:9/y"})
+        self.assertNotIn("camera-secret", source["url"])
+        self.command("destination-save", {"id": destination["id"], "name": "Hidden", "platform": "custom",
+                                          "server": "rtmp://127.0.0.1/x", "key": ""}, "bad_key")
+        self.command("source-remove", {"id": source["id"]})
+        self.command("destination-remove", {"id": destination["id"]})
+
+    def test_new_password_ends_open_sessions(self):
+        sessions = type(self.server.sessions)(self.users)
+        self.users.set("second", "a-long-password")
+        self.addCleanup(self.users.remove, "second")
+        for change in (lambda: self.users.set("second", "another-password"), lambda: self.users.remove("second")):
+            sessions.tokens["t"] = ("second", self.users.access("second")[0], time.monotonic() + 60)
+            self.assertTrue(sessions.user("t"))
+            change()
+            self.assertFalse(sessions.user("t"))
+        self.assertFalse(sessions.user(None))
+
+    def as_role(self, role, name=None, channels=None):
+        """A signed-in session of a new user with this role."""
+        name = name or f"a-{role}"
+        self.users.set(name, "a-long-password", role=role, new=True, channels=channels)
+        self.addCleanup(self.users.remove, name)
+        token = f"token-{name[2:]}"
+        self.server.sessions.tokens[token] = (name, self.users.access(name)[0], time.monotonic() + 600)
+        return [("Cookie", f"session={token}")]
+
+    def test_each_role_gets_only_its_own_commands(self):
+        run = {"preview", "cut", "auto", "hide", "audio", "master", "transition", "rotation", "overlays",
+               "logo", "background", "green", "green-image", "player", "file-set", "file-remove", "destination-start", "destination-stop", "record"}
+        viewer, operator = self.as_role("viewer"), self.as_role("operator")
+        manage = {"user-save", "user-remove"}
+        for name in set(self.studio.COMMANDS) | manage:
+            self.assertEqual(self.request(name, {}, viewer)[0], 403, name)
+            if name not in run:
+                self.assertEqual(self.request(name, {}, operator)[0], 403, name)
+        self.assertEqual(self.request("hide", {"on": False}, operator)[0], 200)
+        for path, statuses in (("api/users", (403, 403, 200)), ("api/recordings", (403, 200, 200)),
+                               ("recordings/program-20260101-000000.mp4", (403, 404, 404))):
+            self.assertEqual((self.request(path, None, viewer)[0], self.request(path, None, operator)[0],
+                              self.request(path, signed_in=True)[0]), statuses, path)
+
+    def test_addresses_are_only_for_administrators(self):
+        self.command("source-save", {"name": "Far", "kind": "rtsp", "url": "rtsp://127.0.0.7:9/x", "user": "camuser"})
+        source = next(s for s in self.studio.state["sources"] if s["name"] == "Far")
+        self.addCleanup(self.command, "source-remove", {"id": source["id"]})
+        self.assertIn("127.0.0.7", json.dumps(self.studio.snapshot("admin")))
+        for role in ("operator", "viewer"):
+            shown = json.dumps(self.studio.snapshot(role))
+            self.assertNotIn("127.0.0.7", shown)
+            self.assertNotIn("camuser", shown)
+
+    def test_managing_users(self):
+        save = lambda expect=None, **body: self.command("user-save", body, expect)
+        save(name="dana", password="a-long-password", role="viewer", new=True)
+        self.addCleanup(self.users.remove, "dana")
+        save("user_exists", name="Dana", password="a-long-password", role="viewer", new=True)
+        save("short_password", name="dana", password="short")
+        save("bad_request", name="dana", role="root")
+        save("not_found", name="nobody", role="viewer")
+        save("bad_user", name="../x", password="a-long-password", role="viewer", new=True)
+        self.users.enroll("dana", self.secret, store.totp(self.secret, int(time.time()) // 30))
+        before = self.users.access("dana")[0]
+        save(name="dana", role="operator")
+        self.assertEqual(self.users.access("dana"), (before, "operator", None))
+        save("reset_needs_password", name="dana", reset=True)
+        self.assertTrue(self.users.enrolled("dana"))
+        save(name="dana", password="another-password", reset=True)
+        self.assertFalse(self.users.enrolled("dana"))
+        self.assertEqual(self.users.access("dana")[1], "operator")
+        listed = self.request("api/users", signed_in=True)[1]["users"]
+        self.assertIn({"name": "dana", "role": "operator", "channels": None, "enrolled": False}, listed)
+        self.assertNotIn(self.users.access("dana")[0], json.dumps(listed))
+        # The only administrator can be neither removed nor demoted.
+        self.command("user-remove", {"name": "operator"}, "last_admin")
+        save("last_admin", name="operator", role="viewer")
+        self.command("user-remove", {"name": "dana"})
+        self.command("user-remove", {"name": "dana"}, "not_found")
+
+    def report(self, query=""):
+        return self.request(f"api/activity?{query}", signed_in=True)[1]["entries"]
+
+    def test_every_action_is_reported(self):
+        operator = self.as_role("operator")
+        self.command("source-save", {"name": "Gate", "kind": "rtsp", "url": "rtsp://127.0.0.1:9/a",
+                                     "user": "cam", "password": "gate-secret"})
+        gate = next(s for s in self.studio.state["sources"] if s["name"] == "Gate")
+        self.command("source-save", {"id": gate["id"], "name": "Back gate", "kind": "rtsp",
+                                     "url": "rtsp://127.0.0.1:9/a", "user": "cam", "password": "other-secret"})
+        self.command("source-remove", {"id": gate["id"]})
+        newest = self.report("group=cameras&words=gate")
+        actions = [entry["action"] for entry in newest if entry["user"] == "operator"]
+        self.assertEqual(actions[:3], ["source-remove", "source-changed", "source-added"])
+        changed = next(entry for entry in newest if entry["action"] == "source-changed")
+        self.assertEqual((changed["target"], changed["address"]), ("Gate", "127.0.0.1"))
+        self.assertEqual(changed["changes"], [["name", "Gate", "Back gate"], ["password", None, None]])
+        self.assertAlmostEqual(changed["time"], time.time(), delta=20)
+        # Who did it, a slider as one line, and an attempt without permission.
+        for on in (True, True, False):
+            self.assertEqual(self.request("hide", {"on": on}, operator)[0], 200)
+        start = self.channel.state["master"]["volume"]
+        for volume in (-3, -7, -11):
+            self.assertEqual(self.request("master", {"volume": volume}, operator)[0], 200)
+        self.assertEqual(self.request("source-remove", {"id": gate["id"]}, operator)[0], 403)
+        mine = [(e["action"], e["changes"]) for e in self.report("user=a-operator&limit=4")]
+        self.assertEqual(mine, [("denied", []), ("master", [["volume", start, -11]]), ("show", []), ("hide", [])])
+        self.command("master", {"volume": start})
+        raw = (self.folder / "activity.jsonl").read_text()
+        for secret in ("gate-secret", "other-secret", "a-long-password"):
+            self.assertNotIn(secret, raw)
+        self.assertEqual((self.folder / "activity.jsonl").stat().st_mode & 0o077, 0)
+
+    def test_every_command_can_be_reported(self):
+        for name in self.studio.COMMANDS:
+            for request in ({}, {"id": "nothing"}, {"id": [1]}):
+                target, values = self.studio._view(None if name in self.studio.SHARED_COMMANDS else self.channel, name, request)
+                self.assertIsInstance(target, str)
+                self.assertIsInstance(values, dict)
+
+    def test_sign_in_is_reported_without_what_was_typed(self):
+        self.request("login", {"name": "my-secret-password", "password": "x"})
+        self.request("login", {"name": "operator", "password": "wrong"})
+        failed = [entry["target"] for entry in self.report("group=people") if entry["action"] == "sign-in-failed"]
+        self.assertEqual(failed[:2], ["operator", ""])
+        self.assertNotIn("my-secret-password", (self.folder / "activity.jsonl").read_text())
+
+    def test_reports_are_only_for_administrators_and_come_in_pages(self):
+        for role in ("viewer", "operator"):
+            self.assertEqual(self.request("api/activity", None, self.as_role(role))[0], 403)
+        self.assertEqual(self.request("api/activity")[0], 401)
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        log = activity.Activity(folder)
+        for number in range(5):
+            log.add("dana", "cut", str(number))
+        with log.path.open("a") as handle:
+            handle.write('{"half a li')
+        first, more = log.read(limit=3)
+        self.assertEqual(([entry["target"] for entry in first], more), (["4", "3", "2"], True))
+        rest, more = log.read(before=first[-1]["time"], limit=3)
+        self.assertEqual(([entry["target"] for entry in rest], more), (["1", "0"], False))
+        for query in ("before=x", "group=x", "limit=x"):
+            self.assertEqual(self.request(f"api/activity?{query}", signed_in=True)[0], 400)
+
+    def test_old_reports_are_dropped_in_the_end(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        log, before = activity.Activity(folder), activity.MAX_BYTES
+        activity.MAX_BYTES = 1000
+        try:
+            for number in range(100):
+                log.add("dana", "cut", str(number))
+        finally:
+            activity.MAX_BYTES = before
+        self.assertLess(sum(path.stat().st_size for path in folder.iterdir()), 2500)
+        self.assertEqual(log.read()[0][0]["target"], "99")
+
+    def test_changing_your_own_password(self):
+        mine = self.as_role("viewer")
+        self.server.sessions.tokens["other"] = self.server.sessions.tokens["token-viewer"]
+        status, data, _ = self.request("password", {"current": "wrong", "new": "my-new-password"}, mine)
+        self.assertEqual((status, data["error"]), (400, "bad_current"))
+        self.assertEqual(self.request("password", {"current": "a-long-password", "new": "x"}, mine)[1]["error"], "short_password")
+        self.assertEqual(self.request("password", {"current": "a-long-password", "new": "my-new-password"}, mine)[0], 200)
+        self.assertTrue(self.users.verify("a-viewer", "my-new-password"))
+        self.assertEqual(self.server.sessions.user("token-viewer"), ("a-viewer", "viewer", None))
+        self.assertIsNone(self.server.sessions.user("other"))
+
+    def test_what_is_new_covers_this_version(self):
+        words = (Path(store.__file__).parent / "web" / "words.js").read_text()
+        self.assertIn(f'version: "{VERSION}"', words)
+
+    def test_one_computer_cannot_take_every_connection(self):
+        held = [socket.create_connection(self.server.server_address) for _ in range(60)]
+        try:
+            # Not exactly 40: one that an earlier test left behind may end just now.
+            self.assertTrue(wait_for(lambda: self.server.connections["127.0.0.1"] >= 35, 5))
+            time.sleep(0.3)
+            self.assertLessEqual(self.server.connections["127.0.0.1"], 40)
+        finally:
+            for connection in held:
+                connection.close()
+        self.assertTrue(wait_for(lambda: self.request("cut", {})[0] == 401
+                                 if self.server.connections["127.0.0.1"] < 40 else False, 5))
+
+    def test_damaged_settings_do_not_stop_the_studio(self):
+        for content in ('{"sour', "", "[]", '{"sources": 5}', '{"sources": [{}]}'):
+            folder = Path(tempfile.mkdtemp())
+            self.addCleanup(shutil.rmtree, folder)
+            (folder / "state.json").write_text(content)
+            found = store.Store(folder)
+            self.assertTrue(found.damaged, content)
+            self.assertEqual(found.state["sources"], [])
+            self.assertEqual(next(folder.glob("state.damaged-*")).read_text(), content)
+
+    # ------------------------------------------------------------ channels
+
+    def add_channel(self, name):
+        self.command("channel-save", {"name": name})
+        channel = list(self.studio.channels.values())[-1]
+        channel.viewers += 1
+
+        def remove():
+            if channel.id in self.studio.channels:
+                self.command("channel-remove", {"id": channel.id})
+        self.addCleanup(remove)
+        return channel
+
+    def test_each_channel_is_produced_by_itself(self):
+        first, second = self.ids()
+        news = self.add_channel("חדשות")
+        self.command("preview", {"id": first})
+        self.command("cut")
+        self.command("preview", {"id": second, "channel": news.id})
+        self.command("cut", {"channel": news.id})
+        self.command("hide", {"on": True, "channel": news.id})
+        self.command("audio", {"id": first, "mode": "on", "channel": news.id})
+        self.command("destination-save", {"name": "News", "platform": "youtube", "key": "news-key", "channel": news.id})
+        self.assertEqual((self.channel.state["program"], news.state["program"]), (first, second))
+        self.assertFalse(self.channel.state["hidden"])
+        self.assertEqual(self.channel.audio(first)["mode"], "off")
+        shown = self.studio.snapshot("admin", None, news.id)
+        self.assertEqual((shown["channel"], shown["program"], shown["hidden"]), (news.id, second, True))
+        self.assertEqual([item["name"] for item in shown["destinations"]], ["News"])
+        self.assertNotIn("News", json.dumps(self.studio.snapshot()["destinations"]))
+        self.assertTrue(wait_for(lambda: news.frame is not None and set(np.unique(news.frame)) == {16, 128}))
+        self.assertGreater(self.channel.frame.std(), 10)
+        # One key on two channels, one name twice, and a camera that another channel shows.
+        self.command("destination-save", {"name": "x", "platform": "youtube", "key": "news-key"}, "key_in_use")
+        self.command("channel-save", {"name": "חדשות"}, "channel_exists")
+        self.command("source-remove", {"id": second}, "on_program")
+        self.command("cut", {"channel": "p999"}, "no_channel")
+
+    def test_two_channels_record_at_the_same_time(self):
+        """Different pictures and sound out of the same cameras, each in its own file."""
+        first, second = self.ids()
+        news = self.add_channel("Two")
+        for channel, source, sound_on in ((self.channel, first, "off"), (news, second, "on")):
+            self.command("preview", {"id": source, "channel": channel.id})
+            self.command("cut", {"channel": channel.id})
+            self.command("audio", {"id": source, "mode": sound_on, "channel": channel.id})
+            self.command("record", {"on": True, "channel": channel.id})
+        self.command("channel-remove", {"id": news.id}, "stop_first")
+        self.assertTrue(wait_for(lambda: self.channel.recorder.live_since and news.recorder.live_since))
+        time.sleep(3)
+        for channel in (self.channel, news):
+            self.command("record", {"on": False, "channel": channel.id})
+        time.sleep(2)
+        loudness = {}
+        for channel in (self.channel, news):
+            files = self.request(f"api/recordings?channel={channel.id}", signed_in=True)[1]["recordings"]
+            self.assertEqual(len(files), 1)
+            self.assertTrue(files[0]["name"].startswith(f"{channel.id}-"))
+            path = self.folder / "recordings" / files[0]["name"]
+            samples = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "s16le", "-"],
+                                     stdout=subprocess.PIPE, check=True).stdout
+            loudness[channel.id] = int(np.abs(np.frombuffer(samples, np.int16).astype(int)).max())
+            self.assertGreater(float(probe(path)["format"]["duration"]), 2)
+        self.assertEqual(loudness["program"], 0)
+        self.assertGreater(loudness[news.id], 500)
+        # After the channel is deleted only an administrator still finds its recordings.
+        theirs = files[0]["name"]
+        operator = self.as_role("operator", "a-one", ["program"])
+        self.command("channel-remove", {"id": news.id})
+        self.assertIn(theirs, [item["name"] for item in self.request("api/recordings", signed_in=True)[1]["recordings"]])
+        self.assertNotIn(theirs, json.dumps(self.request("api/recordings", None, operator)[1]))
+        self.assertEqual(self.request(f"recordings/{theirs}", None, operator)[0], 404)
+        for path in (self.folder / "recordings").glob("*.mp4"):
+            self.command("recording-remove", {"name": path.name})
+
+    def test_a_user_reaches_only_the_channels_they_were_given(self):
+        news = self.add_channel("Newsroom")
+        self.command("destination-save", {"name": "Secret plan", "platform": "youtube", "key": "plan-key", "channel": news.id})
+        reporter = self.as_role("operator", "a-reporter", [news.id])
+        producer = self.as_role("operator", "a-producer", ["program"])
+        self.assertEqual(self.request("hide", {"on": True, "channel": "program"}, reporter)[0], 403)
+        self.assertEqual(self.request("hide", {"on": True, "channel": news.id}, producer)[0], 403)
+        self.assertEqual(self.request("hide", {"on": True}, reporter)[0], 200)       # their only channel
+        self.assertEqual((self.channel.state["hidden"], news.state["hidden"]), (False, True))
+        shown = json.dumps(self.studio.snapshot("operator", ["program"], news.id))
+        for private in ("Newsroom", "Secret plan"):
+            self.assertNotIn(private, shown)
+        # Asking to watch another channel gives their own.
+        request = urllib.request.Request(f"{self.base}/api/stream?channel={news.id}", headers=dict(producer))
+        with urllib.request.urlopen(request, timeout=10) as response:
+            name = response.read(response.read(1)[0]).decode()
+            state = json.loads(response.read(struct.unpack(">I", response.read(4))[0]))
+            self.assertEqual((name, state["channel"]), ("state", "program"))
+        # Nothing at all once their channel is gone.
+        self.command("channel-remove", {"id": news.id})
+        self.assertEqual(self.request("cut", {}, reporter)[1]["error"], "no_channel")
+        self.assertEqual(self.request("api/listen", None, reporter)[0], 404)
+        empty = self.studio.snapshot("operator", [news.id])
+        self.assertEqual((empty["channel"], empty["sources"], empty["events"]), (None, [], []))
+        self.command("channel-remove", {"id": "program"}, "last_channel")
+
+    def test_choosing_channels_for_a_user(self):
+        news = self.add_channel("Radio")
+        save = lambda expect=None, **body: self.command("user-save", {"name": "noa", **body}, expect)
+        save(password="a-long-password", role="operator", new=True, channels=[news.id])
+        self.addCleanup(self.users.remove, "noa")
+        self.assertEqual(self.users.access("noa")[1:], ("operator", [news.id]))
+        save("choose_channel", role="operator", channels=[])
+        for wrong in (["p999"], "program", [["program"]]):
+            save("bad_request", role="operator", channels=wrong)
+        save(password="another-password", reset=True)
+        self.assertEqual(self.users.access("noa")[2], [news.id])        # a reset gives nothing away
+        save(role="operator", channels=None)
+        added, changed = [next(e for e in self.report("words=noa") if e["action"] == action)
+                          for action in ("user-added", "user-changed")]
+        self.assertIn(["channels", None, "Radio"], added["changes"])
+        self.assertEqual(changed["changes"], [["channels", "Radio", "*"]])
+        self.command("hide", {"on": True, "channel": news.id})
+        self.assertEqual(self.report("words=radio")[0]["channel"], "Radio")
+
+    def test_logos(self):
+        def png(size=(200, 100), color=(255, 0, 0, 255), kind="PNG"):
+            output = io.BytesIO()
+            Image.new("RGBA", size, color).convert("RGBA" if kind == "PNG" else "RGB").save(output, kind)
+            return base64.b64encode(output.getvalue()).decode()
+        red = lambda: (self.channel.frame[720 + 180:] > 200).sum()        # the V plane
+        self.command("logo", {"on": True}, "not_found")
+        for wrong in ("", "x", 5, png(kind="GIF"), png((3000, 10)), base64.b64encode(b"<svg/>").decode()):
+            self.command("logo", {"image": wrong}, "bad_image")
+        self.command("preview", {"id": self.ids()[0]})
+        self.command("cut")
+        time.sleep(0.3)
+        before = red()
+        self.command("logo", {"image": png()})
+        self.assertTrue(wait_for(lambda: red() > before + 500, 3))
+        self.assertEqual(self.request("api/logo", signed_in=True)[1][:4], b"\x89PNG")
+        self.assertEqual((self.channel.image_path("logo")).stat().st_mode & 0o077, 0)
+        self.command("logo", {"on": False})
+        self.assertTrue(wait_for(lambda: red() < before + 500, 3))
+        # GeekNet's own is there either way: a white plate at the top left.
+        self.assertGreater(self.channel.frame[33:37, 60:200].min(), 225)
+        self.command("logo", {"image": None})
+        self.assertEqual(self.request("api/logo", signed_in=True)[0], 404)
+        self.assertEqual(self.request("logo", {"image": "A" * 100_000})[0], 401)
+        self.assertEqual(self.request("cut", {"x": "A" * 100_000}, signed_in=True)[0], 413)
+
+    def test_running_text(self):
+        black = lambda: picture.blank(1280, 720)
+        for words in ("Breaking news", "חדשות היום"):
+            frames = []
+            for moved in (0, 200, 204, 10_000):
+                frame = black()
+                picture.draw_ticker(frame, words, moved)
+                frames.append(frame)
+            bar = 720 - picture.ticker_height(720)
+            self.assertEqual(set(np.unique(frames[0][:bar])), {16})             # nothing above the bar
+            self.assertGreater(frames[1][bar:720].max(), 200)
+            self.assertLess(frames[0][bar:720].max(), 100)                      # it starts off the screen
+            # Hebrew comes in from the left, English from the right.
+            columns = np.flatnonzero((frames[1][bar:720] > 200).any(0))
+            self.assertTrue(columns.max() < 220 if words[0] > "z" else columns.min() > 1060)
+        self.command("overlays", {"ticker": {"on": True, "text": "שורה  אחת\nועוד אחת", "speed": 3}})
+        self.assertEqual(self.channel.state["overlays"]["ticker"]["text"], "שורה אחת ועוד אחת")
+        self.assertTrue(self.channel.state["overlays"]["names"])        # the rest stays
+        time.sleep(1)
+        self.assertGreater(self.channel.frame[680:720].max(), 200)
+        self.command("overlays", {"ticker": {"on": True, "text": "x" * 1001, "speed": 1}}, "long_text")
+        self.command("overlays", {"ticker": {"on": True, "text": "x", "speed": 9}}, "bad_request")
+        self.command("overlays", {"ticker": {"on": False, "text": "", "speed": 2}})
+
+    def upload(self, name, data, headers=(), channel="program"):
+        cookie = [] if any(key == "Cookie" for key, _ in headers) else [("Cookie", self.cookie)]
+        return self.request(f"upload?channel={channel}&name={name}", data,
+                            [("Content-Type", "application/octet-stream"), ("Origin", self.base), *cookie, *headers])[:2]
+
+    def clip(self, color, seconds=2):
+        path = self.folder / f"{color}.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color={color}:s=320x180:r=30:d={seconds}",
+                        "-f", "lavfi", "-i", f"sine=500:d={seconds}", "-pix_fmt", "yuv420p", str(path)], check=True)
+        self.addCleanup(path.unlink)
+        return path.read_bytes()
+
+    def test_broadcasting_from_files(self):
+        news = self.add_channel("Films")
+        run = lambda name, **body: self.command(name, {"channel": news.id, **body})
+        for color in ("white", "gray", "black"):
+            self.assertEqual(self.upload(f"{color}.mp4", self.clip(color), channel=news.id), (200, {}))
+        white, gray, black = [item["id"] for item in news.state["library"]]
+        self.assertEqual(self.channel.state["library"], [])         # other channels do not see them
+        run("file-set", id=black, listed=False)
+        run("file-set", id=gray, up=True)                           # the order is now gray, white
+        run("player", loop=False)
+        first, second = self.ids()
+        run("preview", id=first)
+        run("cut")
+        run("preview", id="player")
+        run("overlays", clock=False)
+        run("cut")                                                  # going on air starts the list
+        middle = lambda: int(news.frame[300:400, 600:700].mean()) if news.frame is not None else -1
+        gray_now = lambda: 110 < middle() < 145 and news.frame[300:400, 600:700].std() < 3
+        self.assertTrue(wait_for(gray_now, 5))
+        seen = []
+        self.assertTrue(wait_for(lambda: seen.append(middle()) or middle() > 225, 5))
+        self.assertNotIn(16, seen)                                  # no black between two files
+        self.assertEqual(news.audio("player")["mode"], "follow")
+        self.assertTrue(wait_for(lambda: news.state["program"] == first, 5))        # the list ended
+        self.assertEqual((news.state["player"]["on"], news.state["preview"]), (False, "player"))
+        run("player", on=True, file=black)
+        self.command("file-remove", {"channel": news.id, "id": black}, "file_playing")
+        run("player", on=False)
+        run("file-remove", id=black)
+        self.assertFalse((self.folder / "library" / black).exists())
+        self.command("channel-remove", {"id": news.id})
+        self.assertEqual(list((self.folder / "library").iterdir()), [])
+
+    def test_broadcasting_like_a_radio(self):
+        """A song with a cover picture, over a background, with its waves moving."""
+        path, cover = self.folder / "song.mp3", self.folder / "cover.png"
+        Image.new("RGB", (64, 64), "blue").save(cover)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=400:d=5,volume=4", "-i", str(cover), "-map", "0:a", "-map", "1:v",
+                        "-c:v", "copy", "-disposition:v", "attached_pic", str(path)], check=True)
+        self.addCleanup(path.unlink)
+        self.addCleanup(cover.unlink)
+        radio = self.add_channel("Radio one")
+        self.assertEqual(self.upload("song.mp3", path.read_bytes(), channel=radio.id), (200, {}))
+        self.assertEqual((radio.state["library"][0]["audio"], radio.state["library"][0]["seconds"]), (True, 5))
+        output = io.BytesIO()
+        Image.new("RGB", (400, 400), (0, 200, 0)).save(output, "JPEG")
+        self.command("background", {"channel": radio.id, "image": base64.b64encode(output.getvalue()).decode()})
+        self.command("preview", {"channel": radio.id, "id": "player"})
+        self.command("cut", {"channel": radio.id})
+        green = lambda: radio.frame is not None and abs(int(radio.frame[200, 640]) - 139) < 8
+        self.assertTrue(wait_for(green, 3))
+        waves = lambda: radio.frame[410:530].copy()
+        self.assertTrue(wait_for(lambda: waves().max() > 220, 5))
+        first = waves()
+        self.assertTrue(wait_for(lambda: (waves() != first).any(), 2))
+        self.assertTrue(wait_for(lambda: radio.mixer.take_levels().get("program", -60) > -30, 5))
+        self.command("player", {"channel": radio.id, "on": False})
+        self.assertTrue(green())
+        self.command("background", {"channel": radio.id, "image": None})
+
+    def test_green_screen_keeps_the_people(self):
+        def flat(*color):
+            return picture.backdrop(Image.new("RGB", (640, 360), color), 640, 360).copy()
+        behind = flat(200, 30, 30)
+        # The screen in good light, in shadow and washed out, then skin, white, black and a blue shirt.
+        for color, stays in (((0, 177, 64), False), ((0, 90, 32), False), ((80, 200, 110), False), ((224, 172, 105), True),
+                             ((90, 56, 37), True), ((250, 250, 250), True), ((5, 5, 5), True), ((30, 60, 160), True)):
+            front = flat(*color)
+            result = picture.replace_screen(front, behind, "green", 50)
+            expected = front if stays else behind
+            for plane, wanted in zip(picture.planes(result), picture.planes(expected)):
+                self.assertLess(abs(plane.astype(int) - wanted).max(), 14, color)
+
+    def test_a_video_behind_the_guests(self):
+        first, second = self.ids()
+        show = self.add_channel("Talk show")
+        run = lambda name, expect=None, **body: self.command(name, {"channel": show.id, **body}, expect)
+        for color in ("lime", "white"):
+            self.assertEqual(self.upload(f"{color}.mp4", self.clip(color), channel=show.id), (200, {}))
+        web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(
+            type("Quiet", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *_: None}), directory=str(self.folder / "library")))
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        self.addCleanup(web.shutdown)
+        green, white = [item["id"] for item in show.state["library"]]
+        self.command("source-save", {"name": "Guest", "kind": "http", "url": f"http://127.0.0.1:{web.server_address[1]}/{green}"})
+        guest = self.studio.state["sources"][-1]["id"]
+        self.assertTrue(wait_for(lambda: self.studio.workers[guest].current() is not None))
+        run("preview", id=guest)
+        run("cut")
+        run("overlays", names=False)
+        middle = lambda: tuple(int(value) for value in (show.frame[360, 640], show.frame[720 + 90, 320], show.frame[720 + 270, 320])) \
+            if show.frame is not None else (0, 0, 0)
+        run("green", sources=[guest], behind=white, strength=60)
+        self.assertTrue(wait_for(lambda: middle()[0] > 225 and abs(middle()[1] - 128) < 6, 6))
+        self.assertEqual(self.channel.state["green"]["sources"], [])        # only on this channel
+        run("file-remove", "file_behind", id=white)
+        output = io.BytesIO()
+        Image.new("RGB", (320, 180), (0, 0, 0)).save(output, "PNG")
+        run("green-image", image=base64.b64encode(output.getvalue()).decode())
+        self.assertTrue(wait_for(lambda: middle()[0] < 25, 4))
+        run("green", behind=second)
+        run("green", "not_found", behind="s999")
+        run("green", "bad_request", sources=["s999"])
+        run("green", "bad_request", color="red")
+        self.command("preview", {"channel": show.id, "id": first})
+        self.command("cut", {"channel": show.id})
+        self.command("source-remove", {"id": guest})
+        self.assertEqual(show.state["green"]["sources"], [])
+
+    def test_only_real_videos_are_kept(self):
+        secret = self.folder / "users.json"
+        playlist = f"#EXTM3U\n#EXT-X-TARGETDURATION:9\n#EXTINF:9,\nfile://{secret}\n#EXT-X-ENDLIST\n".encode()
+        for data in (b"x", b"\0" * 5000, playlist, f"ffconcat version 1.0\nfile '{secret}'\n".encode()):
+            self.assertEqual(self.upload("a.mp4", data), (400, {"error": "bad_video"}))
+        video = self.clip("red", 1)
+        self.assertEqual(self.upload("", video)[1], {"error": "bad_name"})
+        self.assertEqual(self.upload("a", video, [("Origin", "https://evil.example")])[0], 403)
+        self.assertEqual(self.upload("a", video, [("Cookie", "session=wrong")])[0], 401)
+        self.assertEqual(self.upload("a", video, self.as_role("viewer"))[0], 403)
+        other = self.add_channel("Other")
+        self.assertEqual(self.upload("a", video, self.as_role("operator", "a-up", [other.id]))[0], 403)
+        self.assertEqual(self.upload("a", video, channel="p999")[0], 403)
+        self.assertEqual(self.request("upload?channel=program&name=a", video,
+                                      [("Content-Type", "application/octet-stream"), ("Cookie", self.cookie)])[0], 415)
+        self.assertEqual(list((self.folder / "library").iterdir()), [])
+        self.command("player", {"on": True}, "nothing_to_play")
+        self.command("preview", {"id": "player"}, "not_found")
+
+    def test_broadcasting_a_recording(self):
+        self.command("record", {"on": True})
+        self.assertTrue(wait_for(lambda: self.channel.recorder.live_since))
+        name = self.channel.recorder.path.name
+        self.command("recording-play", {"name": name}, "stop_first")
+        time.sleep(2)
+        self.command("record", {"on": False})
+        time.sleep(1.5)
+        other = self.add_channel("Not mine")
+        self.assertEqual(self.request("recording-play", {"name": name}, self.as_role("operator", "a-not", [other.id]))[0], 400)
+        self.command("recording-play", {"name": name})
+        item, = self.channel.state["library"]
+        self.command("recording-remove", {"name": name})        # the library keeps its own
+        self.assertGreater((self.folder / "library" / item["id"]).stat().st_size, 1000)
+        self.assertGreaterEqual(item["seconds"], 1)
+        self.command("player", {"on": True})
+        self.assertTrue(wait_for(lambda: self.channel.player.current() is not None, 5))
+        self.command("player", {"on": False})
+        self.command("file-remove", {"id": item["id"]})
+
+    def test_settings_from_before_channels(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        (folder / "state.json").write_text(json.dumps({
+            "next_number": 4, "sources": [{"id": "s1", "number": 1, "name": "Gate", "kind": "test",
+                                           "audio": {"mode": "on", "volume": -5}}], "scenes": [],
+            "destinations": [{"id": "d2", "name": "YT", "platform": "youtube", "server": "", "key": "old-key", "on": False}],
+            "program": "s1", "hidden": True, "master": {"volume": -3, "muted": False}}))
+        found = store.Store(folder)
+        self.assertFalse(found.damaged)
+        channel, = found.state["channels"]
+        self.assertEqual((channel["id"], channel["program"], channel["hidden"], channel["master"]["volume"]),
+                         ("program", "s1", True, -3))
+        self.assertEqual((channel["audio"], channel["destinations"][0]["key"]), ({"s1": {"mode": "on", "volume": -5}}, "old-key"))
+        self.assertNotIn("program", found.state)
+
+    # ------------------------------------------------------------ production
+
+    def test_editing_a_source_does_not_freeze_the_program(self):
+        self.command("source-save", {"name": "Before", "kind": "test"})
+        source = self.studio.state["sources"][-1]
+        worker = self.studio.workers[source["id"]]
+        self.assertTrue(wait_for(lambda: worker.current() is not None))
+        pauses, last, moment = [0], self.channel.frame, time.monotonic()
+        done = threading.Event()
+
+        def measure():
+            nonlocal last, moment
+            while not done.wait(0.002):
+                if self.channel.frame is not last:
+                    now = time.monotonic()
+                    pauses.append(now - moment)
+                    last, moment = self.channel.frame, now
+        threading.Thread(target=measure, daemon=True).start()
+        self.command("source-save", {"id": source["id"], "name": "After", "kind": "test"})
+        self.assertIs(self.studio.workers[source["id"]], worker)        # a new name reconnects nothing
+        self.command("source-save", {"id": source["id"], "name": "After", "kind": "rtsp", "url": "rtsp://127.0.0.1:9/x"})
+        self.command("source-remove", {"id": source["id"]})
+        time.sleep(0.5)
+        done.set()
+        self.assertLess(max(pauses), 0.5)
+
+    def test_switching(self):
+        first, second = self.ids()
+        self.command("preview", {"id": first})
+        self.command("cut")
+        self.command("preview", {"id": second})
+        self.command("cut")
+        state = self.studio.snapshot()
+        self.assertEqual((state["program"], state["preview"]), (second, first))
+        self.command("transition", {"kind": "wipe", "duration": 0.3})
+        self.command("auto")
+        self.command("auto", expect="busy")
+        time.sleep(0.6)
+        self.assertEqual(self.studio.snapshot()["program"], first)
+        self.command("source-remove", {"id": first}, "on_program")
+        for index in range(80):
+            self.command("preview", {"id": (first, second)[index % 2]})
+            self.command("cut")
+
+    def test_scenes_and_hidden_picture(self):
+        first, second = self.ids()
+        for kind in ("grid", "pip"):
+            self.command("scene-save", {"name": kind, "kind": kind, "sources": [first, second]})
+            scene = self.studio.state["scenes"][-1]["id"]
+            self.command("preview", {"id": scene})
+            self.command("cut")
+            time.sleep(0.2)
+            self.assertGreater(self.channel.frame.std(), 10)
+        self.command("hide", {"on": True})
+        time.sleep(0.2)
+        self.assertEqual(set(np.unique(self.channel.frame)), {16, 128})
+        self.command("hide", {"on": False})
+        self.command("preview", {"id": first})
+        self.command("cut")
+
+    def test_monitor_stream(self):
+        request = urllib.request.Request(f"{self.base}/api/stream", headers={"Cookie": self.cookie})
+        names = set()
+        with urllib.request.urlopen(request, timeout=10) as response:
+            end = time.monotonic() + 8
+            while time.monotonic() < end and len(names) < 7:
+                name = response.read(response.read(1)[0]).decode()
+                body = response.read(struct.unpack(">I", response.read(4))[0])
+                self.assertTrue(name in ("state", "levels") or body.startswith(b"\xff\xd8"))
+                names.add(name)
+        self.assertLessEqual({"state", "preview", "program", *self.ids()}, names)
+
+    def test_sound_follows_the_picture(self):
+        first, second = self.ids()
+        self.command("preview", {"id": first})
+        self.command("cut")
+        self.command("audio", {"id": first, "mode": "follow", "volume": 0})
+        level = lambda: self.channel.levels.get("program", 0)
+        request = urllib.request.Request(f"{self.base}/api/stream", headers={"Cookie": self.cookie})
+        with urllib.request.urlopen(request, timeout=10):       # levels are measured for viewers
+            self.assertTrue(wait_for(lambda: level() > -40, 5))
+            self.command("hide", {"on": True})
+            self.assertTrue(wait_for(lambda: level() == sound.FLOOR_DB, 3))
+            self.command("hide", {"on": False})
+            self.assertTrue(wait_for(lambda: level() > -40, 3))
+            self.command("preview", {"id": second})
+            self.command("cut")
+            self.assertTrue(wait_for(lambda: level() == sound.FLOOR_DB, 3))
+        self.command("audio", {"id": first, "volume": -12})
+        self.command("audio", {"id": first, "mode": "off"})
+        self.assertEqual(self.channel.audio(first), {"mode": "off", "volume": -12})
+        self.command("audio", {"id": first, "mode": "loud", "volume": 0}, "bad_request")
+        self.command("audio", {"id": first, "mode": "on", "volume": 99}, "bad_request")
+
+    def test_sound_and_picture_stay_together(self):
+        """A camera that flashes and beeps once a second, recorded by its own studio."""
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:s=640x360:r=30:d=14",
+                        "-f", "lavfi", "-i", "sine=1000:r=48000:d=14",
+                        "-vf", "drawbox=t=fill:color=black:enable='gt(mod(t,1),0.2)'",
+                        "-af", "volume=0:enable='gt(mod(t,1),0.2)'", "-c:v", "libx264", "-g", "15",
+                        "-pix_fmt", "yuv420p", "-c:a", "aac", str(folder / "flash.mkv")], check=True)
+        web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(
+            type("Quiet", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *_: None}),
+            directory=str(folder)))
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        self.addCleanup(web.shutdown)
+        studio = Studio(folder / "data")
+        self.addCleanup(studio.close)
+        studio.start()
+        studio.command("overlays", {"clock": False, "names": False,
+                                    "lower": {"on": False, "title": "", "subtitle": ""}})
+        studio.command("source-save", {"name": "Flash", "kind": "http",
+                                       "url": f"http://127.0.0.1:{web.server_address[1]}/flash.mkv"})
+        studio.command("audio", {"id": "s1", "mode": "on", "volume": 0})
+        self.assertTrue(wait_for(lambda: studio.workers["s1"].current() is not None))
+        studio.command("record", {"on": True})
+        self.assertTrue(wait_for(lambda: studio.channels["program"].recorder.live_since))
+        time.sleep(6)
+        recorder = studio.channels["program"].recorder
+        studio.command("record", {"on": False})
+        recorder.thread.join(10)
+        path = next((folder / "data" / "recordings").iterdir())
+        decode = lambda *options: subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), *options, "-"],
+                                                 stdout=subprocess.PIPE, check=True).stdout
+        light = np.frombuffer(decode("-map", "0:v", "-vf", "fps=30:start_time=0,scale=2:2,format=gray", "-f", "rawvideo"),
+                              np.uint8).reshape(-1, 4).mean(1) > 128
+        loud = np.abs(np.frombuffer(decode("-map", "0:a", "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", "48000", "-f", "s16le"),
+                                    np.int16).astype(int))
+        loud = loud[:len(loud) // 480 * 480].reshape(-1, 480).max(1) > 500
+        flashes = np.flatnonzero(np.diff(light.astype(int)) == 1) / 30
+        beeps = np.flatnonzero(np.diff(loud.astype(int)) == 1) / 100
+        self.assertGreaterEqual(len(flashes), 3)
+        offsets = [min(beeps - flash, key=abs) for flash in flashes]
+        print(f"\nsound is late by {np.round(offsets, 2)} s", file=sys.stderr)
+        self.assertLess(max(map(abs, offsets)), 0.16)
+
+    def test_stream_and_record_together(self):
+        """A destination that drops and returns must not disturb the recording."""
+        port, received = free_port(), self.folder / "received.flv"
+        listen = ["ffmpeg", "-v", "error", "-y", "-listen", "1", "-i", f"rtmp://127.0.0.1:{port}/live/test-key", "-c", "copy"]
+        receiver = subprocess.Popen([*listen, "-f", "null", "-"], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.command("destination-save", {"name": "Local", "platform": "custom",
+                                          "server": f"rtmp://127.0.0.1:{port}/live", "key": "test-key"})
+        identifier = self.channel.state["destinations"][-1]["id"]
+        status = lambda: next(d for d in self.studio.snapshot()["destinations"] if d["id"] == identifier)["status"]
+        self.command("record", {"on": True})
+        self.command("destination-start", {"id": identifier})
+        self.command("video", {"height": 1080, "fps": 30, "encoder": "libx264"}, "stop_first")
+        self.assertTrue(wait_for(lambda: status() == "live"))
+        receiver.kill()
+        receiver.wait()
+        self.assertTrue(wait_for(lambda: status() == "retrying"))
+        receiver = subprocess.Popen([*listen, str(received)], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.assertTrue(wait_for(lambda: status() == "live"))
+        time.sleep(3)
+        self.command("destination-stop", {"id": identifier})
+        self.command("record", {"on": False})
+        receiver.wait(15)
+        time.sleep(1)
+        recordings = self.request("api/recordings", signed_in=True)[1]["recordings"]
+        self.assertEqual(len(recordings), 1)
+        for path in (received, self.folder / "recordings" / recordings[0]["name"]):
+            streams = {stream["codec_type"]: stream for stream in probe(path)["streams"]}
+            self.assertEqual((streams["video"]["codec_name"], streams["video"]["width"]), ("h264", 1280))
+            self.assertEqual((streams["audio"]["codec_name"], streams["audio"]["channels"]), ("aac", 2))
+            self.assertEqual(subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "null", "-"],
+                                            stderr=subprocess.PIPE, check=True).stderr, b"")
+        self.assertGreater(float(probe(path)["format"]["duration"]), 6)
+        status, data, headers = self.request(f"recordings/{path.name}", None, [("Range", "bytes=4-7")], True)
+        self.assertEqual((status, data), (206, b"ftyp"))
+        self.command("recording-remove", {"name": path.name})
+        self.assertFalse(path.exists())
+
+    # ------------------------------------------------------------ number, faults, updates
+
+    def relay(self, **files):
+        relay = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay)
+        threading.Thread(target=relay.serve_forever, daemon=True).start()
+        self.addCleanup(relay.shutdown)
+        Relay.received, Relay.files, Relay.answer = [], files, 200
+        address = f"http://127.0.0.1:{relay.server_address[1]}/"
+        for name, value in (("REPORT_URL", address + "report"), ("UPDATE_URL", address + "latest.json")):
+            patch = mock.patch.object(support, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_report_says_who_and_which_studio_but_no_secrets(self):
+        self.relay()
+        helper = self.studio.support
+        helper.state["times"] = []
+        self.command("source-save", {"name": "Bank vault", "kind": "rtsp", "url": "rtsp://127.0.0.1:9/x", "user": "admin", "password": "camera-pass-1"})
+        source = self.studio.state["sources"][-1]
+        self.addCleanup(self.command, "source-remove", {"id": source["id"]})
+        store.log.warning("source Bank vault: rtsp://admin:camera-pass-1@10.1.2.3/x failed for dana@example.com at 10.1.2.3")
+        output = io.BytesIO()
+        Image.new("RGB", (40, 20), "red").save(output, "PNG")
+        answer = self.command("report", {"text": "The picture froze", "contact": "050", "details": True, "language": "he",
+                                         "shot": base64.b64encode(output.getvalue()).decode()})
+        self.assertEqual(answer["number"], 1)
+        sent = Relay.received[0]
+        self.assertRegex(sent["install"], r"^GS-[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$")
+        self.assertEqual((sent["app"], sent["version"], sent["contact"]), ("GeekNet Studio", VERSION, "operator (admin) · 050"))
+        self.assertEqual((sent["tech"]["user"], sent["shot"]["mime"]), ("operator", "image/png"))
+        self.assertIn(f"source {source['id']}", " ".join(sent["tech"]["log"]))
+        for secret in ("Bank vault", "camera-pass-1", "10.1.2.3", "dana@", "a-long-password"):
+            self.assertNotIn(secret, json.dumps(sent["tech"]))
+        self.assertEqual(helper.snapshot("operator", False)["reports"][0]["number"], 1)
+        self.assertEqual(helper.snapshot("someone", False)["reports"], [])
+        self.command("report", {"text": " "}, "report_empty")
+        self.command("report", {"text": "abc", "shot": base64.b64encode(b"<svg>").decode()}, "bad_image")
+
+    def test_a_report_waits_for_the_connection(self):
+        self.relay()
+        helper = self.studio.support
+        helper.state["times"] = []
+        Relay.answer = 502
+        self.assertIsNone(self.command("report", {"text": "No internet here"})["number"])
+        waiting = list(helper.outbox.glob("*.json"))
+        self.assertEqual(len(waiting), 1)
+        Relay.answer = 200
+        os.utime(waiting[0], (1, 1))
+        helper.send_waiting()
+        self.assertEqual((Relay.received[0]["text"], list(helper.outbox.glob("*.json"))), ("No internet here", []))
+        helper.state["times"] = [time.time()] * 5
+        self.command("report", {"text": "One too many"}, "report_wait")
+
+    def test_own_errors_are_reported_once_without_their_text(self):
+        self.relay()
+        helper = self.studio.support
+        helper.state["seen"] = {}
+        for _ in range(3):
+            try:
+                raise ValueError("secret words of a person")
+            except ValueError:
+                store.log.exception("something failed")
+        self.assertTrue(wait_for(lambda: Relay.received, 5))
+        time.sleep(0.3)
+        self.assertEqual(len(Relay.received), 1)
+        self.assertTrue(Relay.received[0]["text"].startswith("[automatic] ValueError\ntest_studio.py:"))
+        self.assertNotIn("secret words", json.dumps(Relay.received[0]["text"]))
+        self.command("update", {"automatic_reports": False})
+        helper.state["seen"] = {}
+        store.log.error("again", exc_info=ValueError("x"))
+        time.sleep(0.3)
+        self.assertEqual(len(Relay.received), 1)
+        self.command("update", {"automatic_reports": True})
+
+    def test_updates_are_offered_only_when_newer(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        helper = self.studio.support
+        self.relay(**{"latest.json": b'{"version": "99.0.0"}'})
+        with mock.patch.object(support, "UPDATE_STATUS", folder / "status.json"):
+            self.command("update", {"action": "check"})
+            self.assertEqual((helper.available, helper.update_error), ("99.0.0", None))
+            with mock.patch.object(helper, "on_air", return_value=True), mock.patch.object(support, "NIGHT", range(24)):
+                self.command("update", {"action": "install"}, "update_on_air")
+                self.assertFalse(helper.may_install())
+                self.command("update", {"interrupt": True})
+                self.assertTrue(wait_for((helper.updates / "install").exists, 5))      # at night, by itself
+                self.command("update", {"interrupt": False})
+            (helper.updates / "install").unlink()
+            self.command("update", {"action": "install"})
+            self.assertTrue((helper.updates / "install").exists())
+            (folder / "status.json").write_text('{"version": "99.0.0", "result": "failed"}')
+            self.command("update", {"action": "check"})
+            self.assertIsNone(helper.available)         # one that failed here is not tried again
+            for answer in (b'{"version": "0.0.1"}', b'{"version": "../x"}', b"[]", b"{"):
+                Relay.files["latest.json"] = answer
+                self.command("update", {"action": "check"})
+                self.assertIsNone(helper.available)
+            self.command("update", {"action": "install"}, "no_update")
+        helper.installing = 0.0
+
+    def test_updates_are_for_administrators(self):
+        self.assertEqual(self.request("update", {"action": "check"})[0], 401)
+        self.assertNotIn("automatic_updates", self.studio.support.snapshot("viewer.two", False))
+        self.users.set("viewer.two", "another-password", role="viewer")
+        self.addCleanup(self.users.remove, "viewer.two")
+        token = "a-viewer"
+        self.server.sessions.tokens[token] = ("viewer.two", self.users.access("viewer.two")[0], time.monotonic() + 60)
+        headers = {"Cookie": f"session={token}"}
+        self.assertEqual(self.request("update", {"action": "check"}, headers)[0], 403)
+        self.assertEqual(self.request("report-details", {}, headers)[1]["user"], "viewer.two")
+
+    def test_first_setup_needs_the_code_from_the_screen(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        users = store.Users(folder)
+        server = Server(("127.0.0.1", 0), self.studio, users)
+        server.setup_code, shown = "ABCD1234", []
+        server.setup_done = lambda: shown.append(True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_address[1]}/api/"
+        account = {"name": "first", "password": "a-long-password"}
+        self.assertTrue(self.request(base + "setup")[1]["needed"])
+        for code in ("ABCD1235", "", None):
+            self.assertEqual(self.request(base + "setup", {**account, "code": code})[1]["error"], "bad_setup_code")
+        self.assertEqual(self.request(base + "setup", {**account, "password": "short", "code": "ABCD1234"})[1]["error"], "short_password")
+        self.assertEqual(self.request(base + "setup", {**account, "code": "abcd-1234"})[0], 200)
+        self.assertEqual((users.access("first")[1], shown, self.request(base + "setup")[1]["needed"]), ("admin", [True], False))
+        users.remove = None
+        server.sessions.failures.clear()
+        self.assertEqual(self.request(base + "setup", {**account, "name": "second", "code": "ABCD1234"})[1]["error"], "bad_setup_code")
+        self.assertTrue(self.request(base + "health")[1]["ok"])
+
+
+class NetworkTest(unittest.TestCase):
+    """What is typed on the computer's own screen."""
+
+    def test_addresses(self):
+        for text, expected in {"192.168.1.50": "192.168.1.50/24", "10.0.0.5/8": "10.0.0.5/8", "192.168.1.0": None, "192.168.1.255": None,
+                               "192.168.1.300": None, "127.0.0.1": None, "1.2.3.4/31": None, "x": None, "10.0.0.5: 1": None}.items():
+            found = network.address_in(text, 24)
+            self.assertEqual(found and str(found), expected, text)
+        self.assertEqual(list(map(str, network.addresses_in("1.1.1.1, 8.8.8.8"))), ["1.1.1.1", "8.8.8.8"])
+        self.assertIsNone(network.addresses_in("1.1.1.1, x"))
+        self.assertEqual([network.port_in(text) for text in ("8480", "443", "70000", "x")], [8480, None, None, None])
+
+    def test_the_port_is_kept_beside_the_other_choice(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        for command in (("port", "9000"), ("network", "off")):
+            subprocess.run([sys.executable, "-B", "-m", "studio", "--data", str(folder), *command], check=True, capture_output=True, cwd=Path(__file__).parent.parent)
+        with mock.patch.object(network, "DATA", folder):
+            self.assertEqual((network.port(), network.server()), (9000, {"port": 9000, "network": False}))
+
+
+class UpdaterTest(unittest.TestCase):
+    """The root updater, on folders of its own. The studio is a stand-in that is healthy or not."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        for name in ("home", "data/updates", "units", "issue"):
+            (self.root / name).mkdir(parents=True)
+        self.calls, self.healthy = [], True
+        for name, value in {"HOME": self.root / "home", "DATA": self.root / "data", "STATUS": self.root / "status" / "status.json",
+                            "UNITS": self.root / "units", "COMMAND": self.root / "command", "NETWORK_COMMAND": self.root / "command2", "ISSUE": self.root / "issue" / "x.issue",
+                            "START_SECONDS": 0, "STEADY_SECONDS": 0, "install_packages": lambda source: None,
+                            "systemctl": lambda *words: self.calls.append(words), "as_studio": lambda *words: updater.run(*words),
+                            "fetch": lambda name, limit: self.release[name],
+                            "health": lambda: updater.installed() if self.healthy else None}.items():
+            patch = mock.patch.object(updater, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        (self.root / "data" / "state.json").write_text("old settings")
+        updater.place(self.version("1.0.0"))
+
+    def version(self, number):
+        folder = self.root / number / "geeknet-studio"
+        (folder / "studio").mkdir(parents=True)
+        (folder / "system").mkdir()
+        (folder / "studio" / "__init__.py").write_text(f'VERSION = "{number}"\n')
+        (folder / "system" / "geeknet-studio.service").write_text(number)
+        return folder
+
+    def offer(self, number, **latest):
+        shutil.rmtree(self.root / number, ignore_errors=True)
+        with tarfile.open(self.root / "package", "w:gz") as archive:
+            archive.add(self.version(number), "geeknet-studio")
+        data = (self.root / "package").read_bytes()
+        self.release = {updater.PACKAGE: data, "latest.json": json.dumps(
+            {"version": number, "sha256": hashlib.sha256(data).hexdigest(), **latest}).encode()}
+        (self.root / "data" / "updates" / "install").touch()
+
+    def result(self):
+        return json.loads(updater.STATUS.read_text())
+
+    def test_a_good_version_replaces_the_old_one(self):
+        self.offer("1.1.0")
+        updater.update()
+        self.assertEqual((updater.installed(), self.result()["result"]), ("1.1.0", "installed"))
+        self.assertEqual((self.root / "units" / "geeknet-studio.service").read_text(), "1.1.0")
+        self.assertFalse((self.root / "data" / "updates" / "install").exists())
+        self.assertEqual(sorted(item.name for item in (self.root / "home" / "versions").iterdir()), ["1.0.0", "1.1.0"])
+
+    def test_a_version_that_does_not_work_is_undone_with_its_settings(self):
+        self.offer("1.1.0")
+        self.healthy = False
+        real = updater.systemctl
+
+        def start(*words):
+            real(*words)
+            if words[0] == "start" and updater.installed() == "1.1.0":
+                (self.root / "data" / "state.json").write_text("new settings")
+        with mock.patch.object(updater, "systemctl", start), self.assertRaises(updater.Failed):
+            updater.update()
+        self.assertEqual((updater.installed(), self.result()["result"], self.result()["version"]), ("1.0.0", "failed", "1.1.0"))
+        self.assertEqual((self.root / "data" / "state.json").read_text(), "old settings")
+        self.assertEqual((self.root / "units" / "geeknet-studio.service").read_text(), "1.0.0")
+        self.assertEqual(self.calls[-1], ("start", updater.SERVICE))
+
+    def test_what_is_refused(self):
+        for number, latest in (("0.9.0", {}), ("1.0.0", {}), ("1.1.0", {"sha256": "0" * 64}), ("0.9.0", {"version": "1.2.0"})):
+            self.offer(number, **latest)
+            with self.assertRaises(updater.Failed):
+                updater.update()
+            self.assertEqual((updater.installed(), self.calls.count(("stop", updater.SERVICE))), ("1.0.0", 0))
+            self.assertFalse((self.root / "data" / "updates" / "install").exists())     # or it would start again at once
+
+
+if __name__ == "__main__":
+    unittest.main()

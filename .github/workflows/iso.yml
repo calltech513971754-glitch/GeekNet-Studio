@@ -1,0 +1,48 @@
+# Builds the installation disc when the disc's own files change, and once a month for new Ubuntu
+# packages. Studios update themselves, so an older disc installs an older version that then updates.
+name: Installation disc
+on:
+  push:
+    branches: [main]
+    paths: ["iso/**", ".github/workflows/iso.yml"]
+  schedule:
+    - cron: "30 1 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  disc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    concurrency: disc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso squashfs-tools dpkg-dev qemu-system-x86 ovmf python3-pil
+      - name: Build
+        run: |
+          sudo iso/build.sh "$PWD/geeknet-studio.iso" /mnt/disc
+          sudo chown "$USER" geeknet-studio.iso
+          sha256sum geeknet-studio.iso > geeknet-studio.iso.sha256
+      - name: Install from it on an empty computer
+        run: |
+          sudo chmod 666 /dev/kvm
+          python3 iso/try.py geeknet-studio.iso /mnt/disc/try
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: screens
+          path: /mnt/disc/try/*.png
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="disc-$(date -u +%Y.%m.%d)"
+          gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$tag" geeknet-studio.iso geeknet-studio.iso.sha256 --target "$GITHUB_SHA" --latest=false \
+            --title "Installation disc $(date -u +%d.%m.%Y)" --notes "Installs Ubuntu Server 24.04 without a desktop, with GeekNet Studio inside. For Intel and AMD computers. **It erases the disk that you choose.**"

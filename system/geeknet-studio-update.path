@@ -1,0 +1,8 @@
+[Unit]
+Description=GeekNet Studio asks for an update
+
+[Path]
+PathExists=/var/lib/geeknet-studio/updates/install
+
+[Install]
+WantedBy=multi-user.target

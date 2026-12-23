@@ -1,0 +1,26 @@
+#cloud-config
+# Read by Ubuntu's installer. The sections listed as interactive are still asked, so a person chooses
+# the disk that is erased, and the password of the computer. The rest is done without questions.
+autoinstall:
+  version: 1
+  interactive-sections: [keyboard, network, storage, identity]
+  locale: en_US.UTF-8
+  timezone: Asia/Jerusalem
+  source:
+    id: ubuntu-server
+  storage:
+    layout:
+      name: lvm
+      sizing-policy: all
+  apt:
+    fallback: offline-install
+  ssh:
+    install-server: false
+  late-commands:
+    # The recordings need the whole disk, also when the installer was left at its defaults.
+    - lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv || true
+    - mkdir -p /target/mnt/geeknet
+    - mount --bind /cdrom/geeknet /target/mnt/geeknet
+    - curtin in-target -- sh /mnt/geeknet/setup.sh
+    - umount /target/mnt/geeknet
+    - rmdir /target/mnt/geeknet
