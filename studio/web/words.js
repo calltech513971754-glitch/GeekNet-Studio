@@ -62,6 +62,9 @@ const WORDS = {
   update_on_air: ["יש עכשיו שידור או הקלטה.", "هناك بث أو تسجيل الآن.", "A broadcast or recording is on."],
   update_automatic: ["להתקין עדכונים לבד, בין 3 ל-5 בלילה", "تثبيت التحديثات تلقائيًا بين 3 و5 ليلًا", "Install updates by itself, between 3 and 5 at night"],
   update_interrupt: ["גם כשיש שידור או הקלטה (הפסקה של כחצי דקה)", "حتى أثناء البث أو التسجيل (توقف نحو نصف دقيقة)", "Also during a broadcast or recording (a break of about half a minute)"],
+  update_trial: ["אולפן ניסיון: לקבל כל גרסה לילה אחד לפני שאר האולפנים", "استوديو تجريبي: الحصول على كل إصدار قبل بقية الاستوديوهات بليلة", "Trial studio: get every version one night before the other studios"],
+  update_trial_help: ["מתאים למחשב שלא משדרים ממנו משהו חשוב. אם גרסה לא עובדת בו, הקודמת חוזרת לבד והתקלה מדווחת לפני ששאר האולפנים מתקינים אותה.", "مناسب لحاسوب لا يُبث منه شيء مهم. إذا لم يعمل إصدار عليه يعود السابق تلقائيًا ويُبلَّغ عن العطل قبل أن تثبّته بقية الاستوديوهات.", "For a computer that does not broadcast anything important. If a version does not work on it, the previous one comes back by itself and the fault is reported before the other studios install it."],
+  update_waiting: ["אולפני הניסיון מקבלים אותה קודם, וכאן היא תותקן בלילה שאחריו.", "تحصل عليه الاستوديوهات التجريبية أولًا، وسيُثبّت هنا في الليلة التالية.", "Trial studios get it first, and it will be installed here the night after."],
   faults: ["דיווחי תקלות", "بلاغات الأعطال", "Fault reports"],
   faults_help: ["משהו לא עובד? כותבים מה קרה, ואפשר לצרף תמונה.", "شيء لا يعمل؟ اكتبوا ما حدث، ويمكن إرفاق صورة.", "Something not working? Write what happened, and add a picture if you like."],
   report_fault: ["דיווח על תקלה", "الإبلاغ عن عطل", "Report a fault"],
@@ -436,6 +439,7 @@ const WORDS = {
     alert_cameras: ["על מצלמות", "عن الكاميرات", "About cameras"], alert_streams: ["על שידורים", "عن البث", "About streams"], alert_computer: ["על המחשב והאינטרנט", "عن الحاسوب والإنترنت", "About the computer and internet"],
     automatic_reports: ["דיווח תקלות אוטומטי", "بلاغ تلقائي", "Automatic fault reports"],
     automatic_updates: ["עדכון אוטומטי", "تحديث تلقائي", "Automatic updates"],
+    trial: ["אולפן ניסיון", "استوديو تجريبي", "Trial studio"],
     interrupt: ["עדכון גם בזמן שידור", "تحديث أثناء البث", "Update during a broadcast"],
     name: ["שם", "الاسم", "Name"], kind: ["סוג", "النوع", "Type"], url: ["כתובת", "العنوان", "Address"],
     user: ["משתמש במכשיר", "المستخدم في الجهاز", "Device user"], password: ["סיסמה", "كلمة المرور", "Password"],
@@ -565,6 +569,9 @@ const WORDS = {
 const LANGUAGES = { he: "עברית", ar: "العربية", en: "English" };
 // Newest first. Each change: [Hebrew, Arabic, English]
 const NEWS = [
+  { version: "0.11.0", date: "2026-12-23", changes: [
+    ["אולפן ניסיון: מחשב אחד מקבל כל עדכון לילה לפני האחרים, ותקלה בו מדווחת לפני שהגרסה מגיעה לכולם", "استوديو تجريبي: حاسوب واحد يحصل على كل تحديث قبل البقية بليلة، ويُبلَّغ عن أي عطل فيه قبل أن يصل الإصدار إلى الجميع", "Trial studio: one computer gets every update a night before the others, and a fault on it is reported before the version reaches everyone"],
+  ] },
   { version: "0.10.0", date: "2026-12-23", changes: [
     ["לוח שידורים: שידור, הקלטה, החלפת מצלמה ורדיו שמתחילים ונגמרים לבד, כל שבוע או פעם אחת", "جدول البث: بث وتسجيل وتبديل كاميرات وراديو تبدأ وتنتهي وحدها، أسبوعيًا أو مرة واحدة", "Schedule: streaming, recording, switching cameras and radio that start and stop by themselves, every week or once"],
     ["קטעים קצרים מהדקה האחרונה או מהקלטה, גם לאורך לטלפון (Shorts)", "مقاطع قصيرة من الدقيقة الأخيرة أو من تسجيل، وأيضًا طولية للهاتف (Shorts)", "Short clips of the last minute or of a recording, also upright for phones (Shorts)"],

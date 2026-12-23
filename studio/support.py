@@ -34,7 +34,10 @@ AUTOMATIC_PER_DAY = 3
 RETRY_SECONDS = 900
 CHECK_SECONDS = 6 * 3600
 NIGHT = range(3, 5)             # local hours in which an update may start by itself
+TRIAL_SECONDS = 20 * 3600       # trial studios install a version one night before the others
+LONGEST_WAIT = 3 * 86400        # but new versions every day do not keep the others waiting for ever
 KEPT_REPORTS = 50
+SETTINGS = ("automatic_reports", "automatic_updates", "interrupt", "trial")
 LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"        # without I, L, O and U, which are misread
 
 
@@ -90,7 +93,7 @@ class Support:
             saved = read_json(self.path, {})
         except ValueError:
             saved = {}
-        self.state = {"number": new_number(), "automatic_reports": True, "automatic_updates": True, "interrupt": False,
+        self.state = {"number": new_number(), "automatic_reports": True, "automatic_updates": True, "interrupt": False, "trial": False, "found": None,
                       "reports": [], "times": [], "seen": {}, **(saved if isinstance(saved, dict) else {})}
         self.available = None           # a newer version that can be installed
         self.update_error = None
@@ -122,6 +125,7 @@ class Support:
         self.closing.wait(20)       # let the cameras connect first
         while not self.closing.is_set():
             try:
+                self.report_failed_update()
                 self.send_waiting()
                 if time.time() - self.checked > CHECK_SECONDS:
                     self.check()
@@ -205,14 +209,23 @@ class Support:
         if not self.state["automatic_reports"]:
             return
         frames = [f"{Path(frame.filename).name}:{frame.lineno} {frame.name}" for frame in traceback.extract_tb(error.__traceback__)]
-        mark = f"{VERSION} {type(error).__name__} {frames[-1] if frames else ''}"
+        if self._first(f"{VERSION} {type(error).__name__} {frames[-1] if frames else ''}"):
+            words = f"[automatic] {type(error).__name__}\n" + "\n".join(frames)
+            threading.Thread(target=self._quietly, args=(words,), daemon=True).start()
+
+    def report_failed_update(self):
+        """The makers have to know before the other studios install it."""
+        failed = self.failed()
+        if failed and self.state["automatic_reports"] and self._first(f"{VERSION} update {failed}"):
+            self._quietly(f"[automatic] The update from {VERSION} to {failed} did not work, and was undone")
+
+    def _first(self, mark):
         with self.lock:
             seen, now = self.state["seen"], time.time()
             if mark in seen or sum(now - when < 86400 for when in seen.values()) >= AUTOMATIC_PER_DAY:
-                return
+                return False
             self.state["seen"] = {**{key: when for key, when in seen.items() if key.startswith(VERSION)}, mark: now}
-        words = f"[automatic] {type(error).__name__}\n" + "\n".join(frames)
-        threading.Thread(target=self._quietly, args=(words,), daemon=True).start()
+        return True
 
     def _quietly(self, words):
         try:
@@ -293,9 +306,21 @@ class Support:
             self.update_error = "update_offline"
             return
         found = version if newer(version, VERSION) and version != self.failed() else None
-        if found and found != self.available:
+        if found and found != (self.state["found"] or {}).get("version"):
             self.studio.activity.add("", "update-ready", found)
+            with self.lock:
+                first = (self.state["found"] or {}).get("first", time.time())
+                self.state["found"] = {"version": found, "time": time.time(), "first": first}
+        if not found:
+            self.state["found"] = None
+        with self.lock:
+            self._save()
         self.available = found
+
+    def waiting(self):
+        """Whether the trial studios still have this version to themselves."""
+        found, now = self.state["found"], time.time()
+        return bool(found and not self.state["trial"] and now - found["time"] < TRIAL_SECONDS and now - found["first"] < LONGEST_WAIT)
 
     def on_air(self):
         with self.studio.lock:
@@ -306,7 +331,7 @@ class Support:
         return UPDATE_STATUS.parent.is_dir()
 
     def may_install(self):
-        return bool(self.available and self.state["automatic_updates"] and self.can_install() and not self.installing
+        return bool(self.available and self.state["automatic_updates"] and self.can_install() and not self.installing and not self.waiting()
                     and time.localtime().tm_hour in NIGHT and (self.state["interrupt"] or not self.on_air()))
 
     def install(self, user="", address="", interrupt=False):
@@ -322,7 +347,7 @@ class Support:
         (self.updates / "install").touch()
 
     def settings(self, request):
-        for key in ("automatic_reports", "automatic_updates", "interrupt"):
+        for key in SETTINGS:
             if key in request:
                 self.state[key] = flag(request[key])
         with self.lock:
@@ -337,7 +362,7 @@ class Support:
                    for item in self.state["reports"] if admin or item["user"] == user]
         result = {"number": self.number, "reports": reports[:20]}
         if admin:
-            result.update({key: self.state[key] for key in ("automatic_reports", "automatic_updates", "interrupt")},
+            result.update({key: self.state[key] for key in SETTINGS}, waiting=self.waiting(),
                           available=self.available, checked=self.checked, error=self.update_error, failed=self.failed(),
                           installing=bool(self.installing), service=self.can_install())
         return result

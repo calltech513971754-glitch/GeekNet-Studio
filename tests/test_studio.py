@@ -1321,14 +1321,27 @@ class StudioTest(unittest.TestCase):
                 self.command("update", {"action": "install"}, "update_on_air")
                 self.assertFalse(helper.may_install())
                 self.command("update", {"interrupt": True})
+                self.assertTrue(helper.waiting())
+                self.assertFalse(helper.may_install())                  # the trial studios are first
+                for found, waiting in (({"time": time.time() - 21 * 3600}, False), ({"first": time.time() - 4 * 86400}, False), ({}, True)):
+                    with mock.patch.dict(helper.state["found"], found):
+                        self.assertEqual(helper.waiting(), waiting)
+                self.command("update", {"trial": True})
                 self.assertTrue(wait_for((helper.updates / "install").exists, 25))     # at night, by itself
-                self.command("update", {"interrupt": False})
+                self.command("update", {"interrupt": False, "trial": False})
             (helper.updates / "install").unlink()
             self.command("update", {"action": "install"})
             self.assertTrue((helper.updates / "install").exists())
             (folder / "status.json").write_text('{"version": "99.0.0", "result": "failed"}')
             self.command("update", {"action": "check"})
             self.assertIsNone(helper.available)         # one that failed here is not tried again
+            with helper.lock:
+                helper.state["seen"] = {}
+            Relay.received = []
+            for _ in range(2):
+                helper.report_failed_update()
+            self.assertTrue(wait_for(lambda: Relay.received, 5))
+            self.assertEqual([report["text"] for report in Relay.received], [f"[automatic] The update from {VERSION} to 99.0.0 did not work, and was undone"])
             for answer in (b'{"version": "0.0.1"}', b'{"version": "../x"}', b"[]", b"{"):
                 Relay.files["latest.json"] = answer
                 self.command("update", {"action": "check"})

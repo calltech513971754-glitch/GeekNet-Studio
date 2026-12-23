@@ -875,10 +875,10 @@ function aboutPage() {
         event.target.disabled = true;
         await act("update", { action: "check" });
       }, "", { symbol: "refresh" }), support.available && support.service && button(t("update_now"), install, "main", { symbol: "download", disabled: support.installing })),
-      h("p", {}, support.installing ? t("update_started") : !support.service ? t("update_by_hand") : support.available ? t("update_ready", support.available)
+      h("p", {}, support.installing ? t("update_started") : !support.service ? t("update_by_hand") : support.available ? [t("update_ready", support.available), support.waiting && support.automatic_updates && ` ${t("update_waiting")}`]
         : support.error ? t(support.error) : support.checked ? t("update_none") : t("update_soon")),
       support.failed && h("p", { className: "error" }, t("update_failed", support.failed), " ", button(t("report_fault"), () => faultDialog(t("update_failed", support.failed)), "quiet")),
-      support.service && [tick("automatic_updates", "update_automatic"), support.automatic_updates && tick("interrupt", "update_interrupt")]],
+      support.service && [tick("automatic_updates", "update_automatic"), support.automatic_updates && [tick("interrupt", "update_interrupt"), tick("trial", "update_trial"), h("p", { className: "muted" }, t("update_trial_help"))]]],
       heading(t("faults"), button(t("report_fault"), () => faultDialog(), "main", { symbol: "fault" })),
       h("p", {}, t("faults_help")),
       admin && tick("automatic_reports", "fault_automatic"),
@@ -887,7 +887,7 @@ function aboutPage() {
           h("bdi", { className: "ltr numbers" }, fullTime(item.time)), " · ", t("version", item.version))),
         h("div", { className: "state" }, h("span", { className: `lamp ${item.number === null ? "wait" : "good"}` }, item.number === null ? t("fault_queued") : t("fault_number", `#${item.number}`)))))
         : h("li", { className: "empty" }, t("no_faults"))),
-    ].flat(2);
+    ].flat(3);
   });
 }
 

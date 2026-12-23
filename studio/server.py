@@ -22,6 +22,7 @@ from . import VERSION, backup
 from .activity import GROUPS
 from .picture import qr_code
 from .store import KEEP, Refused, User, allowed
+from .support import SETTINGS
 
 log = logging.getLogger("studio")
 
@@ -433,7 +434,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             support.settings(request)
             self.note(user.name, "update-settings", changes=[
-                [key, None, request[key]] for key in ("automatic_reports", "automatic_updates", "interrupt") if key in request])
+                [key, None, request[key]] for key in SETTINGS if key in request])
         return {}
 
     def upload(self, named_origin):
