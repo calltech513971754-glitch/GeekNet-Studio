@@ -26,3 +26,16 @@ fi
 rm -rf "$list"
 
 sh "$disc/geeknet-studio/install.sh" --image
+
+# The installer writes down only what was connected during the installation. A cable that is connected
+# later, or moved to another socket, has to work too. What is chosen for one interface comes before this.
+cat > /etc/netplan/80-geeknet-studio-wired.yaml <<'END'
+network:
+  version: 2
+  ethernets:
+    zz-any-cable:
+      match: {name: "e*"}
+      dhcp4: true
+      optional: true
+END
+chmod 600 /etc/netplan/80-geeknet-studio-wired.yaml

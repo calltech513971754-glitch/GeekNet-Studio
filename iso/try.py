@@ -57,6 +57,12 @@ class Computer:
     def picture(self, name):
         self.tell("screendump", filename=str(self.folder / f"{name}.png"), format="png")
 
+    def give_up(self, reason):
+        self.picture("stuck")
+        self.process.kill()
+        print("the last screen, as a PNG in base64:", base64.b64encode((self.folder / "stuck.png").read_bytes()).decode())
+        sys.exit(reason)
+
     def press(self, *keys):
         for key in keys:
             self.tell("send-key", keys=[{"type": "qcode", "data": part} for part in key.split("+")])
@@ -101,10 +107,7 @@ def main():
     while computer.process.poll() is None:
         passed = time.monotonic() - started
         if passed > 900 * patience:
-            computer.picture("stuck")
-            computer.process.kill()
-            print("the last screen, as a PNG in base64:", base64.b64encode((folder / "stuck.png").read_bytes()).decode())
-            sys.exit("the installation did not end")
+            computer.give_up("the installation did not end")
         time.sleep(20)
         if "THE-INSTALLATION-FAILED" in (serial := (folder / "serial.txt").read_text(errors="replace")):
             computer.process.kill()
@@ -123,9 +126,7 @@ def main():
     started = time.monotonic()
     while not healthy():
         if time.monotonic() - started > 300 * patience:
-            computer.picture("stuck")
-            computer.process.kill()
-            sys.exit("the studio did not answer")
+            computer.give_up("the studio did not answer")
         time.sleep(3)
     print(f"the studio answers after {int(time.monotonic() - started)} seconds")
     time.sleep(10 * patience)
