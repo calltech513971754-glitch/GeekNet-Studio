@@ -502,6 +502,8 @@ class Encoder(Supervised):
     def __init__(self, video):
         super().__init__()
         self.consumers = []
+        self.late = []              # came while a session was ending, and belong to the next one
+        self.ending = False
         self.lock = threading.Lock()
         self.wanted = threading.Event()
         self.frames = collections.deque(maxlen=video["fps"])
@@ -528,14 +530,15 @@ class Encoder(Supervised):
 
     def add(self, consumer):
         with self.lock:
-            self.consumers.append(consumer)
+            (self.late if self.ending else self.consumers).append(consumer)
             self.wanted.set()
 
     def remove(self, consumer):
         with self.lock:
-            if consumer in self.consumers:
-                self.consumers.remove(consumer)
-            if not self.consumers:
+            for group in (self.consumers, self.late):
+                if consumer in group:
+                    group.remove(consumer)
+            if not self.consumers and not self.late:
                 self.wanted.clear()
 
     def offer(self, frame, samples, hides):
@@ -584,6 +587,7 @@ class Encoder(Supervised):
         reader = threading.Thread(target=self._distribute, args=(process,), daemon=True)
         reader.start()
         threading.Thread(target=self._watch, args=(process, finished), daemon=True).start()
+        unneeded = False
         try:
             while self.wanted.is_set() and not self.closing.is_set():
                 if not self.frame_ready.acquire(timeout=0.5):
@@ -591,10 +595,15 @@ class Encoder(Supervised):
                 process.stdin.write(self.frames.popleft())
                 process.stdin.flush()
                 self.last_write = time.monotonic()
+            unneeded = True
             log.info("encoder: no longer needed")
         finally:
             self.encoding = False
-            if not self.wanted.is_set():
+            with self.lock:
+                self.ending = True
+                if unneeded:        # whoever is here came after the last one left
+                    self.consumers, self.late = [], self.consumers
+            if unneeded:
                 self.delay.clear()
                 self.replay.clear()
             finished.set()
@@ -610,6 +619,7 @@ class Encoder(Supervised):
             with self.lock:
                 for consumer in self.consumers:
                     consumer.restart()
+                self.consumers, self.late, self.ending = self.consumers + self.late, [], False
 
     @staticmethod
     def _write_sound(write_end, sounds):

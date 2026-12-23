@@ -1198,6 +1198,20 @@ class StudioTest(unittest.TestCase):
             self.command("schedule-remove", {"id": item["id"]})
         self.command("schedule-remove", {"id": record}, "not_found")
 
+    def test_a_recording_that_follows_another_one_is_whole(self):
+        """The encoder is still finishing the first when the second starts."""
+        folder = self.folder / "recordings"
+        self.command("record", {"on": True})
+        self.assertTrue(wait_for(lambda: self.channel.recorder.live_since))
+        self.command("record", {"on": False})
+        earlier = {path.name for path in folder.iterdir()}
+        self.command("record", {"on": True})
+        self.assertTrue(wait_for(lambda: self.channel.recorder.live_since))
+        self.assertEqual(self.channel.recorder.failures, 0)
+        self.command("record", {"on": False})
+        self.assertTrue(wait_for(lambda: not self.channel.encoder.encoding))
+        self.assertEqual(len({path.name for path in folder.iterdir()} - earlier), 1)
+
     def test_clips(self):
         self.command("clip", {"seconds": 15, "shape": "wide"}, "clip_nothing")
         self.command("record", {"on": True})
