@@ -16,7 +16,7 @@ from urllib.parse import quote, unquote, urlsplit
 import numpy as np
 
 from . import sound
-from .picture import WAVES, even
+from .picture import WAVES, cover, even
 
 STALE_SECONDS = 10          # a source with no new frame for this long is offline
 START_SECONDS = 30          # time allowed for a source's first frame
@@ -242,6 +242,7 @@ class SourceWorker(Supervised):
         self.width, self.height = video["width"], video["height"]
         self.frame = None
         self.frame_time = 0.0
+        self.private = source.get("private")        # what nobody may see of this camera
         self.sound = sound.Buffer()
         self.has_sound = True       # until ffmpeg says there is no such stream
         fit = (f"fps={video['fps']},scale={self.width}:{self.height}"
@@ -317,7 +318,10 @@ class SourceWorker(Supervised):
                     return
                 if self.frame is None:
                     log.info("%s: connected", self.label)
-                self.frame = np.frombuffer(data, np.uint8).reshape(self.height * 3 // 2, self.width)
+                # Hidden here, before anything else can use the picture.
+                private = self.private
+                frame = np.frombuffer(bytearray(data) if private else data, np.uint8).reshape(self.height * 3 // 2, self.width)
+                self.frame = cover(frame, private["areas"], private["style"]) if private else frame
                 self.frame_time = time.monotonic()
                 self.error = None
         finally:

@@ -33,7 +33,7 @@ sys.path[:0] = [str(Path(__file__).parent.parent), str(Path(__file__).parent.par
 import numpy as np
 from PIL import Image
 
-from studio import VERSION, activity, media, picture, sound, store, support
+from studio import VERSION, activity, alerts, media, picture, sound, store, support
 import network
 import repair
 import updater
@@ -96,6 +96,18 @@ class PictureTest(unittest.TestCase):
             for x, y, width, height in picture.grid_cells(count, 1280, 720):
                 self.assertTrue(x >= 0 and y >= 0 and x + width <= 1280 and y + height <= 720)
                 self.assertFalse(x % 2 or y % 2 or width % 2 or height % 2)
+
+    def test_a_blurred_area_keeps_nothing_and_the_rest_is_untouched(self):
+        noise = np.random.default_rng(1).integers(16, 235, (270, 320), np.uint8)
+        for area in ((0.1, 0.2, 0.5, 0.5), (0, 0, 1, 1), (0.97, 0.97, 0.03, 0.03), (0.5, 0.5, 0.005, 0.005)):
+            found = picture.cover(noise.copy(), [area], "blur")
+            x, y, right, bottom = round(area[0] * 320), round(area[1] * 180), round((area[0] + area[2]) * 320), round((area[1] + area[3]) * 180)
+            inside, before = picture.planes(found)[0][y:bottom, x:right], picture.planes(noise)[0][y:bottom, x:right]
+            if inside.size > 1000:
+                self.assertLess(inside.std(), before.std() / 4)
+            changed = picture.planes(found)[0] != picture.planes(noise)[0]
+            changed[max(0, y - 2):bottom + 3, max(0, x - 2):right + 3] = False
+            self.assertFalse(changed.any())
 
     def test_transitions_start_and_end_on_the_right_picture(self):
         dark, light = picture.blank(320, 180, 16), picture.blank(320, 180, 200)
@@ -454,6 +466,49 @@ class StudioTest(unittest.TestCase):
         for secret in ("gate-secret", "other-secret", "a-long-password"):
             self.assertNotIn(secret, raw)
         self.assertEqual((self.folder / "activity.jsonl").stat().st_mode & 0o077, 0)
+
+    def test_private_areas_are_hidden_everywhere(self):
+        self.command("source-save", {"name": "רחוב", "kind": "test"})
+        source = self.studio.state["sources"][-1]["id"]
+        self.addCleanup(lambda: self.command("source-remove", {"id": source}))
+        self.assertTrue(wait_for(lambda: self.studio.workers[source].current() is not None))
+        for bad in ({"areas": [[0, 0, 2, 1]]}, {"areas": [[0.5, 0, 0.6, 1]]}, {"areas": [[0, 0, 1]]}, {"areas": "all"},
+                    {"areas": [[0, 0, 1, 1]], "style": "none"}, {"areas": [[True, 0, 1, 1]]}):
+            self.command("source-private", {"id": source, "style": "cover", **bad}, "bad_request")
+        self.command("source-private", {"id": source, "style": "cover", "areas": [[0, 0, 1, 1]] * 13}, "too_many")
+        self.command("source-private", {"id": source, "areas": [[0.25, 0.25, 0.5, 0.5]], "style": "cover"})
+        time.sleep(0.5)
+        for frame in (self.studio.workers[source].current(), self.studio.draw_scene(source, 1280, 720)):
+            luma = picture.planes(frame)[0]
+            self.assertEqual(set(np.unique(luma[180:540, 320:960])), {24})
+            self.assertGreater(luma[:170].std(), 20)
+        # A new address or name keeps them, and so does a restart.
+        self.command("source-save", {"id": source, "name": "רחוב ראשי", "kind": "http", "url": "http://127.0.0.1:9/a"})
+        self.assertEqual(self.studio.workers[source].private["areas"], [[0.25, 0.25, 0.5, 0.5]])
+        self.assertIn("25% 25% 50%×50%", json.dumps(self.report(), ensure_ascii=False))
+        for role in ("viewer", "operator"):
+            self.assertIsNone(self.studio.snapshot(role)["sources"][-1]["private"])
+        self.command("source-private", {"id": source, "areas": [], "style": "blur"})
+        self.assertIsNone(self.studio.workers[source].private)
+
+    def test_alerts_settings(self):
+        with mock.patch.object(self.studio.alerts, "_send", return_value=None) as send:
+            self.command("alerts-phone", {}, "alerts_off")
+            self.command("alerts", {"on": True, "language": "en"})
+            first = self.command("alerts-phone")
+            self.assertRegex(first["address"], r"^geeknet(-[0-9a-z]{4}){4}$")
+            self.assertTrue(first["qr"].startswith("data:image/png"))
+            self.command("alerts-test")
+            self.assertTrue(wait_for(lambda: any(call.args[0].get("title") == "Test alert" for call in send.call_args_list)))
+            self.assertTrue(wait_for(lambda: any(call.args[0].get("sequence_id") == "alive" for call in send.call_args_list)))
+            self.command("alerts", {"seconds": 7}, "bad_request")
+            self.command("alerts", {"new_address": True})
+            self.assertNotEqual(self.command("alerts-phone")["address"], first["address"])
+            self.assertTrue(wait_for(lambda: any(call.args[0] == {"cancel": first["address"]} for call in send.call_args_list)))
+            self.command("alerts", {"on": False})
+        self.assertNotIn(first["address"], (self.folder / "activity.jsonl").read_text())
+        self.assertNotIn(first["address"], json.dumps(self.studio.snapshot()))
+        self.assertIsNone(self.studio.snapshot("operator")["alerts"])
 
     def test_every_command_can_be_reported(self):
         for name in self.studio.COMMANDS:
@@ -1192,6 +1247,89 @@ class StudioTest(unittest.TestCase):
         server.sessions.failures.clear()
         self.assertEqual(self.request(base + "setup", {**account, "name": "second", "code": "ABCD1234"})[1]["error"], "bad_setup_code")
         self.assertTrue(self.request(base + "health")[1]["ok"])
+
+
+class AlertsTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.settings = {**store.DEFAULTS["alerts"], "on": True, "topic": "geeknet-test", "language": "en"}
+        self.alerts = alerts.Alerts(self.folder.name, lambda: self.settings)
+
+    def said(self):
+        found = [(message["title"], message["message"]) for _, message in self.alerts.waiting]
+        self.alerts.waiting.clear()
+        return found
+
+    def test_only_a_lasting_change_is_told_and_once(self):
+        door, stream = ("camera", "s1"), ("stream", "d1")
+        def pass_time(start, end, camera, live=True):
+            for second in range(start, end):
+                self.alerts.watch({door: (camera, "Door"), stream: (live, "YouTube")}, 1_000_000 + second)
+        pass_time(0, 100, True)
+        pass_time(100, 120, False)
+        pass_time(120, 200, True)
+        self.assertEqual(self.said(), [])
+        pass_time(200, 300, False)
+        (title, words), = self.said()
+        self.assertEqual((title, words.partition(":")[0]), ("A camera is down", "Door"))
+        pass_time(300, 400, True, live=False)
+        self.assertEqual([title for title, _ in self.said()], ["The camera is back", "The broadcast is down"])
+        # It goes down again soon: told only when it is still down a while later.
+        pass_time(400, 900, False, live=False)
+        self.assertEqual(self.said(), [])
+        pass_time(900, 1200, False, live=False)
+        self.assertEqual([title for title, _ in self.said()], ["A camera is down"])
+        self.settings["cameras"] = False
+        pass_time(1200, 1300, True, live=False)
+        self.alerts.watch({door: (True, "Door")}, 1_002_000)        # the stream was ended on purpose
+        self.assertEqual(self.said(), [])
+
+    def test_words_exist_in_every_language(self):
+        for language, words in alerts.WORDS.items():
+            self.settings["language"] = language
+            self.assertEqual(set(words), set(alerts.WORDS["en"]))
+            for word in words:
+                self.alerts.add(word, [("A", 0), ("B", 0)])
+            self.assertFalse([message for _, message in self.said() if "{" in message])
+
+    def test_sending_waits_for_the_connection_and_cancels_the_old_address(self):
+        received, answers = [], [429, 200]
+        class Service(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                status = answers.pop(0) if answers else 200
+                if status == 200:
+                    received.append(json.loads(body) if body else (self.command, self.path))
+                self.send_response(status)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            do_DELETE = do_POST
+        self.settings["computer"] = False
+        with mock.patch.object(alerts, "SERVICE", f"http://127.0.0.1:{free_port()}"):
+            self.alerts.add("test")
+            self.assertEqual(self.alerts._work(), 30)
+            self.assertEqual((self.alerts.error, len(self.alerts.waiting)), ("alerts_offline", 1))
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Service)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        with mock.patch.object(alerts, "SERVICE", f"http://127.0.0.1:{server.server_address[1]}"):
+            self.assertEqual((self.alerts._work(), self.alerts.error), (300, "alerts_limit"))
+            self.assertEqual((self.alerts._work(), self.alerts.error, len(self.alerts.waiting)), (5, None, 0))
+            self.assertEqual(received.pop()["title"], "Test alert")
+            self.settings["computer"] = True
+            self.alerts.beat_file.touch()
+            os.utime(self.alerts.beat_file, (0, 0))
+            self.alerts._work()
+            self.alerts._work()
+            self.assertEqual([(item["title"], item.get("delay")) for item in received], [("No contact with the studio", "20m"), ("The studio is back", None)])
+            before, self.settings = self.settings, {**self.settings, "on": False}
+            self.alerts.changed(before)
+            self.alerts._work()
+            self.assertEqual(received[-1], ("DELETE", "/geeknet-test/alive"))
 
 
 class NetworkTest(unittest.TestCase):

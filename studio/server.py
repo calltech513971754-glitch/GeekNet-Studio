@@ -18,10 +18,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
-import cv2
-
 from . import VERSION
 from .activity import GROUPS
+from .picture import qr_code
 from .store import KEEP, Refused, User, allowed
 
 log = logging.getLogger("studio")
@@ -143,13 +142,6 @@ class Sessions:
     def logout(self, token):
         with self.lock:
             self.tokens.pop(token, None)
-
-
-def qr_code(content):
-    code = cv2.copyMakeBorder(cv2.QRCodeEncoder_create().encode(content), 2, 2, 2, 2,
-                              cv2.BORDER_CONSTANT, value=255)
-    code = cv2.resize(code, None, fx=6, fy=6, interpolation=cv2.INTER_NEAREST)
-    return "data:image/png;base64," + base64.b64encode(cv2.imencode(".png", code)[1]).decode()
 
 
 class Server(ThreadingHTTPServer):
@@ -307,6 +299,9 @@ class Handler(BaseHTTPRequestHandler):
             user = self.signed_in()
             if user:
                 self.image(self.channel(user), path[len("/api/"):])
+        elif path == "/api/camera":
+            if self.signed_in("admin"):
+                self.camera(self.query().get("id"))
         elif path == "/api/users":
             if self.signed_in("admin"):
                 self.reply(200, {"users": self.server.sessions.users.list()})
@@ -611,6 +606,14 @@ class Handler(BaseHTTPRequestHandler):
             pass
         finally:
             channel.listeners.remove(blocks)
+
+    def camera(self, identifier):
+        """One camera's picture now, as every channel gets it: with its private areas hidden."""
+        body = self.server.studio.camera_picture(identifier)
+        if not body:
+            return self.refuse(404, "not_found")
+        self.head(200, "image/jpeg", len(body))
+        return self.wfile.write(body)
 
     def image(self, channel, kind):
         path = channel and channel.image_path(kind)

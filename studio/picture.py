@@ -1,6 +1,7 @@
 """Composing pictures. A picture is a yuv420p (I420, BT.709, limited range) numpy
 array of shape (height * 3 / 2, width), the same layout ffmpeg reads and writes."""
 
+import base64
 import math
 import os
 from functools import lru_cache
@@ -66,6 +67,26 @@ def resized(picture, width, height):
     return result
 
 
+def cover(picture, areas, style):
+    """Hide parts of a picture, in place. areas: (x, y, width, height) as shares of the picture.
+    What is under a blurred area is averaged into a few large blocks, so nothing brings it back."""
+    width, height = size_of(picture)
+    block = max(8, height // 18)
+    for left, top, across, down in areas:
+        x, y = even(left * width), even(top * height)
+        right, bottom = min(width, even(math.ceil((left + across) * width) + 1)), min(height, even(math.ceil((top + down) * height) + 1))
+        columns, rows = max(1, (right - x) // block), max(1, (bottom - y) // block)
+        for index, (plane, dark) in enumerate(zip(planes(picture), (24, 128, 128))):
+            shift = 1 if index else 0
+            area = plane[y >> shift:bottom >> shift, x >> shift:right >> shift]
+            if style == "cover":
+                area[:] = dark
+            else:
+                few = cv2.resize(area, (columns, rows), interpolation=cv2.INTER_AREA)
+                area[:] = cv2.resize(few, area.shape[::-1], interpolation=cv2.INTER_LINEAR)
+    return picture
+
+
 def grid_cells(count, width, height):
     columns = math.ceil(math.sqrt(count))
     rows = math.ceil(count / columns)
@@ -122,6 +143,13 @@ def jpeg(picture, width, height, quality=75):
     upscale = lambda plane: cv2.resize(plane, (width, height), interpolation=cv2.INTER_LINEAR)
     bgr = cv2.transform(cv2.merge([luma, upscale(chroma_u), upscale(chroma_v)]), TO_BGR)
     return cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, quality])[1].tobytes()
+
+
+def qr_code(content):
+    code = cv2.copyMakeBorder(cv2.QRCodeEncoder_create().encode(content), 2, 2, 2, 2,
+                              cv2.BORDER_CONSTANT, value=255)
+    code = cv2.resize(code, None, fx=6, fy=6, interpolation=cv2.INTER_NEAREST)
+    return "data:image/png;base64," + base64.b64encode(cv2.imencode(".png", code)[1]).decode()
 
 
 # ---------------------------------------------------------------- text and logos

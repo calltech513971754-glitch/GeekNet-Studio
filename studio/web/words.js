@@ -1,6 +1,41 @@
 "use strict";
 // Each entry: [Hebrew, Arabic, English]
 const WORDS = {
+  // private areas of a camera
+  private: ["אזורים פרטיים", "مناطق خاصة", "Private areas"],
+  private_title: ["אזורים פרטיים: {}", "مناطق خاصة: {}", "Private areas: {}"],
+  private_help: ["מסמנים על התמונה מה להסתיר, למשל חלון של שכן, מסך או לוחית רישוי. גוררים כדי לסמן, להזיז או לשנות גודל.", "حددوا على الصورة ما يجب إخفاؤه، مثل نافذة جار أو شاشة أو لوحة سيارة. اسحبوا للتحديد أو النقل أو تغيير الحجم.", "Mark what to hide on the picture, such as a neighbour's window, a screen or a number plate. Drag to mark, move or resize."],
+  private_add: ["הוספת אזור", "إضافة منطقة", "Add area"], private_remove: ["מחיקת האזור", "حذف المنطقة", "Delete area"],
+  private_area: ["אזור {}", "المنطقة {}", "Area {}"], private_count: ["{} אזורים מוסתרים", "{} مناطق مخفية", "{} hidden areas"],
+  private_how: ["איך להסתיר", "طريقة الإخفاء", "How to hide"], private_blur: ["טשטוש", "تمويه", "Blur"], private_cover: ["כיסוי מלא", "تغطية كاملة", "Solid cover"],
+  private_how_help: ["ההסתרה חלה מיד על כל הערוצים, השידורים וההקלטות. לטקסט ולמספרים עדיף כיסוי מלא. אם מזיזים את המצלמה, מסמנים מחדש.", "يسري الإخفاء فورًا على كل القنوات والبث والتسجيلات. للنصوص والأرقام يُفضّل الغطاء الكامل. إذا حُرّكت الكاميرا فأعيدوا التحديد.", "It applies at once to every channel, stream and recording. For text and numbers, a solid cover is safer. If the camera is moved, mark the areas again."],
+  private_no_picture: ["אין עכשיו תמונה מהמצלמה, אבל אפשר לסמן אזורים.", "لا توجد صورة من الكاميرا الآن، لكن يمكن تحديد المناطق.", "There is no picture from the camera now, but areas can still be marked."],
+  private_saved: ["האזורים מוסתרים מעכשיו", "المناطق مخفية من الآن", "The areas are hidden from now on"], private_none: ["אין אזורים מוסתרים במצלמה הזאת", "لا مناطق مخفية في هذه الكاميرا", "This camera has no hidden areas"],
+  // alerts on a phone
+  alerts: ["התראות לטלפון", "تنبيهات على الهاتف", "Phone alerts"],
+  alerts_help: ["הטלפון מקבל הודעה כשמצלמה או שידור נופלים, וכשהם חוזרים. ההודעות עוברות דרך האפליקציה החינמית ntfy.", "يتلقى الهاتف رسالة عند انقطاع كاميرا أو بث وعند عودتهما. تمر الرسائل عبر التطبيق المجاني ntfy.", "The phone gets a message when a camera or a stream goes down, and when it is back. The messages go through the free ntfy app."],
+  alerts_on: ["לשלוח התראות", "إرسال التنبيهات", "Send alerts"],
+  alerts_cameras: ["מצלמה נפלה או חזרה", "انقطاع كاميرا أو عودتها", "A camera went down or came back"],
+  alerts_streams: ["שידור נפל או חזר", "انقطاع بث أو عودته", "A stream went down or came back"],
+  alerts_computer: ["המחשב, החשמל או האינטרנט נפלו (ההודעה מגיעה אחרי 10 עד 20 דקות)", "انقطاع الحاسوب أو الكهرباء أو الإنترنت (تصل الرسالة بعد 10 إلى 20 دقيقة)", "The computer, the power or the internet went down (the message comes after 10 to 20 minutes)"],
+  alerts_seconds: ["מתי להודיע", "متى يُرسل التنبيه", "When to send"],
+  alerts_seconds_help: ["נפילה קצרה יותר לא שולחת הודעה.", "الانقطاع الأقصر لا يرسل رسالة.", "A shorter drop sends nothing."],
+  alerts_after_15: ["אחרי 15 שניות", "بعد 15 ثانية", "After 15 seconds"], alerts_after_30: ["אחרי 30 שניות", "بعد 30 ثانية", "After 30 seconds"],
+  alerts_after_60: ["אחרי דקה", "بعد دقيقة", "After a minute"], alerts_after_300: ["אחרי 5 דקות", "بعد 5 دقائق", "After 5 minutes"],
+  alerts_phone: ["חיבור טלפון", "ربط هاتف", "Connect a phone"],
+  alerts_step1: ["מתקינים בטלפון את האפליקציה ntfy, מ-Google Play או מ-App Store.", "ثبّتوا على الهاتف تطبيق ntfy من Google Play أو App Store.", "Install the ntfy app on the phone, from Google Play or the App Store."],
+  alerts_step2: ["באנדרואיד: סורקים את הקוד עם המצלמה של הטלפון.", "في أندرويد: امسحوا الرمز بكاميرا الهاتف.", "On Android: scan this code with the phone's camera."],
+  alerts_step3: ["באייפון: לוחצים באפליקציה על + ומקלידים את הכתובת הזאת.", "في آيفون: اضغطوا + في التطبيق واكتبوا هذا العنوان.", "On an iPhone: press + in the app and type this address."],
+  alerts_secret: ["כל מי שיש לו את הכתובת יכול לקרוא את ההתראות. מוסרים אותה רק למי שצריך.", "كل من لديه العنوان يستطيع قراءة التنبيهات. سلّموه فقط لمن يحتاجه.", "Anyone who has the address can read the alerts. Give it only to people who need it."],
+  alerts_test: ["שליחת התראת ניסיון", "إرسال تنبيه تجريبي", "Send a test alert"], alerts_test_sent: ["ההתראה בדרך", "التنبيه في الطريق", "The alert is on its way"],
+  alerts_sent: ["נשלחה לאחרונה: {}", "آخر إرسال: {}", "Last sent: {}"], alerts_none: ["עוד לא נשלחה התראה", "لم يُرسل أي تنبيه بعد", "No alert was sent yet"],
+  alerts_privacy: ["דרך ntfy.sh עוברים רק שם המצלמה או היעד והשעה, בלי תמונות.", "يمر عبر ntfy.sh فقط اسم الكاميرا أو الوجهة والوقت، بلا صور.", "Only the name of the camera or destination and the time go through ntfy.sh, never pictures."],
+  alerts_new: ["כתובת חדשה", "عنوان جديد", "New address"], alerts_new_question: ["להחליף את הכתובת?", "تغيير العنوان؟", "Replace the address?"],
+  alerts_new_help: ["כל הטלפונים המחוברים יפסיקו לקבל התראות, וצריך לחבר אותם מחדש.", "ستتوقف كل الهواتف المربوطة عن تلقي التنبيهات ويجب ربطها من جديد.", "Every connected phone stops getting alerts and must be connected again."],
+  alerts_off: ["ההתראות כבויות", "التنبيهات متوقفة", "Alerts are off"],
+  alerts_offline: ["אין קשר עם שירות ההתראות. מנסים שוב.", "لا اتصال بخدمة التنبيهات. تتم إعادة المحاولة.", "Cannot reach the alert service. Trying again."],
+  alerts_limit: ["שירות ההתראות הגיע למכסה היומית. מנסים שוב.", "بلغت خدمة التنبيهات الحد اليومي. تتم إعادة المحاولة.", "The alert service reached its daily limit. Trying again."],
+  alerts_refused: ["שירות ההתראות לא קיבל את ההודעה", "رفضت خدمة التنبيهات الرسالة", "The alert service did not accept the message"],
   setup: ["הגדרה ראשונה", "الإعداد الأول", "First setup"],
   setup_help: ["יוצרים את המנהל הראשון. קוד ההגדרה מופיע על המסך של מחשב האולפן.", "أنشئوا المدير الأول. رمز الإعداد يظهر على شاشة حاسوب الاستوديو.", "Create the first administrator. The setup code is on the studio computer's own screen."],
   setup_code: ["קוד הגדרה", "رمز الإعداد", "Setup code"],
@@ -266,6 +301,8 @@ const WORDS = {
     "user-changed": ["שינוי משתמש", "تعديل مستخدم", "Changed a user"],
     "user-removed": ["מחיקת משתמש", "حذف مستخدم", "Deleted a user"],
     "source-added": ["הוספת מצלמה", "إضافة كاميرا", "Added a camera"],
+    "source-private": ["שינוי אזורים פרטיים במצלמה", "تعديل المناطق الخاصة في كاميرا", "Changed a camera's private areas"],
+    "alerts": ["שינוי התראות לטלפון", "تعديل تنبيهات الهاتف", "Changed phone alerts"],
     "source-changed": ["שינוי מצלמה", "تعديل كاميرا", "Changed a camera"],
     "source-remove": ["מחיקת מצלמה", "حذف كاميرا", "Deleted a camera"],
     "scene-added": ["הוספת מסך", "إضافة مشهد", "Added a scene"],
@@ -317,6 +354,9 @@ const WORDS = {
     "settings_damaged": ["קובץ ההגדרות היה פגום", "ملف الإعدادات كان تالفًا", "The settings file was damaged"],
   },
   fields: {
+    private_areas: ["אזורים מוסתרים", "المناطق المخفية", "Hidden areas"], private_style: ["אופן ההסתרה", "طريقة الإخفاء", "How they are hidden"],
+    alerts_on: ["התראות", "التنبيهات", "Alerts"], alert_address: ["כתובת ההתראות", "عنوان التنبيهات", "Alert address"], alert_seconds: ["שניות עד התראה", "ثوانٍ حتى التنبيه", "Seconds before an alert"],
+    alert_cameras: ["על מצלמות", "عن الكاميرات", "About cameras"], alert_streams: ["על שידורים", "عن البث", "About streams"], alert_computer: ["על המחשב והאינטרנט", "عن الحاسوب والإنترنت", "About the computer and internet"],
     automatic_reports: ["דיווח תקלות אוטומטי", "بلاغ تلقائي", "Automatic fault reports"],
     automatic_updates: ["עדכון אוטומטי", "تحديث تلقائي", "Automatic updates"],
     interrupt: ["עדכון גם בזמן שידור", "تحديث أثناء البث", "Update during a broadcast"],
@@ -353,7 +393,7 @@ const WORDS = {
   sources_help: ["המצלמות והמסכים שאפשר לשדר", "الكاميرات والمشاهد المتاحة للبث", "The cameras and scenes you can broadcast"],
   outputs_help: ["לאן משדרים, ומה מוקלט במחשב הזה", "إلى أين يُبث، وما يُسجَّل على هذا الحاسوب", "Where you stream to, and what is recorded on this computer"],
   users_help: ["הערוצים, ומי מפיק בכל אחד", "القنوات ومن ينتج في كل منها", "The channels, and who produces on each"],
-  settings_help: ["מראה, שפה, חשבון ואיכות התמונה", "المظهر واللغة والحساب وجودة الصورة", "Appearance, language, account and picture quality"],
+  settings_help: ["מראה, שפה, חשבון, איכות התמונה והתראות", "المظهر واللغة والحساب وجودة الصورة والتنبيهات", "Appearance, language, account, picture quality and alerts"],
   whats_new: ["מה חדש", "ما الجديد", "What's new"],
   version: ["גרסה {}", "الإصدار {}", "Version {}"],
   close: ["סגירה", "إغلاق", "Close"],
@@ -438,6 +478,10 @@ const WORDS = {
 const LANGUAGES = { he: "עברית", ar: "العربية", en: "English" };
 // Newest first. Each change: [Hebrew, Arabic, English]
 const NEWS = [
+  { version: "0.7.0", date: "2026-12-23", changes: [
+    ["התראות לטלפון: הודעה כשמצלמה או שידור נופלים וכשהם חוזרים, וגם כשהמחשב או האינטרנט נפלו", "تنبيهات على الهاتف: رسالة عند انقطاع كاميرا أو بث وعند العودة، وأيضًا عند انقطاع الحاسوب أو الإنترنت", "Phone alerts: a message when a camera or a stream goes down and comes back, and also when the computer or the internet is down"],
+    ["אזורים פרטיים: מסמנים על תמונת המצלמה מה לטשטש או לכסות, בכל הערוצים וההקלטות", "مناطق خاصة: حددوا على صورة الكاميرا ما يُموَّه أو يُغطى، في كل القنوات والتسجيلات", "Private areas: mark what to blur or cover on a camera's picture, in every channel and recording"],
+  ] },
   { version: "0.6.2", date: "2026-12-23", changes: [
     ["תיקון תקלות מהמסוף: הפקודה geeknet-repair מתקינה את Claude Code ומפעילה אותו על האולפן, עם החשבון שלכם", "إصلاح الأعطال من الطرفية: الأمر geeknet-repair يثبّت Claude Code ويشغّله على الاستوديو بحسابكم", "Fixing faults from the terminal: geeknet-repair installs Claude Code and starts it on the studio, with your own account"],
   ] },

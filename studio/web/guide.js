@@ -82,6 +82,23 @@ const GUIDE = [
       ["הלוגו של GeekNet קבוע בפינה. תחת **לוגו הלקוח** בוחרים תמונה שתופיע לידו, ומחליפים אותה מתי שרוצים.", "شعار GeekNet ثابت في الزاوية. ضمن **شعار العميل** اختاروا صورة تظهر بجانبه وغيّروها متى شئتم.", "The GeekNet logo is fixed in the corner. Under **Client logo**, choose a picture to appear beside it, and change it whenever you like."],
     ],
     tip: ["כל ערוץ שמשדר או מקליט מוסיף עבודה למעבד וצריך מהירות העלאה משלו.", "كل قناة تبث أو تسجّل تزيد العمل على المعالج وتحتاج سرعة رفع خاصة بها.", "Every channel that streams or records adds work for the processor and needs upload speed of its own."] },
+  { symbol: "hide", role: "admin", go: "sources",
+    title: ["אזורים פרטיים", "مناطق خاصة", "Private areas"],
+    steps: [
+      ["במסך **מקורות** לוחצים על **אזורים פרטיים** ליד המצלמה.", "في شاشة **المصادر** اضغطوا **مناطق خاصة** بجانب الكاميرا.", "On the **Sources** screen, press **Private areas** beside the camera."],
+      ["גוררים על התמונה כדי לסמן מה להסתיר: חלון של שכן, מסך מחשב, לוחית רישוי. אפשר עד 12 אזורים.", "اسحبوا على الصورة لتحديد ما يجب إخفاؤه: نافذة جار، شاشة حاسوب، لوحة سيارة. حتى 12 منطقة.", "Drag on the picture to mark what to hide: a neighbour's window, a computer screen, a number plate. Up to 12 areas."],
+      ["בוחרים **טשטוש** או **כיסוי מלא** ושומרים. ההסתרה חלה מיד על כל הערוצים וההקלטות החדשות.", "اختاروا **تمويه** أو **تغطية كاملة** واحفظوا. يسري الإخفاء فورًا على كل القنوات والتسجيلات الجديدة.", "Choose **Blur** or **Solid cover** and save. It applies at once to every channel and new recording."],
+    ],
+    tip: ["אם מזיזים את המצלמה או משנים זום, מסמנים שוב. שמים גם שלט במקום המצולם, ולפני שידור לציבור בודקים עם עורך דין מה מותר.", "إذا حُرّكت الكاميرا أو تغيّر التقريب فأعيدوا التحديد. ضعوا أيضًا لافتة في المكان المصوَّر، وقبل البث للعامة استشيروا محاميًا.", "If the camera is moved or zoomed, mark the areas again. Also put up a sign where you film, and ask a lawyer what is allowed before broadcasting to the public."] },
+  { symbol: "alerts", role: "admin", go: "settings",
+    title: ["התראות לטלפון", "تنبيهات على الهاتف", "Phone alerts"],
+    steps: [
+      ["ב**הגדרות** פותחים **התראות לטלפון** ומסמנים **לשלוח התראות**.", "في **الإعدادات** افتحوا **تنبيهات على الهاتف** وحددوا **إرسال التنبيهات**.", "In **Settings**, open **Phone alerts** and tick **Send alerts**."],
+      ["לוחצים על **חיבור טלפון** ועושים את שלושת הצעדים. אפשר לחבר כמה טלפונים.", "اضغطوا **ربط هاتف** واتبعوا الخطوات الثلاث. يمكن ربط عدة هواتف.", "Press **Connect a phone** and follow the three steps. You can connect several phones."],
+      ["שולחים **התראת ניסיון** ובודקים שהיא מגיעה.", "أرسلوا **تنبيهًا تجريبيًا** وتأكدوا من وصوله.", "Send a **test alert** and check that it arrives."],
+      ["בוחרים אחרי כמה זמן להודיע. נפילה של כמה שניות לא צריכה להעיר אתכם בלילה.", "اختاروا بعد كم من الوقت يُرسل التنبيه. انقطاع لثوانٍ لا يجب أن يوقظكم ليلًا.", "Choose how long to wait. A drop of a few seconds should not wake you at night."],
+    ],
+    tip: ["כדי שהשידור יפול פחות: אל-פסק (UPS) למחשב ולנתב, חיבור בכבל ולא ב-Wi-Fi, ורשת נפרדת למצלמות.", "ليقل انقطاع البث: جهاز UPS للحاسوب والموجّه، واتصال بكابل بدل Wi-Fi، وشبكة منفصلة للكاميرات.", "To make drops rarer: a UPS for the computer and the router, a cable instead of Wi-Fi, and a separate network for the cameras."] },
   { symbol: "users", role: "admin", go: "users",
     title: ["משתמשים והרשאות", "المستخدمون والصلاحيات", "Users and permissions"],
     steps: [

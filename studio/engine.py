@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from PIL import Image
 
 from . import channel as channels
-from . import media, picture, sound, store
+from . import alerts, media, picture, sound, store
 from .activity import Activity
 from .channel import Channel
 from .store import PLAYER, Refused, choice, flag, number, text
@@ -54,6 +54,7 @@ class Studio:
         self.changed = threading.Condition()
         self.nvenc = None
         self.support = Support(self, folder)
+        self.alerts = alerts.Alerts(folder, lambda: self.state["alerts"])
         self.threads = [threading.Thread(target=target, daemon=True)
                         for target in (self._program_loop, self._monitor_loop, self._care_loop)]
 
@@ -68,6 +69,7 @@ class Studio:
             for channel in self.channels.values():
                 channel.resume()
         self.support.start()
+        self.alerts.start()
 
     def healthy(self):
         return time.monotonic() - self.drawn < 5
@@ -87,10 +89,15 @@ class Studio:
     def close(self):
         self.closing.set()
         self.support.close()
+        self.alerts.close()
         with self.lock:
             for channel in self.channels.values():
                 channel.close()
+            working = [*self.threads, *(worker.thread for worker in self.workers.values())]
             self._stop_media()
+        for thread in working:      # Python must not end while one of them is inside OpenCV
+            if thread.is_alive():
+                thread.join(3)
         self.activity.add("", "studio-stop")
 
     def _start_worker(self, source):
@@ -249,11 +256,16 @@ class Studio:
                     if value != known.get((kind, key)) and value != "connecting":
                         self.event(f"{kind}_{value}", names.get(key, ""), channel)
                 known = {key: value for key, (value, _) in status.items()}
+                self.alerts.watch({
+                    ("camera" if kind == "source" else "stream", key): (
+                        value in ("online", "live"), names.get(key, "") + (f" ({self.said(channel)})" if self.said(channel) else ""))
+                    for (kind, key), (value, channel) in status.items()})
                 full = self._free_bytes() < MIN_FREE_BYTES
                 for channel in self.channels.values():
                     if channel.recorder and full:
                         channel.stop_recording()
                         self.event("disk_full", channel=channel)
+                        self.alerts.add("disk_full")
                     if channel.too_slow():
                         self.event("too_slow", channel=channel)
                         log.warning("the computer is too slow for these video settings")
@@ -292,13 +304,19 @@ class Studio:
                 "nvenc": bool(self.nvenc),
                 "free_gb": round(self._free_bytes() / 1e9),
                 "events": [event for event in self.events if channel and event["channel"] in (None, channel.id)][:50],
+                "alerts": self.alerts.snapshot() if role == "admin" else None,
                 "time": time.time()})
         if role != "admin":
             for source in found["sources"]:
-                source.update(url="", user="")
+                source.update(url="", user="", private=None)
             for destination in found["destinations"]:
                 destination["server"] = ""
         return found
+
+    def camera_picture(self, identifier):
+        worker = self.workers.get(identifier)
+        frame = worker and worker.current()
+        return None if frame is None else picture.jpeg(frame, 1280, 720, 85)
 
     def list_recordings(self, channel, everything=False):
         """This channel's recordings; with everything, also those whose channel was deleted."""
@@ -353,7 +371,7 @@ class Studio:
 
     # What the activity log says about each command.
 
-    UNSEEN_FIELDS = ("password", "key", "logo", "background")       # reported only as replaced
+    UNSEEN_FIELDS = ("password", "key", "logo", "background", "alert_address")       # reported only as replaced
     MERGED_COMMANDS = ("audio", "master", "transition", "rotation", "overlays", "green")
     SWITCHES = {"hide": ("show", "hide"), "record": ("record-stop", "record-start")}
 
@@ -373,6 +391,9 @@ class Studio:
                 shown = store.public_source(item)
                 values |= {"url": shown.get("url"), "user": shown.get("user"),
                            "password": urlsplit(item.get("url", "")).password}
+                if item.get("private"):
+                    values |= {"private_style": item["private"]["style"], "private_areas": "; ".join(
+                        "{:.0%} {:.0%} {:.0%}×{:.0%}".format(*area) for area in item["private"]["areas"])}
             if kind == "scene":
                 values["sources"] = ", ".join(names.get(member, "") for member in item["sources"])
             return item["name"], values
@@ -407,6 +428,10 @@ class Studio:
             return "", {"on": state["hidden"]}
         if name == "record":
             return "", {"on": bool(channel.recorder)}
+        if name.startswith("alerts"):
+            found = state["alerts"]
+            return "", {"alerts_on": found["on"], "alert_address": found["topic"], "alert_seconds": found["seconds"],
+                        **{f"alert_{key}": found[key] for key in ("cameras", "streams", "computer")}}
         if name == "recording-remove":
             return str(request.get("name")), {}
         return "", dict(state[name])
@@ -708,6 +733,40 @@ class Studio:
             elif not channel["preview"]:
                 channel["preview"] = identifier
 
+    def _set_private(self, request):
+        """The areas that are hidden in every use of this camera. All of them, each time."""
+        source = self._require("sources", request.get("id"))
+        found = store.private_areas(request)
+        source.pop("private", None)
+        if found:
+            source["private"] = found
+        self.workers[source["id"]].private = found
+
+    def _set_alerts(self, request):
+        before = self.state["alerts"]
+        found = {**before, **{key: flag(request[key]) for key in ("on", "cameras", "streams", "computer") if key in request}}
+        if "seconds" in request:
+            found["seconds"] = choice(request["seconds"], alerts.DELAYS)
+        if "language" in request:
+            found["language"] = choice(request["language"], alerts.WORDS)
+        if request.get("new_address") is True or not found["topic"]:
+            found["topic"] = alerts.new_topic()
+        self.state["alerts"] = found
+        self.alerts.changed(before)
+
+    def _alerts_phone(self, request):
+        """How a phone joins. Told only when asked, because the address works like a password."""
+        found = self.state["alerts"]
+        if not found["on"]:
+            raise Refused("alerts_off")
+        host = urlsplit(alerts.SERVICE).netloc
+        return {"address": found["topic"], "qr": picture.qr_code(f"ntfy://{host}/{found['topic']}?display=GeekNet%20Studio")}
+
+    def _alerts_test(self, request):
+        if not self.state["alerts"]["on"]:
+            raise Refused("alerts_off")
+        self.alerts.add("test")
+
     def _remove_scene_or_source(self, kind, request):
         item = self._require(kind, request.get("id"))
         if any(channel.shows(item["id"]) for channel in self.channels.values()):
@@ -835,6 +894,10 @@ class Studio:
         "channel-remove": _remove_channel,
         "recording-remove": _remove_recording,
         "video": _set_video,
+        "source-private": _set_private,
+        "alerts": _set_alerts,
+        "alerts-phone": _alerts_phone,
+        "alerts-test": _alerts_test,
     }
     CHANNEL_COMMANDS = {
         "preview": _preview,

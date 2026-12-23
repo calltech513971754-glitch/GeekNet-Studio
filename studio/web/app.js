@@ -918,6 +918,90 @@ function sourceDialog(source) {
     });
 }
 
+// The parts of a camera's picture that nobody may see. Drawn with a finger, a mouse or the keyboard.
+function privateDialog(source) {
+  const areas = (source.private?.areas ?? []).map((area) => [...area]);
+  const style = h("select", {}, options([["blur", t("private_blur")], ["cover", t("private_cover")]], source.private?.style));
+  const picture = h("img", { alt: source.name, draggable: false });
+  const board = h("div", { className: "private-board", dir: "ltr" }, picture);
+  const none = h("p", { className: "muted", hidden: true }, t("private_no_picture"));
+  const load = () => { picture.src = `/api/camera?id=${encodeURIComponent(source.id)}&at=${Date.now()}`; };
+  picture.addEventListener("load", () => { none.hidden = true; });
+  picture.addEventListener("error", () => { none.hidden = false; });
+  let chosen = -1;
+  const between = (value, low, high) => Math.min(high, Math.max(low, value));
+  const place = (box, [x, y, width, height]) => Object.assign(box.style,
+    { left: `${x * 100}%`, top: `${y * 100}%`, width: `${width * 100}%`, height: `${height * 100}%` });
+  // where: what the pointer holds. "move", or "size" for the corner.
+  function drag(event, index, where) {
+    event.preventDefault();
+    event.stopPropagation();
+    const size = board.getBoundingClientRect(), start = [...areas[index]], from = [event.clientX, event.clientY];
+    const move = (now) => {
+      const across = (now.clientX - from[0]) / size.width, down = (now.clientY - from[1]) / size.height;
+      const area = areas[index];
+      if (where === "move") {
+        area[0] = between(start[0] + across, 0, 1 - area[2]);
+        area[1] = between(start[1] + down, 0, 1 - area[3]);
+      } else {
+        // Beyond its own corner the area grows to the other side.
+        const x = between(start[0] + start[2] + across, 0, 1), y = between(start[1] + start[3] + down, 0, 1);
+        area[0] = Math.min(start[0], x); area[2] = Math.abs(x - start[0]);
+        area[1] = Math.min(start[1], y); area[3] = Math.abs(y - start[1]);
+      }
+      place(board.querySelectorAll(".private-area")[index], area);
+    };
+    const end = () => {
+      removeEventListener("pointermove", move); removeEventListener("pointerup", end); removeEventListener("pointercancel", end);
+      if (areas[index][2] < 0.01 || areas[index][3] < 0.01) { areas.splice(index, 1); chosen = -1; }
+      show();
+    };
+    addEventListener("pointermove", move); addEventListener("pointerup", end); addEventListener("pointercancel", end);
+  }
+  function keys(event, index) {
+    const step = { ArrowLeft: [-0.01, 0], ArrowRight: [0.01, 0], ArrowUp: [0, -0.01], ArrowDown: [0, 0.01] }[event.key], area = areas[index];
+    if (event.key === "Delete" || event.key === "Backspace") { event.preventDefault(); remove(index); return; }
+    if (!step) return;
+    event.preventDefault();
+    const at = event.shiftKey ? 2 : 0;
+    for (const side of [0, 1]) area[at + side] = between(area[at + side] + step[side], at ? 0.02 : 0, 1 - area[side + 2 - at]);
+    place(event.currentTarget, area);
+  }
+  function remove(index) { areas.splice(index, 1); chosen = -1; show(); }
+  const erase = button(t("private_remove"), () => remove(chosen), "quiet", { symbol: "remove" });
+  const add = button(t("private_add"), () => { if (areas.length < 12) { areas.push([0.35, 0.35, 0.3, 0.3]); chosen = areas.length - 1; show(); board.lastChild.focus(); } }, "", { symbol: "plus" });
+  function show() {
+    board.replaceChildren(picture, ...areas.map((area, index) => {
+      const box = h("div", { className: `private-area${index === chosen ? " chosen" : ""}`, tabIndex: 0, role: "group", "aria-label": t("private_area", index + 1),
+        onpointerdown: (event) => { select(index); drag(event, index, "move"); }, onfocus: () => select(index), onkeydown: (event) => keys(event, index) },
+        h("span", { className: "corner", onpointerdown: (event) => { select(index); drag(event, index, "size"); } }));
+      place(box, area);
+      return box;
+    }));
+    erase.disabled = chosen < 0;
+    add.disabled = areas.length >= 12;
+  }
+  function select(index) {
+    chosen = index;
+    board.querySelectorAll(".private-area").forEach((box, at) => box.classList.toggle("chosen", at === index));
+    erase.disabled = false;
+  }
+  board.addEventListener("pointerdown", (event) => {
+    if (areas.length >= 12) return;
+    const size = board.getBoundingClientRect();
+    areas.push([between((event.clientX - size.left) / size.width, 0, 1), between((event.clientY - size.top) / size.height, 0, 1), 0, 0]);
+    chosen = areas.length - 1;
+    show();
+    drag(event, chosen, "size");
+  });
+  show();
+  load();
+  const timer = setInterval(() => { if (board.isConnected) load(); else clearInterval(timer); }, 2000);
+  dialog(t("private_title", source.name), [h("p", {}, t("private_help")), board, none, h("div", { className: "actions" }, add, erase),
+    field(t("private_how"), style, t("private_how_help"))], t("save"),
+  async () => { await post("source-private", { id: source.id, areas, style: style.value }); toast(t(areas.length ? "private_saved" : "private_none")); });
+}
+
 function sceneDialog(scene) {
   const name = h("input", { value: scene?.name ?? "", required: true, maxLength: 80, dir: "auto" });
   const kind = h("select", { onchange: arrange }, options([["grid", t("grid")], ["pip", t("pip")]], scene?.kind));
@@ -967,8 +1051,9 @@ function sourcesPage() {
     h("div", { className: "toolbar" }, button(t("add_source"), () => sourceDialog(), "main", { symbol: "plus" })),
     part("ul", "list", () => state.sources, () => state.sources.length ? state.sources.map((source) => h("li", {}, avatar("sources"),
       h("div", { className: "what" }, h("bdi", {}, source.name), h("div", { className: "muted" },
-        source.kind === "test" ? t("test") : h("bdi", { className: "ltr" }, source.url))),
+        source.kind === "test" ? t("test") : h("bdi", { className: "ltr" }, source.url), source.private && ` · ${t("private_count", source.private.areas.length)}`)),
       status(source),
+      button(t("private"), () => privateDialog(source), "", { symbol: "hide" }),
       button(t("edit"), () => sourceDialog(source), "", { symbol: "edit" }),
       button(t("remove"), () => confirmRemove(source.name, "source-remove", { id: source.id }), "quiet", { symbol: "remove" })))
       : h("li", { className: "empty" }, t("no_sources"))),
@@ -1111,6 +1196,7 @@ function fieldValue(name, value) {
   if (value === null || value === "") return "–";
   if (typeof value === "boolean") return t(value ? "yes" : "no");
   if (name === "behind" && value === "(image)") return t("behind_image");
+  if (name === "private_style") return t(`private_${value}`);
   if (name === "color") return t(`${value}_color`);
   if (name === "channels" && value === "*") return t("every_channel");
   return name === "mode" ? t(`audio_${value}`) : TRANSLATED.includes(name) ? t(value) : String(value);
@@ -1127,7 +1213,7 @@ function reportGroup(action) {
   if (/^channel/.test(action)) return "channels";
   if (/^(file|player)/.test(action)) return "files";
   if (/^(source|scene)/.test(action)) return "cameras";
-  return /^(video|studio-|too_slow|disk_full|settings_damaged)/.test(action) ? "system" : "production";
+  return /^(video|studio-|too_slow|disk_full|settings_damaged|update|fault|alerts)/.test(action) ? "system" : "production";
 }
 
 async function fetchReports(before, limit) {
@@ -1242,10 +1328,45 @@ const SETTINGS = {
     h("div", { className: "what" }, h("bdi", {}, state.me.name), h("div", { className: "muted" }, t(state.me.role))),
     button(t("change_password"), passwordDialog, "", { symbol: "password" })))],
   picture_quality: ["production", videoSettings, "admin"],
+  alerts: ["alerts", alertsPage, "admin"],
   about: ["news", aboutPage],
   events: ["events", () => part("ul", "list", () => state.events, () => state.events.map((event) =>
     h("li", {}, h("span", { className: "muted numbers ltr" }, clockTime(event.time)), h("span", {}, t(event.code, event.name)))))],
 };
+
+function phoneDialog(found) {
+  dialog(t("alerts_phone"), [
+    h("ol", { className: "steps" },
+      h("li", {}, t("alerts_step1")),
+      h("li", {}, t("alerts_step2"), h("img", { src: found.qr, alt: "QR", className: "qr" })),
+      h("li", {}, t("alerts_step3"), h("div", { className: "row" }, h("bdi", { className: "ltr address" }, found.address),
+        button(t("copy"), async () => { try { await navigator.clipboard.writeText(found.address); toast(t("copied")); } catch { toast(found.address); } })))),
+    h("p", { className: "muted" }, t("alerts_secret"))],
+  t("alerts_test"), async () => { await post("alerts-test"); toast(t("alerts_test_sent")); });
+}
+
+function alertsPage() {
+  const change = (values) => act("alerts", { ...values, language });
+  const tick = (key) => h("label", { className: "check" }, h("input", { type: "checkbox", checked: state.alerts[key], onchange: (event) => change({ [key]: event.target.checked }) }), t(`alerts_${key}`));
+  const phone = async () => { try { phoneDialog(await post("alerts-phone")); } catch (error) { toast(error.message); } };
+  return part("div", "about", () => state.alerts, () => {
+    const alerts = state.alerts;
+    return [
+      h("p", {}, t("alerts_help")),
+      tick("on"),
+      alerts.on && [
+        h("div", { className: "actions" }, button(t("alerts_phone"), phone, "main", { symbol: "plus" }),
+          button(t("alerts_test"), async () => { if (await act("alerts-test")) toast(t("alerts_test_sent")); }, "", { symbol: "alerts" })),
+        h("p", { className: alerts.error ? "error" : "muted" }, alerts.error ? t(alerts.error) : alerts.sent ? t("alerts_sent", fullTime(alerts.sent)) : t("alerts_none")),
+        h("div", { className: "card" }, tick("cameras"), tick("streams"), tick("computer"),
+          field(t("alerts_seconds"), h("select", { onchange: (event) => change({ seconds: Number(event.target.value) }) },
+            options([15, 30, 60, 300].map((value) => [value, t(`alerts_after_${value}`)]), alerts.seconds)), t("alerts_seconds_help"))),
+        h("p", { className: "muted" }, t("alerts_privacy")),
+        h("div", { className: "actions" }, button(t("alerts_new"), () => dialog(t("alerts_new_question"), h("p", {}, t("alerts_new_help")), t("alerts_new"),
+          async () => { await post("alerts", { new_address: true, language }); await phone(); }, true), "quiet"))],
+    ].flat().filter(Boolean);
+  });
+}
 
 function videoSettings() {
   return part("div", "", () => [state.video, state.nvenc], () => {

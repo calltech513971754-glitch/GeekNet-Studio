@@ -37,6 +37,7 @@ DEFAULTS = {
     "next_number": 1,
     "sources": [], "scenes": [], "channels": [],
     "video": {"height": 720, "fps": 30, "bitrate": 0, "encoder": "libx264"},
+    "alerts": {"on": False, "topic": "", "cameras": True, "streams": True, "computer": True, "seconds": 30, "language": "he"},
 }
 CHANNEL_DEFAULTS = {
     "destinations": [], "audio": {},
@@ -135,8 +136,28 @@ def source_url(request, previous=None):
     return urlunsplit(parts._replace(netloc=host))
 
 
+MAX_AREAS = 12
+
+
+def private_areas(request):
+    """The parts of a camera's picture that nobody may see, as shares of it; None without any."""
+    areas = request.get("areas")
+    if not isinstance(areas, list) or len(areas) > MAX_AREAS:
+        raise Refused("too_many" if isinstance(areas, list) else "bad_request")
+    result = []
+    for area in areas:
+        if not isinstance(area, list) or len(area) != 4:
+            raise Refused("bad_request")
+        x, y, width, height = (round(number(value, 0, 1, "bad_request"), 4) for value in area)
+        if width < 0.005 or height < 0.005 or x + width > 1.001 or y + height > 1.001:
+            raise Refused("bad_request")
+        result.append([x, y, width, height])
+    return {"areas": result, "style": choice(request.get("style"), ("blur", "cover"))} if result else None
+
+
 def public_source(source):
     result = {key: source[key] for key in ("id", "name", "kind")}
+    result["private"] = source.get("private")
     if source["kind"] != "test":
         parts = urlsplit(source["url"])
         result["url"] = urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
@@ -213,6 +234,9 @@ class Store:
             if value is not None and not isinstance(saved.get(key, value), type(value)):
                 raise ValueError(f"wrong type: {key}")
         self.state.update(saved)
+        for key, value in DEFAULTS.items():
+            if isinstance(value, dict):         # parts that a newer version added
+                self.state[key] = {**copy.deepcopy(value), **self.state[key]}
         if not self.state["channels"]:
             self._move_to_first_channel()
         for channel in self.state["channels"]:
