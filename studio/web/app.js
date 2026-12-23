@@ -398,7 +398,8 @@ function monitor(kind, title) {
     h("div", { className: "title" }, h("b", {}, title),
       part("span", "", () => state[kind], () => h("bdi", {}, state[kind] ? nameOf(state[kind]) : t("nothing")))),
     pictureOf(kind, 640, 360, title),
-    kind === "program" && meter("program"));
+    kind === "program" && meter("program"),
+    kind === "program" && part("p", "muted", () => state.delay, () => state.delay.seconds ? t("delay_now", state.delay.seconds) : null));
 }
 
 function productionPage() {
@@ -417,7 +418,7 @@ function productionPage() {
       draw();
     }, "", { "aria-pressed": String(panel === name), symbol: name }))),
     ...(panel === "sound" ? [mixer()] : panel === "files" ? [filesPanel()] : panel === "green" ? [greenPanel()] : [
-      h("div", { className: "controls" }, transitionControls(), rotationControls(), overlayControls(), lowerControls(), tickerControls(), logoControls()),
+      h("div", { className: "controls" }, transitionControls(), rotationControls(), overlayControls(), lowerControls(), tickerControls(), slideControls(), logoControls()),
       h("p", { className: "muted" }, t("shortcuts"))]))];
 }
 
@@ -475,19 +476,42 @@ function fader(key, volume, send) {
   return h("div", { className: "fader" }, slider, shown);
 }
 
+const shaped = (audio) => Boolean(audio.low || audio.mid || audio.high || audio.cut);
+
+// send: gets only what changed.
+function equalizerDialog(title, audio, send) {
+  const bands = ["low", "mid", "high"].map((band) => {
+    const words = () => `${slider.value > 0 ? "+" : ""}${slider.value} dB`;
+    let timer = null;
+    const slider = h("input", { type: "range", min: -12, max: 12, step: 1, "aria-label": t(band), oninput: () => {
+      shown.textContent = words();
+      timer ??= setTimeout(() => { timer = null; send({ [band]: Number(slider.value) }); }, 120);
+    } });
+    slider.value = audio[band];
+    const shown = h("span", { className: "muted numbers ltr" }, words());
+    return { band, row: field(t(band), h("div", { className: "fader" }, slider, shown)), reset() { slider.value = 0; shown.textContent = words(); } };
+  });
+  const cut = h("input", { type: "checkbox", checked: audio.cut, onchange: () => send({ cut: cut.checked }) });
+  dialog(`${t("equalizer")}: ${title}`, [...bands.map((item) => item.row), h("label", { className: "check" }, cut, t("equalizer_cut")),
+    button(t("equalizer_reset"), () => { bands.forEach((item) => item.reset()); cut.checked = false; send({ low: 0, mid: 0, high: 0, cut: false }); }, "quiet"),
+    h("p", { className: "muted" }, t("equalizer_help"))], t("close"), () => {}, false, false);
+}
+
 function mixer() {
   return h("div", {},
-    part("div", "mixer", () => heard().map((source) => [source.id, source.name, source.has_sound, source.audio.mode]), () => heard().map((source) => {
+    part("div", "mixer", () => heard().map((source) => [source.id, source.name, source.has_sound, source.audio.mode, shaped(source.audio)]), () => heard().map((source) => {
       const mode = h("select", { "aria-label": `${t("sound")}: ${source.name}`, onchange: () => act("audio", { id: source.id, mode: mode.value }) },
         options(["off", "follow", "on"].map((key) => [key, t(`audio_${key}`)]), source.audio.mode));
       return h("section", { className: source.audio.mode === "off" ? "quiet" : "" },
         h("h2", { title: source.name }, h("bdi", {}, source.name)),
-        source.has_sound ? [mode, fader(source.id, source.audio.volume, (volume) => act("audio", { id: source.id, volume })), meter(source.id)] : h("p", { className: "muted" }, t("no_sound")));
+        source.has_sound ? [mode, fader(source.id, source.audio.volume, (volume) => act("audio", { id: source.id, volume })), meter(source.id),
+          button(t("equalizer"), () => equalizerDialog(source.name, heard().find((item) => item.id === source.id).audio, (changes) => act("audio", { id: source.id, ...changes })), "", { "aria-pressed": String(shaped(source.audio)) })] : h("p", { className: "muted" }, t("no_sound")));
     }).flat()),
-    part("div", "row master", () => state.master.muted, () => [h("h2", {}, t("master")),
+    part("div", "row master", () => [state.master.muted, shaped(state.master)], () => [h("h2", {}, t("master")),
       fader("master", state.master.volume, (volume) => act("master", { volume })),
       button(t(state.master.muted ? "muted" : "mute"), () => act("master", { muted: !state.master.muted }), "",
-        { "aria-pressed": String(state.master.muted) })]),
+        { "aria-pressed": String(state.master.muted) }),
+      button(t("equalizer"), () => equalizerDialog(t("master"), state.master, (changes) => act("master", changes)), "", { "aria-pressed": String(shaped(state.master)) })]),
     h("p", { className: "muted" }, t("sound_help")));
 }
 
@@ -606,6 +630,15 @@ function tickerControls() {
     return [h("h2", {}, t("ticker")), words, field(t("ticker_speed"), speed), h("div", { className: "actions" },
       button(t(ticker.on ? "update_title" : "show_ticker"), () => words.value.trim() ? save(true) : toast(t("ticker_empty"))),
       ticker.on && button(t("hide_ticker"), () => save(false)))];
+  });
+}
+
+function slideControls() {
+  return part("section", "", () => state.slide, () => {
+    const on = h("input", { type: "checkbox", checked: state.slide.on, onchange: save });
+    const words = h("input", { value: state.slide.text, maxLength: 80, dir: "auto", onchange: save });
+    function save() { act("slide", { on: on.checked, text: words.value }); }
+    return [h("h2", {}, t("slide")), h("label", { className: "check" }, on, t("slide_on")), field(t("slide_text"), words, t("slide_help"))];
   });
 }
 
@@ -858,7 +891,7 @@ function aboutPage() {
   });
 }
 
-function dialog(title, content, submitLabel, submit, danger = false) {
+function dialog(title, content, submitLabel, submit, danger = false, cancel = true) {
   const error = h("p", { className: "error", role: "alert" });
   const send = h("button", { type: "submit", className: danger ? "danger" : "main" }, submitLabel);
   const form = h("form", { onsubmit: async (event) => {
@@ -867,7 +900,7 @@ function dialog(title, content, submitLabel, submit, danger = false) {
     try { await submit(); box.close(); } catch (problem) { error.textContent = problem.message; }
     send.disabled = false;
   } }, h("h1", {}, title), content, error,
-    h("div", { className: "actions" }, send, button(t("cancel"), () => box.close(), "quiet")));
+    h("div", { className: "actions" }, send, cancel && button(t("cancel"), () => box.close(), "quiet")));
   const box = h("dialog", { onclose: () => box.remove() }, form);
   app.append(box);
   box.showModal();
@@ -1090,6 +1123,11 @@ function outputsPage() {
       is("admin") && !item.on && button(t("edit"), () => destinationDialog(item), "", { symbol: "edit" }),
       is("admin") && !item.on && button(t("remove"), () => confirmRemove(item.name, "destination-remove", { id: item.id }), "quiet", { symbol: "remove" })))
       : h("li", { className: "empty" }, t("no_destinations"))),
+    part("div", "", () => state.delay, () => {
+      const seconds = h("select", { onchange: () => act("delay", { seconds: Number(seconds.value) }) },
+        options([[0, t("delay_none")], ...[10, 20, 30].map((value) => [value, t(`delay_${value}`)])], state.delay.seconds));
+      return [heading(t("delay")), h("div", { className: "card" }, field(t("delay_label"), seconds, t("delay_help")))];
+    }),
     part("div", "", () => [state.recording, state.free_gb], () => {
       // The file appears once pictures reach it, and gets its final size shortly after the end.
       if (shown !== state.recording.since) { shown = state.recording.since; setTimeout(loadRecordings, 1000); }

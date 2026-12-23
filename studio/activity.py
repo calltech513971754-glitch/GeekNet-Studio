@@ -18,7 +18,7 @@ GROUPS = {
     "channels": ("channel",),
     "files": ("file", "player"),
     "production": ("preview", "cut", "auto", "hide", "show", "audio", "master", "transition",
-                   "rotation", "overlays", "logo", "background", "green", "listen"),
+                   "rotation", "overlays", "logo", "background", "green", "slide", "delay", "listen"),
     "system": ("video", "studio-", "too_slow", "disk_full", "settings_damaged", "update", "fault", "alerts"),
 }
 CONSOLE = "(console)"       # the command line; no user can have this name. The studio itself is "".

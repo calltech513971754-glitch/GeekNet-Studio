@@ -79,6 +79,8 @@ class Channel:
         self.logo = logo and picture.logo(logo, height * 0.4, height * 0.1)
         self.backdrop, self.behind_image = (picture.backdrop(
             self._image(kind) if self.state[kind]["version"] else None, width, height) for kind in ("background", "green"))
+        self.encoder.delay.standby = self._logos(self.backdrop.copy())
+        self.encoder.delay.seconds = self.state["delay"]["seconds"]
 
     def resume(self):
         """What was live before a restart goes live again."""
@@ -104,6 +106,15 @@ class Channel:
 
     # ------------------------------------------------------------ drawing
 
+    def _logos(self, frame):
+        height = picture.size_of(frame)[1]
+        margin = height // 24
+        house = house_logo(height)
+        house.draw(frame, margin, margin)
+        if self.logo:       # beside it, both centred on the same line
+            self.logo.draw(frame, margin * 1.6 + house.width, margin + (house.height - self.logo.height) / 2)
+        return frame
+
     def _overlays(self, frame):
         overlays = self.state["overlays"]
         lower = overlays["lower"]
@@ -112,10 +123,7 @@ class Channel:
             frame = frame.copy()
         width, height = picture.size_of(frame)
         margin = height // 24
-        house = house_logo(height)
-        house.draw(frame, margin, margin)
-        if self.logo:       # beside it, both centred on the same line
-            self.logo.draw(frame, margin * 1.6 + house.width, margin + (house.height - self.logo.height) / 2)
+        self._logos(frame)
         if overlays["clock"]:
             size = max(10, height // 28)
             sprite = picture.label(time.strftime("%d/%m/%Y %H:%M:%S"), size, width)
@@ -176,18 +184,42 @@ class Channel:
         if self.state["hidden"]:
             return picture.blank(width, height)
         if not self.transition:
-            return self._overlays(self.scene(self.state["program"], width, height))
+            return self._overlays(self._program(self.state["program"], width, height))
         before, after, start, duration, kind = self.transition
         amount = max((now - start) / duration, 0)
         effect = picture.wipe if kind == "wipe" else picture.mix
-        return self._overlays(effect(self.scene(before, width, height),
-                                     self.scene(after, width, height), amount))
+        return self._overlays(effect(self._program(before, width, height),
+                                     self._program(after, width, height), amount))
+
+    def _program(self, identifier, width, height):
+        """Viewers get the slide, and only the producer's Preview and list say that there is no signal."""
+        if self.state["slide"]["on"] and self._lost(identifier):
+            return picture.slide(self.backdrop, self.state["slide"]["text"])
+        return self.scene(identifier, width, height)
+
+    def _lost(self, identifier):
+        """Whether every camera of it is gone."""
+        workers = [self.studio.workers[member] for member in self._members(identifier) if member in self.studio.workers]
+        return bool(workers) and all(worker.current() is None for worker in workers)
+
+    def _members(self, identifier):
+        scene = self.studio.find("scenes", identifier)
+        return scene["sources"] if scene else [identifier]
+
+    def hide(self, on):
+        """Also what was already shown here and still waits because of the delay."""
+        self.state["hidden"] = on
+        if on:
+            self.encoder.delay.hide()
 
     def offer(self, frame, samples):
         """Runs without the studio's lock, so a slow reader cannot hold up the switching."""
+        hides = self.encoder.delay.hides
+        if frame is not None and self.state["hidden"]:      # hidden since it was drawn
+            frame, samples = self.encoder.delay.black, bytes(len(samples))
         self.frame = frame
         if frame is not None:
-            self.encoder.offer(frame, samples)
+            self.encoder.offer(frame, samples, hides)
         for listener in list(self.listeners):
             try:
                 listener.put_nowait(samples)
@@ -198,13 +230,11 @@ class Channel:
 
     def audio(self, source):
         # A file is played on purpose, so unlike a camera it is heard while it is shown.
-        return self.state["audio"].get(source, {"mode": "follow", "volume": 0} if source == PLAYER else store.DEFAULT_AUDIO)
+        return {**store.DEFAULT_AUDIO, **self.state["audio"].get(source, {"mode": "follow"} if source == PLAYER else {})}
 
     def _on_air(self, now):
         """How much of each source is on Program, 0 to 1, following the transition."""
-        def members(identifier):
-            scene = self.studio.find("scenes", identifier)
-            return scene["sources"] if scene else [identifier]
+        members = self._members
         if not self.transition:
             return {member: 1.0 for member in members(self.state["program"])}
         before, after, start, duration, _ = self.transition
@@ -222,10 +252,10 @@ class Channel:
         for source, block in blocks.items():
             audio = self.audio(source)
             share = {"off": 0.0, "on": 1.0}.get(audio["mode"], shares.get(source, 0.0))
-            inputs[source] = (block, sound.amplitude(audio["volume"]), share)
+            inputs[source] = (block, sound.amplitude(audio["volume"]), share, sound.settings(audio))
         master = self.state["master"]
         silent = self.state["hidden"] or master["muted"]
-        return self.mixer.mix(samples, inputs, 0.0 if silent else sound.amplitude(master["volume"]))
+        return self.mixer.mix(samples, inputs, 0.0 if silent else sound.amplitude(master["volume"]), sound.settings(master))
 
     # ------------------------------------------------------------ switching
 
@@ -377,7 +407,7 @@ class Channel:
                 "since": consumer.live_since if consumer else None,
                 "kbps": consumer.kbps if consumer else 0})
         return {**{key: self.state[key] for key in ("program", "preview", "transition", "rotation",
-                                                    "overlays", "hidden", "master", "logo", "background", "green", "library")},
+                                                    "overlays", "hidden", "master", "logo", "background", "green", "library", "slide", "delay")},
                 "player": {**self.state["player"], "audio": self.audio(PLAYER),
                            "position": self.player.position() if self.state["player"]["on"] else 0},
                 "channel": self.id, "destinations": destinations,

@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 from PIL import Image
 
 from . import channel as channels
-from . import alerts, media, picture, sound, store
+from . import alerts, delay, media, picture, sound, store
 from .activity import Activity
 from .channel import Channel
 from .store import PLAYER, Refused, choice, flag, number, text
@@ -372,7 +372,7 @@ class Studio:
     # What the activity log says about each command.
 
     UNSEEN_FIELDS = ("password", "key", "logo", "background", "alert_address")       # reported only as replaced
-    MERGED_COMMANDS = ("audio", "master", "transition", "rotation", "overlays", "green")
+    MERGED_COMMANDS = ("audio", "master", "transition", "rotation", "overlays", "green", "slide")
     SWITCHES = {"hide": ("show", "hide"), "record": ("record-stop", "record-start")}
 
     def _view(self, channel, name, request):
@@ -424,6 +424,10 @@ class Studio:
             behind = channel.file(green["behind"]) or {"name": names.get(green["behind"], "(image)")}
             return "", {"green": ", ".join(names.get(source, "") for source in green["sources"]), "color": green["color"],
                         "strength": green["strength"], "behind": behind["name"], "background": green["version"]}
+        if name == "slide":
+            return "", {f"slide_{key}": value for key, value in state["slide"].items()}
+        if name == "delay":
+            return "", {"delay": state["delay"]["seconds"]}
         if name == "hide":
             return "", {"on": state["hidden"]}
         if name == "record":
@@ -493,8 +497,24 @@ class Studio:
 
     def _hide(self, channel, request):
         """Black picture and no sound right now, while the broadcast and the recording go on."""
-        channel.state["hidden"] = flag(request.get("on"))
+        channel.hide(flag(request.get("on")))
         self.event("hidden" if channel.state["hidden"] else "shown", channel=channel)
+
+    def _set_slide(self, channel, request):
+        """What viewers see when the camera on Program is lost."""
+        channel.state["slide"] = {"on": flag(request.get("on")), "text": text(request.get("text"), 80, "long_text", False)}
+
+    def _set_delay(self, channel, request):
+        seconds = choice(request.get("seconds"), delay.CHOICES)
+        self._require_memory(self.video, [seconds, *(other.state["delay"]["seconds"] for other in self.channels.values() if other is not channel)])
+        channel.state["delay"] = {"seconds": seconds}
+        channel.encoder.delay.seconds = seconds
+
+    @staticmethod
+    def _require_memory(video, delays):
+        """What waits because of a delay may take half of the computer's memory."""
+        if sum(delay.memory(video, seconds) for seconds in delays) > os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") / 2:
+            raise Refused("delay_memory")
 
     def _set_transition(self, channel, request):
         channel.state["transition"] = {
@@ -507,13 +527,14 @@ class Studio:
         request = {**channel.audio(source), **request}
         channel.state["audio"][source] = {
             "mode": choice(request.get("mode"), ("off", "on", "follow")),
-            "volume": number(request.get("volume"), sound.FLOOR_DB, 12, "bad_request")}
+            "volume": number(request.get("volume"), sound.FLOOR_DB, 12, "bad_request"),
+            **store.equalizer(request)}
 
     def _set_master(self, channel, request):
         request = {**channel.state["master"], **request}
         channel.state["master"] = {
             "volume": number(request.get("volume"), sound.FLOOR_DB, 12, "bad_request"),
-            "muted": flag(request.get("muted"))}
+            "muted": flag(request.get("muted")), **store.equalizer(request)}
 
     def _set_rotation(self, channel, request):
         channel.state["rotation"] = {
@@ -879,6 +900,7 @@ class Studio:
             raise Refused("no_nvenc")
         if video == self.state["video"]:
             return
+        self._require_memory(store.video_settings({"video": video}), [channel.state["delay"]["seconds"] for channel in self.channels.values()])
         self.state["video"] = video
         self._stop_media()
         for channel in self.channels.values():
@@ -907,6 +929,8 @@ class Studio:
         "audio": _set_audio,
         "master": _set_master,
         "transition": _set_transition,
+        "slide": _set_slide,
+        "delay": _set_delay,
         "rotation": _set_rotation,
         "overlays": _set_overlays,
         "logo": _set_logo,

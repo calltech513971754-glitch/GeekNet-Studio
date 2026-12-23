@@ -33,7 +33,7 @@ sys.path[:0] = [str(Path(__file__).parent.parent), str(Path(__file__).parent.par
 import numpy as np
 from PIL import Image
 
-from studio import VERSION, activity, alerts, media, picture, sound, store, support
+from studio import VERSION, activity, alerts, delay, media, picture, sound, store, support
 import network
 import repair
 import updater
@@ -133,7 +133,7 @@ class SoundTest(unittest.TestCase):
         wave = tone(level, 1600 * (blocks + 4))
         buffer.write(wave[:1600 * 4].tobytes())
         for index in range(blocks):
-            result.append(mixer.mix(1600, {"a": (buffer.read(1600), volume, share)}, master))
+            result.append(mixer.mix(1600, {"a": (buffer.read(1600), volume, share, sound.FLAT)}, master))
             buffer.write(wave[1600 * (index + 4):1600 * (index + 5)].tobytes())
         return np.frombuffer(b"".join(result), np.int16).reshape(-1, 2) / 32768, mixer
 
@@ -145,6 +145,24 @@ class SoundTest(unittest.TestCase):
         self.assertAlmostEqual(np.abs(self.play(1, 0.5)[0][-8000:]).max(), 0.5, delta=0.01)
         loud = np.abs(self.play(1, 0.9, volume=4)[0])
         self.assertLessEqual(loud.max(), sound.CEILING + 0.001)
+
+    def test_equalizer(self):
+        def heard(settings, hertz):
+            mixer, wave = sound.Mixer(), np.float32(tone(0.2, 48000, hertz)) / 32767
+            blocks = [mixer.mix(1600, {"a": (wave[at:at + 1600], 1.0, 1.0, settings)}, 1.0) for at in range(0, 48000, 1600)]
+            result = np.frombuffer(b"".join(blocks), np.int16)[48000:] / 32767
+            return 20 * np.log10(result.std() / wave[24000:].std())
+        for settings, hertz, expected in (((12, 0, 0, False), 40, 11), ((12, 0, 0, False), 3000, 0), ((0, -12, 0, False), 1500, -12),
+                                          ((0, 0, 6, False), 16000, 5.5), ((0, 0, 0, True), 1000, 0)):
+            self.assertAlmostEqual(heard(settings, hertz), expected, delta=1, msg=(settings, hertz))
+        self.assertLess(heard((0, 0, 0, True), 50), -20)
+
+    def test_equalizer_changes_do_not_click(self):
+        item, wave = sound.Equalizer(), np.float32(tone(0.3, 1600 * 6, 300)) / 32767
+        settings = [sound.FLAT, sound.FLAT, (12, 6, 0, True), (12, 6, 0, True), sound.FLAT, sound.FLAT]
+        output = np.concatenate([item.run(wave[index * 1600:(index + 1) * 1600], chosen) for index, chosen in enumerate(settings)])
+        self.assertLess(np.abs(np.diff(output[:, 0])).max(), 0.05)
+        self.assertTrue(np.allclose(output[-1600:], wave[-1600:]))
 
     def test_changes_do_not_click(self):
         output, _ = self.play(1, 0.5)
@@ -383,7 +401,7 @@ class StudioTest(unittest.TestCase):
         return [("Cookie", f"session={token}")]
 
     def test_each_role_gets_only_its_own_commands(self):
-        run = {"preview", "cut", "auto", "hide", "audio", "master", "transition", "rotation", "overlays",
+        run = {"preview", "cut", "auto", "hide", "audio", "master", "transition", "rotation", "overlays", "slide", "delay",
                "logo", "background", "green", "green-image", "player", "file-set", "file-remove", "destination-start", "destination-stop", "record"}
         viewer, operator = self.as_role("viewer"), self.as_role("operator")
         manage = {"user-save", "user-remove"}
@@ -490,6 +508,29 @@ class StudioTest(unittest.TestCase):
             self.assertIsNone(self.studio.snapshot(role)["sources"][-1]["private"])
         self.command("source-private", {"id": source, "areas": [], "style": "blur"})
         self.assertIsNone(self.studio.workers[source].private)
+
+    def test_a_lost_camera_shows_the_slide_to_viewers_only(self):
+        self.command("source-save", {"name": "רחוקה", "kind": "http", "url": "http://127.0.0.1:9/a"})
+        source = self.studio.state["sources"][-1]["id"]
+        self.addCleanup(lambda: self.command("source-remove", {"id": source}))
+        channel = self.studio.channels[self.studio.state["channels"][0]["id"]]
+        expected = picture.slide(channel.backdrop, "حالًا نعود")
+        self.command("slide", {"on": True, "text": "حالًا نعود"})
+        self.assertTrue(np.array_equal(channel._program(source, 1280, 720), expected))
+        self.assertFalse(np.array_equal(channel.scene(source, 1280, 720), expected))
+        self.command("slide", {"on": False, "text": ""})
+        self.assertFalse(np.array_equal(channel._program(source, 1280, 720), expected))
+        self.command("slide", {"on": True, "text": "x" * 81}, "long_text")
+        self.command("slide", {"on": True, "text": "מיד חוזרים"})
+
+    def test_delay_settings(self):
+        self.command("delay", {"seconds": 20})
+        channel = self.studio.channels[self.studio.state["channels"][0]["id"]]
+        self.assertEqual((channel.encoder.delay.seconds, self.studio.snapshot()["delay"]["seconds"]), (20, 20))
+        self.command("delay", {"seconds": 7}, "bad_request")
+        with mock.patch.object(delay, "memory", return_value=10 ** 15):
+            self.command("delay", {"seconds": 30}, "delay_memory")
+        self.command("delay", {"seconds": 0})
 
     def test_alerts_settings(self):
         with mock.patch.object(self.studio.alerts, "_send", return_value=None) as send:
@@ -1029,7 +1070,7 @@ class StudioTest(unittest.TestCase):
             self.assertTrue(wait_for(lambda: level() == sound.FLOOR_DB, 3))
         self.command("audio", {"id": first, "volume": -12})
         self.command("audio", {"id": first, "mode": "off"})
-        self.assertEqual(self.channel.audio(first), {"mode": "off", "volume": -12})
+        self.assertEqual(self.channel.audio(first), {**store.DEFAULT_AUDIO, "volume": -12})
         self.command("audio", {"id": first, "mode": "loud", "volume": 0}, "bad_request")
         self.command("audio", {"id": first, "mode": "on", "volume": 99}, "bad_request")
 
@@ -1357,6 +1398,34 @@ class NetworkTest(unittest.TestCase):
             subprocess.run([sys.executable, "-B", "-m", "studio", "--data", str(folder), *command], check=True, capture_output=True, cwd=Path(__file__).parent.parent)
         with mock.patch.object(network, "DATA", folder):
             self.assertEqual((network.port(), network.server()), (9000, {"port": 9000, "network": False}))
+
+
+class DelayTest(unittest.TestCase):
+    VIDEO = {"width": 320, "height": 180, "fps": 2}
+
+    def test_hiding_reaches_what_nobody_saw_yet(self):
+        held = delay.Delay(self.VIDEO)
+        self.addCleanup(held.close)
+        held.standby = picture.blank(320, 180, 200)
+        held.seconds = 10
+        def send(number, hides=None):
+            time.sleep(0.02)        # the pictures are opened by other threads
+            shown, samples = held.exchange(picture.blank(320, 180, 20 + number), bytes([number]) * 8, held.hides if hides is None else hides)
+            return round(float(shown[:180].mean())), samples
+        self.assertEqual([send(number) for number in range(20)], [(200, bytes(8))] * 20)
+        for number in range(20, 25):
+            luma, samples = send(number)
+            self.assertAlmostEqual(luma, number, delta=1)       # the picture of ten seconds ago, with its sound
+            self.assertEqual(samples, bytes([number - 20]) * 8)
+        old = held.hides
+        held.hide()
+        self.assertEqual(send(25, old), (16, bytes(8)))
+        self.assertEqual([send(number) for number in range(26, 45)], [(16, bytes(8))] * 19)
+        self.assertEqual(send(45), (16, bytes(8)))              # number 25 was on its way when it was hidden
+        self.assertEqual(send(46)[1], bytes([26]) * 8)
+        held.seconds = 0
+        self.assertEqual(send(50), (70, bytes([50]) * 8))
+        self.assertFalse(held.waiting)
 
 
 class RepairTest(unittest.TestCase):

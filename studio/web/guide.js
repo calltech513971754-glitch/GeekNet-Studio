@@ -28,6 +28,7 @@ const GUIDE = [
       ["**CUT** מעביר אותה לשידור מיד. **AUTO** מעביר אותה במעבר הדרגתי.", "**CUT** ينقلها إلى البث فورًا. **AUTO** ينقلها بانتقال تدريجي.", "**CUT** puts it on air at once. **AUTO** uses a gradual transition."],
       ["במקלדת: 1 עד 9 בוחר מצלמה, רווח מבצע CUT ו-Enter מבצע AUTO.", "من لوحة المفاتيح: 1 إلى 9 لاختيار كاميرا، المسافة لتنفيذ CUT وEnter لتنفيذ AUTO.", "On the keyboard: 1 to 9 choose a camera, Space cuts and Enter runs AUTO."],
       ["**החלפה אוטומטית בין מצלמות** עוברת לבד בין המצלמות המחוברות.", "**تبديل تلقائي بين الكاميرات** ينتقل وحده بين الكاميرات المتصلة.", "**Automatic camera rotation** moves through the connected cameras by itself."],
+      ["כשהמצלמה שבשידור נופלת, הצופים רואים שקופית. את הטקסט שלה משנים תחת **תמונה**.", "عند انقطاع الكاميرا التي على الهواء يرى المشاهدون شريحة. يُغيَّر نصها ضمن **الصورة**.", "When the camera on air is lost, viewers see a slide. Change its text under **Picture**."],
       ["**הסתרת תמונה וקול** מעבירה מיד לתמונה שחורה ולשקט. השידור עצמו ממשיך.", "**إخفاء الصورة والصوت** ينتقل فورًا إلى شاشة سوداء وصمت. يستمر البث نفسه.", "**Hide picture and sound** goes to black and silence at once. The stream itself goes on."],
     ] },
   { symbol: "sound", role: "operator", go: "production",
@@ -35,6 +36,7 @@ const GUIDE = [
     steps: [
       ["במסך **הפקה** לוחצים על **קול**. הקול של כל מצלמה כבוי עד שמפעילים אותו.", "في شاشة **الإنتاج** اضغطوا **الصوت**. صوت كل كاميرا مغلق حتى تشغيله.", "On the **Production** screen, press **Sound**. Each camera's sound is off until you turn it on."],
       ["**כשהמצלמה בשידור** משמיע אותה רק כשרואים אותה. **תמיד** משמיע אותה כל הזמן.", "**عندما تكون الكاميرا على الهواء** يُسمع صوتها فقط عند ظهورها. **دائمًا** يُسمع طوال الوقت.", "**When the camera is on air** plays it only while it is shown. **Always** plays it all the time."],
+      ["**אקולייזר** משנה את הבס, האמצע והטרבל, ומסנן רעש נמוך כמו רוח או מזגן.", "**معادل الصوت** يغيّر الجهير والمتوسط والحاد، ويرشّح الضجيج المنخفض مثل الريح أو المكيّف.", "**Equalizer** changes bass, middle and treble, and filters low noise such as wind or air conditioning."],
       ["תחת **תמונה** מפעילים תאריך ושעה, שמות מצלמות וכותרת תחתונה.", "ضمن **الصورة** يمكن تشغيل التاريخ والوقت وأسماء الكاميرات والعنوان السفلي.", "Under **Picture**, turn on the date and time, camera names and a lower third."],
     ],
     tip: ["שידור או הקלטה של שיחות בלי ידיעת המשתתפים עלולים להיות אסורים בחוק.", "بث أو تسجيل محادثات دون علم المشاركين قد يكون مخالفًا للقانون.", "Streaming or recording conversations without people knowing may be against the law."] },
@@ -63,6 +65,7 @@ const GUIDE = [
       ["ב-YouTube Studio לוחצים Create ואז Go live, ומעתיקים את Stream key.", "في YouTube Studio اضغطوا Create ثم Go live، وانسخوا Stream key.", "In YouTube Studio, press Create, then Go live, and copy the Stream key."],
       ["מנהל האולפן מוסיף יעד במסך **שידור** ומדביק בו את המפתח. עושים את זה פעם אחת.", "يضيف مدير الاستوديو وجهة في شاشة **البث** ويلصق المفتاح. يتم ذلك مرة واحدة.", "An administrator adds a destination on the **Streaming** screen and pastes the key. This is done once."],
       ["לוחצים על **התחלת שידור** ומאשרים. כשמופיע **משדר**, יוטיוב מקבל את התמונה.", "اضغطوا **بدء البث** وأكّدوا. عند ظهور **يبث** يستقبل يوتيوب الصورة.", "Press **Start streaming** and confirm. When **Streaming** appears, YouTube is receiving the picture."],
+      ["**השהיית שידור** מאחרת את מה שהצופים רואים. אם קורה משהו שלא צריך לשדר, לוחצים על **הסתרת תמונה וקול** לפני שזה מגיע אליהם.", "**تأخير البث** يؤخر ما يراه المشاهدون. إذا حدث ما لا يجب بثه، اضغطوا **إخفاء الصورة والصوت** قبل أن يصل إليهم.", "**Broadcast delay** holds back what viewers see. If something happens that must not be shown, press **Hide picture and sound** before it reaches them."],
       ["**סיום שידור** עוצר. סגירת הדפדפן לא עוצרת את השידור.", "**إنهاء البث** يوقفه. إغلاق المتصفح لا يوقف البث.", "**Stop streaming** ends it. Closing the browser does not."],
     ],
     tip: ["בפעם הראשונה בוחרים ביוטיוב Private או Unlisted, כדי לבדוק לפני שכולם רואים.", "في المرة الأولى اختاروا في يوتيوب Private أو Unlisted للتجربة قبل أن يرى الجميع.", "The first time, choose Private or Unlisted on YouTube, to check before everyone can see."] },

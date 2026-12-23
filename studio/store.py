@@ -43,7 +43,7 @@ CHANNEL_DEFAULTS = {
     "destinations": [], "audio": {},
     "program": None, "preview": None, "hidden": False,
     "transition": {"kind": "mix", "duration": 0.8},
-    "master": {"volume": 0, "muted": False},
+    "master": {"volume": 0, "muted": False, "low": 0, "mid": 0, "high": 0, "cut": False},
     "rotation": {"on": False, "seconds": 15},
     "overlays": {"clock": True, "names": True,
                  "lower": {"on": False, "title": "", "subtitle": ""},
@@ -52,6 +52,8 @@ CHANNEL_DEFAULTS = {
     "background": {"version": 0},           # behind files that are sound alone
     # The cameras with a green screen, and what is behind the people: "image", a source or a file.
     "green": {"sources": [], "color": "green", "strength": 50, "behind": "image", "version": 0},
+    "slide": {"on": True, "text": "מיד חוזרים"},    # in place of cameras that are lost
+    "delay": {"seconds": 0},                # how much later than here the viewers see it
     "library": [],                          # video and sound files, in the order they play
     "player": {"on": False, "loop": True, "file": None},
 }
@@ -62,7 +64,8 @@ def new_channel(identifier, name):
 
 
 # A camera's microphone is never on air until someone turns it on.
-DEFAULT_AUDIO = {"mode": "off", "volume": 0}
+EQUALIZER = {"low": 0, "mid": 0, "high": 0, "cut": False}
+DEFAULT_AUDIO = {"mode": "off", "volume": 0, **EQUALIZER}
 
 
 class Refused(Exception):
@@ -82,6 +85,10 @@ def text(value, limit, code, required=True):
     if len(value) > limit or (required and not value) or not value.isprintable():
         raise Refused(code)
     return value
+
+
+def equalizer(request):
+    return {**{band: number(request.get(band), -12, 12, "bad_request") for band in ("low", "mid", "high")}, "cut": flag(request.get("cut"))}
 
 
 def flag(value):

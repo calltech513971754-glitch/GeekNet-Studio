@@ -16,6 +16,7 @@ from urllib.parse import quote, unquote, urlsplit
 import numpy as np
 
 from . import sound
+from .delay import Delay
 from .picture import WAVES, cover, even
 
 STALE_SECONDS = 10          # a source with no new frame for this long is offline
@@ -475,6 +476,7 @@ class Encoder(Supervised):
         self.last_write = 0.0
         self.sounds = queue.SimpleQueue()
         self.video = video
+        self.delay = Delay(video)
 
     def _command(self, sound_pipe):
         video = self.video
@@ -500,14 +502,18 @@ class Encoder(Supervised):
             if not self.consumers:
                 self.wanted.clear()
 
-    def offer(self, frame, samples):
+    def offer(self, frame, samples, hides):
         """Called by the engine for every program frame and its sound. Never blocks.
-        Both are taken or both are dropped, so they cannot drift apart."""
+        hides: self.delay.hides from before the frame was found fit to show. Both are taken or both are dropped, so they cannot drift apart."""
         if not self.encoding:
             return
         if len(self.frames) == self.frames.maxlen:
             self.dropped += 1
             return
+        if not (turn := self.delay.exchange(frame, samples, hides)):
+            self.dropped += 1
+            return
+        frame, samples = turn
         self.frames.append(frame)
         self.sounds.put(samples)
         self.frame_ready.release()
@@ -516,6 +522,7 @@ class Encoder(Supervised):
         self.closing.set()
         self.wanted.set()
         super().close(wait)
+        self.delay.close()
 
     def session(self):
         self.wanted.wait()
@@ -550,6 +557,8 @@ class Encoder(Supervised):
             log.info("encoder: no longer needed")
         finally:
             self.encoding = False
+            if not self.wanted.is_set():
+                self.delay.clear()
             finished.set()
             sounds.put(None)
             try:

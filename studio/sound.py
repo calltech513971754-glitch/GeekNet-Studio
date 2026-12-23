@@ -1,6 +1,7 @@
 """Mixing sound. Samples are 48 kHz stereo; float32 in the range -1 to 1 while mixing."""
 
 import threading
+from functools import lru_cache
 
 import numpy as np
 
@@ -58,27 +59,87 @@ class Buffer:
         return np.concatenate((taken, silence(samples - len(taken))))
 
 
+# The equalizer: bass and treble from here down and up, voices around the middle, and what "cut" removes
+# (wind, traffic, air conditioning).
+LOW_HZ, MID_HZ, HIGH_HZ, CUT_HZ = 150, 1500, 5000, 110
+FLAT = (0, 0, 0, False)
+FILTER_SAMPLES = 2047
+TRANSFORM = 4096            # room for the filter and the longest block, 1/25 second
+
+
+def settings(saved):
+    return saved["low"], saved["mid"], saved["high"], saved["cut"]
+
+
+@lru_cache(maxsize=256)
+def _response(low, mid, high, cut):
+    """What to multiply a transform of the sound by. The filter answers at once, without delaying the sound."""
+    size = TRANSFORM * 4
+    hertz = np.fft.rfftfreq(size, 1 / RATE)
+    octaves = np.log2(np.maximum(hertz, 1))
+    shelf = lambda edge, side: 1 / (1 + 2.0 ** (side * 2 * (octaves - np.log2(edge))))
+    gain = low * shelf(LOW_HZ, 1) + high * shelf(HIGH_HZ, -1) + mid * np.exp(-((octaves - np.log2(MID_HZ)) / 1.3) ** 2)
+    if cut:
+        gain = gain - 10 * np.log10(1 + (CUT_HZ / np.maximum(hertz, 10)) ** 8)
+    # The shortest filter with these gains, by folding its cepstrum.
+    cepstrum = np.fft.irfft(np.maximum(gain, -80) / 20 * np.log(10))
+    cepstrum[1:size // 2] *= 2
+    cepstrum[size // 2 + 1:] = 0
+    filter_ = np.fft.irfft(np.exp(np.fft.rfft(cepstrum)))[:FILTER_SAMPLES]
+    filter_[-512:] *= np.hanning(1024)[512:]
+    return np.fft.rfft(filter_, TRANSFORM).astype(np.complex64)[:, None]
+
+
+class Equalizer:
+    def __init__(self):
+        self.before = silence(FILTER_SAMPLES - 1)
+        self.settings = FLAT
+
+    def run(self, block, settings):
+        """settings: decibels of bass, middle and treble, and whether to cut the lowest sounds."""
+        previous, self.settings = self.settings, settings
+        whole = np.concatenate((self.before, block))
+        self.before = whole[-len(self.before):]
+        if settings == previous == FLAT:
+            return block
+        transform = np.fft.rfft(whole, TRANSFORM, axis=0)
+        filtered = lambda chosen: np.fft.irfft(transform * _response(*chosen), axis=0)[len(self.before):len(whole)].astype(np.float32)
+        result = filtered(settings)
+        if settings != previous:
+            result += (filtered(previous) - result) * np.linspace(1, 0, len(block), dtype=np.float32)[:, None]
+        return result
+
+
 class Mixer:
     def __init__(self):
+        self.equalizers = {}    # source or "program" -> its equalizer
         self.gains = {}         # source -> gain at the end of the previous block
         self.master = 0.0
         self.limit = 1.0
         self.peaks = {}         # source or "program" -> loudest since take_levels()
 
-    def mix(self, samples, inputs, master):
-        """inputs: source -> (its samples or None, volume, how much of it is on air, 0 to 1).
+    def _equalized(self, name, block, settings):
+        if settings == FLAT and name not in self.equalizers:
+            return block
+        return self.equalizers.setdefault(name, Equalizer()).run(block, settings)
+
+    def mix(self, samples, inputs, master, equalizer=FLAT):
+        """inputs: source -> (its samples or None, volume, how much of it is on air, 0 to 1, its equalizer).
         Gains glide across the block, so changing them never clicks."""
         total = silence(samples)
-        for name, (block, volume, share) in inputs.items():
+        for name, (block, volume, share, settings) in inputs.items():
             target = volume * share
             before = self.gains.get(name, 0.0)
             self.gains[name] = target
             if block is None:
                 continue
+            block = self._equalized(name, block, settings)
             self._note(name, np.abs(block).max() * volume)
             if before or target:
                 total += block * self._glide(before, target, samples)
         self.gains = {name: gain for name, gain in self.gains.items() if name in inputs}
+        self.equalizers = {name: item for name, item in self.equalizers.items() if name in inputs or name == "program"}
+        total = self._equalized("program", total, equalizer)
         total *= self._glide(self.master, master, samples)
         self.master = master
 

@@ -218,6 +218,7 @@ textarea:focus { outline: none; border-color: var(--line); box-shadow: 0 0 0 3px
 .meter i.loud { background: var(--warning); }
 .mixer { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px 20px; }
 .mixer section { display: grid; gap: 4px; align-content: start; min-width: 0; }
+.mixer section > button { justify-self: start; min-height: 36px; padding-block: 4px; }
 .mixer h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mixer .quiet .meter { opacity: .5; }
 .fader { display: flex; align-items: center; gap: 8px; }

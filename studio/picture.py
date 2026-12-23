@@ -324,6 +324,24 @@ def backdrop(image, width, height):
     return result
 
 
+@lru_cache(maxsize=8)
+def _slide_text(text, height, width):
+    size = even(height * 0.1)
+    while size > 12 and font(size).getlength(text) > width:
+        size -= 2
+    return label(text, size, width)
+
+
+def slide(background, text):
+    """A message in the middle of a background picture."""
+    result = background.copy()
+    if text:
+        width, height = size_of(result)
+        sprite = _slide_text(text, height, even(width * 0.85))
+        sprite.draw(result, (width - sprite.width) / 2, (height - sprite.height) / 2)
+    return result
+
+
 def with_waves(background, waves):
     """The light sound waves of one picture over another one."""
     result = background.copy()
