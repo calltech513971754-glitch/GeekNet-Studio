@@ -168,7 +168,7 @@ def main():
         time.sleep(10)
     print("over SSH:", answer.stdout.strip().splitlines()[-1], flush=True)
     checks = over_ssh(folder, "journalctl -u geeknet-studio -n 1 -q -o cat | grep -q . && echo log; ls /var/lib/geeknet-studio 2>/dev/null && echo secrets; "
-                              "cd geeknet-studio && git log -1 --format=ok").stdout.split()
+                              "git -C geeknet-studio rev-parse HEAD > /dev/null && echo ok").stdout.split()
     if checks != ["log", "ok"]:
         computer.give_up(f"what the person can reach is not right: {checks}")
     computer.show("repair-screen")
