@@ -29,6 +29,8 @@ jobs:
           sudo iso/build.sh "$PWD/geeknet-studio.iso" /mnt/disc
           sudo chown "$USER" geeknet-studio.iso /mnt/disc
           sha256sum geeknet-studio.iso > geeknet-studio.iso.sha256
+      - name: Keep the test studios away from the makers' servers
+        run: grep -oh "https://[a-z0-9.-]*workers\.dev" studio/*.py | sort -u | sed "s,https://,0.0.0.0 ," | sudo tee -a /etc/hosts
       - name: Install from it on an empty computer
         run: |
           sudo chmod 666 /dev/kvm
