@@ -1,5 +1,5 @@
-"""Installs the program on this computer as a service, and does to it what happens to a service. It needs root and
-systemd and changes the computer, so it is for an empty one only: GitHub's.
+"""Installs the program on this computer as a service, and does to it what happens to a service. It needs root,
+systemd and samba, and changes the computer, so it is for an empty one only: GitHub's.
 
     sudo python3 -B tests/installation.py PROGRAM NEWER
 
@@ -16,6 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from client import Client
+from test_copies import SECRET, Files
 
 HERE = Path(__file__).resolve().parent.parent
 DATA = Path("/var/lib/geeknet-recording")
@@ -59,6 +60,10 @@ def main():
     first, second = (package(work / name, program.read_bytes()) for name, program in zip(("first", "second"), programs))
     broken = package(work / "broken", b'#!/bin/sh\n[ "$1" = version ] && echo 9.9.9 && exit 0\nexit 1\n')
 
+    # An empty server has no sound library. The installer brings it, before it asks the program anything.
+    run("apt-get", "remove", "-y", "libasound2t64")
+    assert subprocess.run([programs[0], "version"], capture_output=True, check=False).returncode != 0
+
     # A sound card for tests, because this computer has none.
     Path("/etc/systemd/system/geeknet-recording.service.d").mkdir(parents=True)
     Path("/etc/systemd/system/geeknet-recording.service.d/test.conf").write_text("[Service]\nEnvironment=GEEKNET_TEST_CARD=1\n")
@@ -88,6 +93,19 @@ def main():
     room = person.do("add_plug", track=voice, kind=room["kind"], code=room["code"])["id"]
     person.until(lambda state: state["whole"]["plugs"][str(room)]["state"] == "ready", 20, "a plug-in that works")
 
+    # Copies on another computer: the service has fewer rights than a person's own programs, and still reaches one.
+    files = Files(18445)
+    place = {"kind": "share", "host": "127.0.0.1:18445", "share": "Backup", "folder": "GeekNet/אולפן א", "user": files.user}
+    print("copies go to", person.post("copies", {"do": "save", "place": place, "secret": SECRET, "password": PASSWORD, "keep": 2}))
+    wait(lambda: person.get("copies")["checked"], "the first copy")
+    [copy] = person.post("copies", {"do": "there"})["copies"]
+    assert (files.shared / "GeekNet" / "אולפן א" / copy["file"]).stat().st_size == copy["size"]
+    back = person.post("copies", {"do": "restore", "file": copy["file"]})
+    assert back["name"] == "שיר (2)", back
+    person.do("discard", id=back["id"])
+    person.post("copies", {"do": "off"})
+    files.end()
+
     # Nothing is changed under a recording.
     person.do("record", **{"from": 0})
     person.until(lambda state: state["now"].get("position", 0) > 48000, 15, "a recording")
@@ -103,10 +121,17 @@ def main():
     person.do("open", id=song)
     assert person.project()["tracks"][0]["takes"][0]["length"] > 48000
 
-    # A newer version, and back.
-    assert run("sh", second).returncode == 0 and health()["version"] == newer
+    # A newer version, also without the internet when a package is missing, and back.
+    run("apt-get", "remove", "-y", "smbclient")
+    run("apt-get", "clean")
+    cut = Path("/etc/apt/apt.conf.d/99-cut-off")
+    cut.write_text('Acquire::Retries "0";\nAcquire::http::Proxy "http://127.0.0.1:9";\nAcquire::https::Proxy "http://127.0.0.1:9";\n')
+    done = run("sh", second)
+    cut.unlink()
+    assert done.returncode == 0 and "Not every package" in done.stderr and health()["version"] == newer
+    assert not shutil.which("smbclient")
     assert run("sh", second, "--back").returncode == 0 and health()["version"] == version
-    assert run("sh", second).returncode == 0 and health()["version"] == newer
+    assert run("sh", second).returncode == 0 and health()["version"] == newer and shutil.which("smbclient")
 
     # A newer version that does not start leaves the one before.
     failed = run("sh", broken)

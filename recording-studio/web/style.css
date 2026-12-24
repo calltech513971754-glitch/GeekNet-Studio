@@ -182,7 +182,7 @@ input.bank { width: 5rem; }
 
 /* How the studio is: one line of facts, in the words of a sound engineer. */
 .facts { display: flex; flex-wrap: wrap; gap: 0; margin: 0; background: var(--surface); border: 1px solid var(--hairline); border-radius: 10px; }
-.facts > div { flex: 1 1 140px; padding: 10px 16px; border-inline-end: 1px solid var(--hairline); min-width: 0; }
+.facts > div { flex: 1 1 116px; padding: 10px 16px; border-inline-end: 1px solid var(--hairline); min-width: 0; }
 .facts > div:last-child { border-inline-end: 0; }
 /* Where something is offered, and what is to be known about it. */
 .sources > li { align-items: start; gap: 6px 16px; padding-block: 14px; }
@@ -197,9 +197,9 @@ input.bank { width: 5rem; }
 .lamp.record::before { background: var(--program); border-color: var(--program); }
 .lamp.good::before { background: var(--preview); border-color: var(--preview); }
 .lamp.wait::before { background: var(--warning); border-color: var(--warning); }
-.notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 20px; border-bottom: 1px solid var(--hairline); background: color-mix(in srgb, var(--warn) 16%, var(--solid)); font-size: .93rem; }
+.notice { display: flex; align-items: center; gap: 12px; padding: 8px 20px; border-bottom: 1px solid var(--hairline); background: color-mix(in srgb, var(--warn) 16%, var(--solid)); font-size: .93rem; }
 .notice.bad { background: color-mix(in srgb, var(--red) 16%, var(--solid)); }
-.notice span { flex: 1 1 260px; }
+.notice span { flex: 1; min-width: 0; }
 
 /* The song: the tracks at the reading edge, and beside them the time, which runs from left to right in every language. */
 .song { flex: 1; display: grid; grid-template-columns: 17rem minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; min-height: 260px; overflow: hidden; }
@@ -466,7 +466,7 @@ form { display: grid; gap: 14px; }
 .guide { max-width: 72ch; display: grid; gap: 18px; font-size: 1.07rem; line-height: 1.65; }
 :is(.guide, dialog) ol { margin: 0; padding-inline-start: 1.4em; display: grid; gap: 6px; }
 kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; background: var(--field); font: 600 .86rem/1.6 Heebo, sans-serif; text-align: center; direction: ltr; }
-#toast { position: fixed; bottom: 5.6rem; inset-inline-end: 20px; max-width: min(360px, calc(100vw - 40px)); padding: 11px 18px; background: var(--solid); color: var(--ink); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 36px rgb(0 0 0 / .5); font-size: .93rem; font-weight: 500; z-index: 9; }
+#toast { position: fixed; pointer-events: none; bottom: 5.6rem; inset-inline-end: 20px; max-width: min(360px, calc(100vw - 40px)); padding: 11px 18px; background: var(--solid); color: var(--ink); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 36px rgb(0 0 0 / .5); font-size: .93rem; font-weight: 500; z-index: 9; }
 #toast:empty { display: none; }
 
 @media (pointer: coarse) { .map { min-width: 160rem; } .edge { width: 28px; } .map .keyboard { height: 9.6rem; } .build .list button { min-height: 48px; }

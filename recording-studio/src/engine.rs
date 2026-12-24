@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::*, fence};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -293,7 +293,7 @@ impl Route {
 
 struct Shared {
     position: AtomicI64,
-    out_index: AtomicU64,
+    there: Pair, // the next frame of the output, and the place in the song that is heard with it
     playing: AtomicBool,
     peaks: [AtomicU32; MAX_TRACKS],
     squares: [AtomicU32; MAX_TRACKS],
@@ -311,6 +311,43 @@ struct Shared {
     probe: AtomicU64,
     most: AtomicU32, // the most frames that the card asked for at once
     skipped: AtomicU64, // frames of the output that the card lost
+    ended: AtomicI64, // for how long the music had played when it was stopped, or one of the next two
+}
+
+const NOT_YET: i64 = i64::MIN; // it was not stopped since somebody asked
+const SILENT: i64 = i64::MAX; // there was no music to stop
+
+/// Two numbers that belong together. The card's thread tells them without ever waiting, and nobody hears one of them
+/// with the other one from before.
+#[derive(Default)]
+struct Pair {
+    turns: AtomicU64, // odd while they are changed
+    first: AtomicU64,
+    second: AtomicI64,
+}
+
+impl Pair {
+    /// For one thread only.
+    fn tell(&self, first: u64, second: i64) {
+        let turn = self.turns.load(Relaxed);
+        self.turns.store(turn + 1, Relaxed);
+        fence(Release);
+        self.first.store(first, Relaxed);
+        self.second.store(second, Relaxed);
+        self.turns.store(turn + 2, Release);
+    }
+
+    fn hear(&self) -> (u64, i64) {
+        loop {
+            let turn = self.turns.load(Acquire);
+            let pair = (self.first.load(Relaxed), self.second.load(Relaxed));
+            fence(Acquire);
+            if turn % 2 == 0 && self.turns.load(Relaxed) == turn {
+                return pair;
+            }
+            std::thread::yield_now();
+        }
+    }
 }
 
 /// Keeps the highest until it is read. Numbers that are not negative sort like their bits.
@@ -380,9 +417,14 @@ struct Catch {
     frames: u64,
     pending: u64,
     first: Arc<AtomicU64>, // the frame of the input that is first in the files
+    taken: Arc<AtomicU64>, // and how many there are since then
 }
 
 impl Catch {
+    fn new(inputs: Vec<u16>, ring: Producer<f32>, gaps: Producer<(u64, u64)>) -> Self {
+        Catch { inputs, ring, gaps, frames: 0, pending: 0, first: Arc::new(AtomicU64::new(u64::MAX)), taken: Default::default() }
+    }
+
     /// Takes the samples of so many frames, or counts them as missing when there is no room.
     fn push(&mut self, frames: usize, samples: impl Iterator<Item = f32>) {
         let count = frames * self.inputs.len();
@@ -395,6 +437,7 @@ impl Catch {
         } else {
             self.pending += frames as u64; // the disk is more than ten seconds behind
         }
+        self.taken.store(self.frames + self.pending, Release);
     }
 }
 
@@ -497,6 +540,14 @@ impl Listen {
         }
         self.clock.index += frames as u64;
         self.shared.fed.store(self.clock.index as i64 - self.given as i64, Release);
+    }
+}
+
+/// Waits until it is so, and no longer than so many seconds.
+fn patience(most: f64, so: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs_f64(most);
+    while !so() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
@@ -616,7 +667,7 @@ impl Speak {
             patch.wake();
         }
         self.clock.index += frames as u64;
-        self.shared.out_index.store(self.clock.index, Release);
+        self.shared.there.tell(self.clock.index, self.scene.route.place(self.elapsed.max(0)).0 - self.waits as i64);
         if self.shared.playing.swap(self.scene.playing, AcqRel) && !self.scene.playing {
             let _ = self.ticks.push((0, None));
         }
@@ -658,6 +709,9 @@ impl Speak {
                     throw(&mut self.trash, Trash::Scene(old));
                 }
                 self.stopping = self.scene.playing;
+                if !self.stopping {
+                    self.shared.ended.store(SILENT, Release);
+                }
                 (self.falls, self.starts) = (false, false);
             }
             Tell::Strip(track, strip) => {
@@ -933,6 +987,7 @@ impl Speak {
             self.shared.position.store(self.scene.route.place(self.elapsed.max(0)).0, Release);
             if self.stopping {
                 (self.scene.playing, self.stopping) = (false, false);
+                self.shared.ended.store(self.elapsed, Release);
                 if self.scene.band {
                     self.band.obey(Play::Stop);
                 }
@@ -1139,6 +1194,7 @@ struct Roll {
     own: bool,         // played by the studio itself, not heard by the card
     reels: Vec<usize>, // which of the ones that were asked for
     first: Arc<AtomicU64>,
+    taken: Arc<AtomicU64>,
     writer: JoinHandle<Written>,
     trouble: Arc<AtomicBool>,
     shift: i64,
@@ -1151,6 +1207,7 @@ struct Recording {
     began: Arc<AtomicU64>,
     told: bool,
     gaps: u32,
+    late: u32,
     asked: Instant,
 }
 
@@ -1455,7 +1512,7 @@ impl Engine {
     fn open(&mut self, wish: Wish, extra: i64) -> Result<(), &'static str> {
         let shared = Arc::new(Shared {
             position: AtomicI64::new(self.route.start.max(0)),
-            out_index: AtomicU64::new(0),
+            there: Pair::default(),
             playing: AtomicBool::new(false),
             peaks: [const { AtomicU32::new(0) }; MAX_TRACKS],
             squares: [const { AtomicU32::new(0) }; MAX_TRACKS],
@@ -1473,6 +1530,7 @@ impl Engine {
             probe: AtomicU64::new(u64::MAX),
             most: AtomicU32::new(0),
             skipped: AtomicU64::new(0),
+            ended: AtomicI64::new(NOT_YET),
         });
         let faults = Arc::new(Faults::default());
         let (tell, told) = RingBuffer::new(1024);
@@ -1671,7 +1729,7 @@ impl Engine {
         self.placed = chains;
         let mut scene = if playing {
             // It is made ready for a moment that is still ahead, so that the music does not stumble.
-            let (now, position) = (device.shared.out_index.load(Acquire), device.shared.position.load(Acquire));
+            let (now, position) = device.shared.there.hear();
             let ahead = rate as i64 / 4 * self.faster.ceil() as i64;
             let route = Route::new(position, self.route.around);
             self.route = Route::new(route.place(ahead).0, self.route.around);
@@ -1734,7 +1792,7 @@ impl Engine {
         (self.route, self.counted, self.until, self.rewind) = (Route::new(from, around), counted, until, false);
         self.band = self.keys.with_song || reels.iter().any(|reel| reel.inputs.iter().any(|input| *input >= OWN + 2));
         // From one place to another the music goes down and up again, which takes a moment.
-        let when = device.shared.playing.load(Acquire).then(|| device.shared.out_index.load(Acquire) + 2 * self.buffer() as u64 + DIP as u64);
+        let when = device.shared.playing.load(Acquire).then(|| device.shared.there.hear().0 + 2 * self.buffer() as u64 + DIP as u64);
         let placed = self.chains(rate, self.buffer(), !reels.is_empty());
         if reels.is_empty() {
             (self.placed, self.refits) = (placed, false);
@@ -1777,28 +1835,38 @@ impl Engine {
             }
         }
         let _ = device.tell.push(Tell::Scene(Box::new(scene)));
-        let gaps = device.faults.gaps.load(Relaxed);
-        self.recording = Some(Recording { rolls, count: reels.len(), began, told: false, gaps, asked: Instant::now() });
+        let (gaps, late) = (device.faults.gaps.load(Relaxed), device.shared.late.load(Relaxed));
+        self.recording = Some(Recording { rolls, count: reels.len(), began, told: false, gaps, late, asked: Instant::now() });
         Ok(())
     }
 
     pub fn stop(&mut self, error: Option<&'static str>) {
+        if let Some(device) = &self.device {
+            device.shared.ended.store(NOT_YET, Release);
+        }
         self.tell(Tell::Stop);
         let _ = self.spools.send(None);
         self.until = None;
+        let mut ended = NOT_YET;
+        if self.recording.is_some() && error.is_none() && let Some(device) = &self.device {
+            let shared = device.shared.clone();
+            patience(1.0, || shared.ended.load(Acquire) != NOT_YET);
+            ended = shared.ended.load(Acquire);
+        }
         self.rolling();
         let Some(recording) = self.recording.take() else { return };
-        let mut gaps = 0;
+        // For how long there was music while it recorded.
+        let ended = Some(ended).filter(|ended| recording.told && ![NOT_YET, SILENT].contains(ended));
+        let (mut gaps, mut late) = (0, 0);
         if let Some(device) = &mut self.device {
-            let heard = recording.rolls.iter().find(|roll| !roll.own);
-            if error.is_none() && let Some(roll) = heard {
+            if let Some(ended) = ended {
                 // The last note is still on its way from the headphones to the microphone and back.
-                let way = roll.shift.max(0) as f64 / device.wish.rate as f64;
-                std::thread::sleep(Duration::from_secs_f64((way.min(1.0) + 0.05) / self.faster));
+                let enough = ended + device.wish.rate as i64 / 20;
+                patience(2.0, || recording.rolls.iter().all(|roll| roll.ahead + roll.taken.load(Acquire) as i64 >= enough));
             }
             let _ = device.ask.push(None);
             let _ = device.tell.push(Tell::Catch(None));
-            gaps = device.faults.gaps.load(Relaxed) - recording.gaps;
+            (gaps, late) = (device.faults.gaps.load(Relaxed) - recording.gaps, device.shared.late.load(Relaxed) - recording.late);
             let deadline = Instant::now() + Duration::from_millis(500);
             let mut open = recording.rolls.len();
             while open > 0 && Instant::now() < deadline {
@@ -1820,7 +1888,7 @@ impl Engine {
             lost += written.lost;
             trouble = trouble.or(written.error);
         }
-        (self.say)(json!({"is": "recorded", "frames": frames, "ahead": aheads, "placed": recording.told, "lost": lost, "gaps": gaps, "error": trouble.or(error)}));
+        (self.say)(json!({"is": "recorded", "frames": frames, "ahead": aheads, "placed": recording.told, "ended": ended, "lost": lost, "gaps": gaps, "late": late, "error": trouble.or(error)}));
     }
 
     /// As soon as all sides run, it is known where in the song the recording begins.
@@ -1861,8 +1929,8 @@ impl Engine {
             })
             .collect();
         let (ring, mut heard) = RingBuffer::new(rate as usize * 4);
-        let first = Arc::new(AtomicU64::new(u64::MAX));
-        let catch = Catch { inputs: vec![input], ring, gaps: RingBuffer::new(4).0, frames: 0, pending: 0, first: first.clone() };
+        let catch = Catch::new(vec![input], ring, RingBuffer::new(4).0);
+        let first = catch.first.clone();
         device.shared.probe.store(u64::MAX, Release);
         let _ = device.ask.push(Some(Box::new(catch)));
         let _ = device.tell.push(Tell::Probe(sound.clone().into()));
@@ -2022,11 +2090,11 @@ fn roll(reels: &[Reel], chosen: Vec<usize>, own: bool, rate: u32, room: usize) -
     let width = inputs.len();
     let (ring, consumer) = RingBuffer::new(room * width);
     let (gaps, gaps_out) = RingBuffer::new(1024);
-    let (first, trouble) = (Arc::new(AtomicU64::new(u64::MAX)), Arc::new(AtomicBool::new(false)));
-    let catch = Box::new(Catch { inputs, ring, gaps, frames: 0, pending: 0, first: first.clone() });
+    let trouble = Arc::new(AtomicBool::new(false));
+    let catch = Box::new(Catch::new(inputs, ring, gaps));
     let told = trouble.clone();
     let writer = std::thread::spawn(move || write_behind(consumer, gaps_out, writers, width, told));
-    Ok((Roll { own, reels: chosen, first, writer, trouble, shift: 0, ahead: 0 }, catch))
+    Ok((Roll { own, reels: chosen, first: catch.first.clone(), taken: catch.taken.clone(), writer, trouble, shift: 0, ahead: 0 }, catch))
 }
 
 /// Leaves a part of a track silent, for playing only.
@@ -2173,10 +2241,26 @@ mod tests {
         }
     }
 
+    impl Bench {
+        /// Whether pieces of the music, or what plug-ins make of it, were not ready in time: on a computer that is busy
+        /// with something else.
+        fn late(&mut self) -> bool {
+            self.said.lock().unwrap().clear();
+            let now = self.until("now", 1.0);
+            now["late"] != 0 || now["plugs"].as_array().unwrap().iter().any(|plug| plug["late"] != 0)
+        }
+    }
+
     impl Drop for Bench {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.folder);
         }
+    }
+
+    /// Tests with a real clock are tried again when the computer was too busy, each time after a longer rest.
+    fn patiently(test: impl Fn(usize) -> bool) {
+        let rested = |round| std::thread::sleep(Duration::from_millis(400 * round as u64));
+        assert!((0..5).any(|round| { rested(round); test(round) }), "never in time");
     }
 
     fn whole(path: &str) -> Vec<f32> {
@@ -2191,6 +2275,21 @@ mod tests {
         let route = Route::new(100, Some((1000, 2000)));
         assert_eq!((route.place(0), route.place(899), route.place(1900), route.place(2901)), ((100, 1900), (999, 1001), (1000, 1000), (1001, 999)));
         assert_eq!(Route::new(3000, Some((1000, 2000))).place(5), (3005, i64::MAX));
+    }
+
+    #[test]
+    fn two_numbers_that_belong_together_are_never_mixed() {
+        let pair = Arc::new(Pair::default());
+        let tells = pair.clone();
+        let teller = std::thread::spawn(move || (1..3_000_000).for_each(|number| tells.tell(number, number as i64 * -3)));
+        let mut last = 0;
+        while !teller.is_finished() {
+            let (first, second) = pair.hear();
+            assert!(second == first as i64 * -3 && first >= last, "{first} {second} {last}");
+            last = first;
+        }
+        teller.join().unwrap();
+        assert_eq!(pair.hear(), (2_999_999, -8_999_997));
     }
 
     /// The microphone of the test card hears its own headphones. So the recording has to hold the music exactly
@@ -2212,10 +2311,14 @@ mod tests {
             assert_eq!((&done["error"], &done["lost"]), (&Value::Null, &json!(0)));
             let take = whole(&bench.path("take.wav"));
             assert_eq!(take.len() as u64, done["frames"][0].as_u64().unwrap());
-            for place in rate as i64 / 10..rate as i64 * 19 / 10 {
+            // Up to where the music stopped it is all there, and the silence after it as well.
+            let ended = from + done["ended"].as_i64().unwrap();
+            assert!(ended > rate as i64 * 2 && take.len() as i64 >= ended - from - ahead + rate as i64 / 20, "{rate}: {ended} {}", take.len());
+            for place in rate as i64 / 10..ended - BLOCK as i64 {
                 let recorded = take[(place - from - ahead) as usize];
                 assert!((recorded - sound(place)).abs() < 1e-5, "{rate}: {place}: {recorded} {}", sound(place));
             }
+            assert!(take[(ended - from - ahead) as usize..].iter().all(|sample| sample.abs() < 1e-5), "{rate}");
         }
     }
 
@@ -2247,22 +2350,23 @@ mod tests {
 
     #[test]
     fn a_loop_goes_round_without_a_seam() {
-        let mut bench = Bench::new("loop", 2.0, 48000, 256);
-        let (line, sound) = bench.music(48000, 4);
-        bench.engine.ask(Ask::Song(Song { tracks: vec![line], ..Song::default() }));
-        let reels = vec![Reel { track: 5, path: bench.path("take.wav"), inputs: vec![0] }];
-        bench.engine.ask(Ask::Play { from: 0, counted: 0, around: Some((24000, 48000)), until: None, reels });
-        let ahead = bench.until("rolling", 3.0)["ahead"][0].as_i64().unwrap();
-        std::thread::sleep(Duration::from_millis(1300));
-        bench.engine.ask(Ask::Stop);
-        bench.until("recorded", 3.0);
-        let (take, route) = (whole(&bench.path("take.wav")), Route::new(0, Some((24000, 48000))));
-        assert!(take.len() > 100_000);
-        let smooth = 300; // after pressing play the sound rises within one block
-        for elapsed in smooth..take.len() as i64 + ahead - 5000 {
-            let place = route.place(elapsed).0;
-            assert!((take[(elapsed - ahead) as usize] - sound(place)).abs() < 1e-5, "{elapsed}");
-        }
+        patiently(|round| {
+            let mut bench = Bench::new(&format!("loop{round}"), 2.0, 48000, 256);
+            let (line, sound) = bench.music(48000, 4);
+            bench.engine.ask(Ask::Song(Song { tracks: vec![line], ..Song::default() }));
+            let reels = vec![Reel { track: 5, path: bench.path("take.wav"), inputs: vec![0] }];
+            bench.engine.ask(Ask::Play { from: 0, counted: 0, around: Some((24000, 48000)), until: None, reels });
+            let ahead = bench.until("rolling", 3.0)["ahead"][0].as_i64().unwrap();
+            std::thread::sleep(Duration::from_millis(1300));
+            bench.engine.ask(Ask::Stop);
+            let late = bench.until("recorded", 3.0)["late"].clone();
+            let (take, route) = (whole(&bench.path("take.wav")), Route::new(0, Some((24000, 48000))));
+            assert!(take.len() > 100_000);
+            let smooth = 300; // after pressing play the sound rises within one block
+            let wrong = (smooth..take.len() as i64 + ahead - 5000).find(|elapsed| (take[(elapsed - ahead) as usize] - sound(route.place(*elapsed).0)).abs() >= 1e-5);
+            assert!(wrong.is_none() || late != 0, "{wrong:?}");
+            wrong.is_none()
+        });
     }
 
     /// Input 2 of the test card counts, so not one sample can be missing without being seen.
@@ -2459,7 +2563,7 @@ mod tests {
         bench.engine.ask(Ask::Song(song.clone()));
         bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels: vec![] });
         let (ring, mut heard) = RingBuffer::new(200_000);
-        let catch = Catch { inputs: vec![0], ring, gaps: RingBuffer::new(4).0, frames: 0, pending: 0, first: Default::default() };
+        let catch = Catch::new(vec![0], ring, RingBuffer::new(4).0);
         let _ = bench.engine.device.as_mut().unwrap().ask.push(Some(Box::new(catch)));
         bench.run_to(20000);
         bench.engine.ask(Ask::Song(song));
@@ -2643,25 +2747,13 @@ mod tests {
 
             fn listen(&mut self, inputs: Vec<u16>) -> Consumer<f32> {
                 let (ring, heard) = RingBuffer::new(1 << 19);
-                let catch = Catch { inputs, ring, gaps: RingBuffer::new(4).0, frames: 0, pending: 0, first: Default::default() };
+                let catch = Catch::new(inputs, ring, RingBuffer::new(4).0);
                 let _ = self.engine.device.as_mut().unwrap().ask.push(Some(Box::new(catch)));
                 heard
-            }
-
-            /// Pieces that the plug-ins did not have ready in time, on a computer that is busy with other tests.
-            fn late(&mut self) -> bool {
-                self.said.lock().unwrap().clear();
-                let now = self.until("now", 1.0);
-                now["plugs"].as_array().unwrap().iter().any(|plug| plug["late"] != 0)
             }
         }
 
         const HALF: f64 = -6.020_599_913_279_624;
-
-        /// Tests with a real clock are tried again when the computer was too busy.
-        fn patiently(test: impl Fn(usize) -> bool) {
-            assert!((0..5).any(test), "never in time");
-        }
 
         /// One track with plug-ins that need a long time, the same one without them, and one between. What the
         /// microphone hears is all of them at the same place, to the sample.

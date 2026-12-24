@@ -832,13 +832,17 @@ pub mod tests {
         card.run(20, true, false);
         card.expect(TIME, 1.0);
         assert_eq!(card.until("plug_trouble"), json!({"is": "plug_trouble", "plug": 1, "error": "plug_bad_sound"}));
+        // Nobody asks it for sound now, so nothing bad comes either.
+        assert_eq!(card.until("plug_trouble")["error"], Value::Null);
         card.turn(1, TROUBLE, 0.0, 3);
         card.turn(1, GAIN, -6.0, 4);
         card.run(20, true, false);
         card.expect(TIME, 0.501_187);
         card.smooth();
         card.run(20, true, false);
-        assert_eq!(card.until("plug_trouble")["error"], Value::Null);
+        std::thread::sleep(Duration::from_millis(250));
+        card.tick();
+        assert!(card.said.iter().all(|said| said["is"] != "plug_trouble"), "{:?}", card.said);
     }
 
     #[test]

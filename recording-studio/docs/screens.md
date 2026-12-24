@@ -16,9 +16,9 @@ flowchart TD
   library --> instrument[Instrument or drum kit: which keys play which sound]
   sample --> forkorg[Prepare for a KORG, by model]
   instrument --> forkorg
-  projects -- encrypted file --> elsewhere[(QNAP or external disk)]
+  projects <-- encrypted files --> elsewhere[(QNAP or external disk)]
   projects --- korg[KORG: connection, backups, building a SET, rhythms, models, official sources]
-  projects --- settings[Settings: sound card, MIDI, look, password, users, activity]
+  projects --- settings[Settings: sound card, MIDI, look, password, backup, users, activity]
   song -. second screen .-> mixer[Mixer in its own window]
   keys -. tablet .-> keyswindow[Keys in their own window]
 ```

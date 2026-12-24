@@ -86,6 +86,14 @@ Effects of the kinds CLAP and VST 3 are programs of other people, so none is eve
 
 On Windows there are no such processes yet, and no plug-ins.
 
+## Copies on another computer
+
+A thread of the studio process looks every ten minutes. When nobody has done anything for that long, and nothing plays, every project that changed since its last copy, and was not copied within the last 20 hours, becomes the same encrypted file that a person can make by hand. It goes to the other computer under a name that ends with `.part`, is read back from there, and gets its real name only when both are the same. Then the oldest copies of that project go. The thread and what it starts have the lowest place at the processor, and all of it ends as soon as somebody records.
+
+`backup/done.json` says which state of each project was copied, by the SHA-256 of its `project.json`. Once a day the studio also asks what is really there, so a copy that somebody removed is made again.
+
+Ubuntu's `smbclient` speaks with the other computer. A mounted folder would need rights that the service does not have, and when the other computer goes away, every program that touches such a folder waits. A Mac opens the folder in the Finder, for the person who is signed in, and the studio writes into it as into any other.
+
 ## Tuning
 
 The studio follows the height of one voice 100 times in a second, cuts it into notes and finds the maqam that fits them. What a person moves is a plan: a list of notes with how far each goes up, down or in time. From the plan and the untouched recording it makes a new file, always from the beginning, so ten corrections sound as good as one. The formants stay, so that the voice stays the same person. What is no note, such as a breath, is only moved.

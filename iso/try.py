@@ -131,6 +131,8 @@ def recording_studio(folder, computer, patience):
     person = Client(f"https://127.0.0.1:{RECORDING_PORT}")
     try:
         person.set_up(code[1], "admin", PASSWORD)
+        if person.get("copies")["offers"] != ["share"]:
+            computer.give_up("what copies the projects to another computer is not on the disc")
         card = person.until(lambda state: state["whole"]["card"], 60 * patience, "a sound card")
         print("sound cards:", json.dumps(person.whole()["cards"], ensure_ascii=False), "\nopened:", card, flush=True)
         for level in person.get("levels")["cards"][0]["levels"]:

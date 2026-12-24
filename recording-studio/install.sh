@@ -45,13 +45,16 @@ if [ "${1:-}" = --back ]; then
     [ -n "$version" ] && [ -x "$home/releases/$version/geeknet-recording" ] || { echo "There is no version before this one." >&2; exit 1; }
     before=
 else
-    version=$("$here/geeknet-recording" version)
     if [ "${1:-}" != --image ]; then
         command -v apt-get >/dev/null || { echo "This is for Ubuntu and Debian." >&2; exit 1; }
-        apt-get update
+        apt-get update || true
+        # A studio without the internet is updated all the same, when the program finds what it cannot do without.
         # shellcheck disable=SC2046
-        apt-get install -y --no-install-recommends curl $(cat "$here/system/packages.txt")
+        apt-get install -y --no-install-recommends curl $(cat "$here/system/packages.txt") ||
+            echo "Not every package could be installed. Run this again when the computer has internet." >&2
     fi
+    # It needs the sound library from there even to say this.
+    version=$("$here/geeknet-recording" version)
     if ! id geeknet-recording >/dev/null 2>&1; then
         useradd --system --user-group --no-create-home --shell /usr/sbin/nologin geeknet-recording
     fi

@@ -1,6 +1,7 @@
 //! The pages and what they ask for. They only control the studio: no recorded sound passes through here on its
 //! way to the disk.
 
+use crate::copies;
 use crate::activity::Activity;
 use crate::card;
 use crate::disk;
@@ -92,6 +93,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/instruments/{id}/file", get(instrument_file))
         .route("/api/sample/{id}", get(sample_open).post(sample_do))
         .route("/api/library-file", post(library_add).layer(DefaultBodyLimit::disable()))
+        .route("/api/copies", get(copies_look).post(copies_do))
         .route("/api/pack", post(pack))
         .route("/api/pack/{file}", get(packed))
         .route("/api/unpack", post(unpack).layer(DefaultBodyLimit::disable()))
@@ -740,6 +742,57 @@ async fn unpack(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> 
     signed_in(&app, &headers, Role::Engineer)?;
     let path = receive(&app, body, MAX_PACK).await?;
     reply(json!({"file": path.file_name().and_then(|name| name.to_str())}))
+}
+
+// ---------------------------------------------------------------- copies on another computer
+
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+enum CopiesDo {
+    /// Where they go. It is tried at once, and kept when it works.
+    Save(copies::Wanted),
+    Off,
+    /// Copies now what changed, and not only in the evening.
+    Now,
+    /// Asks the other computer what it has.
+    There,
+    Restore { file: String },
+}
+
+async fn copies_look(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
+    let user = signed_in(&app, &headers, Role::Engineer)?;
+    reply(work(move || Ok(copies::look(&app.studio, user.role >= Role::Admin))).await?)
+}
+
+async fn copies_do(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body: Bytes) -> Reply {
+    let (user, asked, from) = (signed_in(&app, &headers, Role::Engineer)?, read::<CopiesDo>(&body)?, address(&from));
+    if matches!(asked, CopiesDo::Save(_) | CopiesDo::Off) {
+        signed_in(&app, &headers, Role::Admin)?;
+    }
+    let here = Arc::new(());
+    let alive = Arc::downgrade(&here);
+    let job = work(move || {
+        let (answer, did) = match asked {
+            CopiesDo::Save(wanted) => (copies::save(&app.studio, wanted)?, Some(("copies_on", Value::Null))),
+            CopiesDo::Off => (copies::off(&app.studio).map(|_| Value::Null)?, Some(("copies_off", Value::Null))),
+            CopiesDo::Now => (copies::ask(&app.studio).map(|_| Value::Null)?, None),
+            CopiesDo::There => (copies::there(&app.studio)?, None),
+            CopiesDo::Restore { file } => {
+                let answer = copies::restore(&app.studio, &file, &alive)?;
+                let name = answer["name"].clone();
+                (answer, (!name.is_null()).then_some(("copy_restored", name)))
+            }
+        };
+        if let Some((what, about)) = did {
+            app.activity.add(&user.name, &from, what, about);
+        }
+        Ok(answer)
+    });
+    patiently(Duration::from_secs(4), async move {
+        let _here = here;
+        job.await
+    })
+    .await
 }
 
 // ---------------------------------------------------------------- the library

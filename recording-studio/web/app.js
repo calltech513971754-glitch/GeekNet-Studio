@@ -412,9 +412,10 @@ const pageHead = (title, ...more) => h("header", { className: "page-head" }, h("
 // ---------------------------------------------------------------- what the studio has to say
 
 let dismissed = 0;
-const BAD_NOTES = ["card_lost", "refused", "samples_lost", "card_gaps", "recording_stopped", "disk", "damaged", "card_rate", "engine_failed", "engine_fell", "disk_full", "sounds_missing", "plug_fell", "plug_out"];
+const BAD_NOTES = ["card_lost", "refused", "samples_lost", "card_gaps", "music_late", "recording_stopped", "disk", "damaged", "card_rate", "engine_failed", "engine_fell", "disk_full", "sounds_missing", "plug_fell", "plug_out", "copy_failed"];
 function noteText({ code, more }) {
   if (code === "refused" || code === "recording_stopped") return t(`note_${code}`, problem(more));
+  if (code === "copy_failed") return t("note_copy_failed", copyFault(more));
   if (code === "measured") return t("note_measured", `${more.latency?.toFixed?.(1) ?? "?"} ms`);
   return t(`note_${code}`, more ?? "");
 }
@@ -430,7 +431,7 @@ function notices() {
 function facts() {
   const fact = (name, content) => h("div", {}, h("dt", {}, t(name)), h("dd", {}, content));
   const moving = (pick) => { const text = ltr(""); return follow(text, () => { const words = pick(); if (text.textContent !== words) text.textContent = words; }); };
-  return part("dl", "facts", () => [whole.card, project()?.rate, project()?.tempo, project()?.name, recording, paused(), now.playing, Math.round((computer?.free ?? 0) / 1e8)], () => {
+  return part("dl", "facts", () => [whole.card, whole.midi?.inputs, whole.copies, project()?.rate, project()?.tempo, project()?.name, recording, paused(), now.playing, Math.round((computer?.free ?? 0) / 1e8)], () => {
     const rate = project()?.rate ?? 48000, armed = Math.max(1, project()?.tracks.filter((track) => track.armed).length ?? 1);
     const left = computer?.free ? computer.free / (rate * 3 * armed) / 3600 : null;
     return [
@@ -440,6 +441,8 @@ function facts() {
       fact("fact_disk", computer?.free ? [ltr(size(computer.free)), h("span", { className: "muted" }, ` · ${t("hours_left", left > 99 ? "99+" : left.toFixed(1))}`)] : "—"),
       fact("fact_card", whole.card ? h("bdi", {}, cardName(whole.card.output)) : t("state_no_card")),
       fact("fact_latency", moving(() => now.latency === null || now.latency === undefined ? "—" : `${now.latency.toFixed(1)} ms`)),
+      fact("fact_midi", whole.midi?.inputs?.length ? whole.midi.inputs.map((name, index) => [index > 0 && " · ", h("bdi", {}, name)]) : t("fact_midi_none")),
+      whole.copies.on && fact("fact_copies", copiesFact()),
       fact("fact_computer", moving(() => `CPU ${computer?.processor ?? "—"}% · RAM ${computer?.memory ?? "—"}%`)),
     ];
   });
@@ -462,7 +465,7 @@ function projectsPage() {
     if (!found) return h("p", { className: "empty" }, t("loading"));
     if (!projects.length) return h("div", { className: "card" }, h("p", {}, t("no_projects")), is("engineer") && h("div", { className: "actions" }, button(t("project_new"), newProject, "main", { symbol: "plus" })));
     if (!found.length) return h("p", { className: "empty" }, t("nothing_found"));
-    return h("ul", { className: "list" }, found.map((item) => {
+    return [recording && h("p", { className: "muted" }, t("projects_while")), h("ul", { className: "list" }, found.map((item) => {
       const open = item.id === whole.current?.id;
       return h("li", { className: open ? "now" : "" },
         h("div", { className: "what" }, h("b", {}, h("bdi", {}, item.name)), item.damaged ? h("span", { className: "error" }, t("error_damaged"))
@@ -472,10 +475,11 @@ function projectsPage() {
         open ? button(t("project_show"), () => show("song"), "main small") : !item.damaged && is("musician") && button(t("project_open"), () => openProject(item.id), "small", { disabled: recording }),
         is("admin") && small("remove", t("project_remove"), () => confirmed(t("project_remove_question", item.name), t("project_remove_help"), t("project_remove"),
           async () => { if (await act("discard", { id: item.id })) readProjects(); }), "small quiet", { disabled: recording && open }));
-    }));
+    }))];
   });
   const file = h("input", { type: "file", accept: ".zip", hidden: true, onchange: () => { const [chosenFile] = file.files; file.value = ""; if (chosenFile) unpackProject(chosenFile); } });
-  return [pageHead(t("page_projects"), is("engineer") && [button(t("project_unpack"), () => file.click(), "", { symbol: "upload" }), file, button(t("project_new"), newProject, "main", { symbol: "plus" })]),
+  return [pageHead(t("page_projects"), is("engineer") && [part("span", "", () => [whole.copies.on, recording], () => whole.copies.on && button(t("copies_restore"), restoreCopy, "", { symbol: "disk", disabled: recording })),
+    button(t("project_unpack"), () => file.click(), "", { symbol: "upload" }), file, button(t("project_new"), newProject, "main", { symbol: "plus" })]),
     h("div", { className: "page-body" }, facts(), h("div", { className: "part" },
       h("input", { type: "search", placeholder: t("project_search"), "aria-label": t("project_search"), value: projectSearch, oninput: (event) => { projectSearch = event.target.value; refresh(); } }), list))];
 }
@@ -499,7 +503,7 @@ function packProject({ id, name }) {
       state.replaceChildren(bar.show);
       try {
         const made = await ask("pack", { do: "make", project: id, password: data.get("password").trim(), day: new Date().toLocaleDateString("sv") }, closed.signal);
-        state.replaceChildren(h("p", {}, t("pack_ready", size(made.size))), h("div", { className: "actions" }, h("a", { className: "button main", href: `/api/pack/${made.file}`, download: made.name }, icon("download"), t("pack_download"))));
+        state.replaceChildren(h("p", {}, t("pack_ready", size(made.size))), ...(made.lost ? [h("p", { className: "error" }, t("pack_lost", made.lost))] : []), h("div", { className: "actions" }, h("a", { className: "button main", href: `/api/pack/${made.file}`, download: made.name }, icon("download"), t("pack_download"))));
       } catch (error) { state.replaceChildren(); throw error; } finally { bar.stop(); }
     }), state]);
   box.addEventListener("close", () => closed.abort());
@@ -512,20 +516,18 @@ async function unpackProject(file) {
   let ticket = null;
   box.addEventListener("close", () => { closed.abort(); if (ticket) ask("pack", { do: "drop", file: ticket }).catch(() => {}); });
   try { ticket = (await upload("unpack", file, (part) => { bar.value = part; }, closed.signal)).file; } catch (error) { return state.replaceChildren(h("p", { className: "error" }, error.message)); }
+  state.replaceChildren(openPack(ticket, t("unpack_help"), closed.signal, (name) => { ticket = null; box.close(); toast(t("unpack_done", name)); readProjects(); }));
+  state.querySelector("input").focus();
+}
+
+/** Asks for the password of a file that has come in already, and opens it. */
+function openPack(ticket, help, signal, done) {
   const works = h("div", { className: "part" });
-  const element = form([h("p", {}, t("unpack_help")), field(t("pack_password"), h("input", { name: "password", className: "ltr", required: true, autocomplete: "off", spellcheck: false }))], t("unpack_open"), async (data) => {
+  return h("div", { className: "part" }, form([h("p", {}, help), field(t("pack_password"), h("input", { name: "password", className: "ltr", required: true, autocomplete: "off", spellcheck: false }))], t("unpack_open"), async (data) => {
     const progress = packBar(t("unpack_works"));
     works.replaceChildren(progress.show);
-    try {
-      const { name } = await ask("pack", { do: "open", file: ticket, password: data.get("password").trim() }, closed.signal);
-      ticket = null;
-      box.close();
-      toast(t("unpack_done", name));
-      readProjects();
-    } finally { progress.stop(); works.replaceChildren(); }
-  });
-  state.replaceChildren(element, works);
-  element.querySelector("input").focus();
+    try { done((await ask("pack", { do: "open", file: ticket, password: data.get("password").trim() }, signal)).name); } finally { progress.stop(); works.replaceChildren(); }
+  }), works);
 }
 
 async function openProject(id) {
@@ -584,7 +586,7 @@ async function projectVersions() {
 // ---------------------------------------------------------------- settings
 
 function settingsPage() {
-  const sections = { card: cardSettings, midi: midiSettings, look: lookSettings, password: passwordSettings, ...(is("admin") && { users: userSettings, activity: activitySettings }), about: aboutSettings };
+  const sections = { card: cardSettings, midi: midiSettings, look: lookSettings, password: passwordSettings, ...(is("engineer") && { copies: copiesSettings }), ...(is("admin") && { users: userSettings, activity: activitySettings }), about: aboutSettings };
   if (!(settingsSection in sections)) settingsSection = "look";
   return [pageHead(t("page_settings")), h("div", { className: "page-body" }, h("div", { className: "settings" },
     h("nav", { className: "sections", "aria-label": t("page_settings") }, Object.keys(sections).map((name) =>

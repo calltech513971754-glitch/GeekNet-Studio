@@ -96,12 +96,19 @@ fn copy(from: &mut impl Read, to: &mut impl Write, went: &mut dyn FnMut(u64) -> 
     }
 }
 
-/// Makes the file and then opens it again from the disk: what was never opened is no backup.
-pub fn make(folder: &Path, project: &Project, password: &str, target: &Path, go_on: GoOn) -> Answer<()> {
-    if password.chars().count() < LEAST_PASSWORD || password.len() > 200 {
+pub fn strong(password: &str) -> bool {
+    password.chars().count() >= LEAST_PASSWORD && password.len() <= 200
+}
+
+/// Makes the file and then opens it again from the disk: what was never opened is no backup. The answer is how many
+/// recordings of the project are not on the disk any more, and so are not in the file either.
+pub fn make(folder: &Path, project: &Project, password: &str, target: &Path, go_on: GoOn) -> Answer<usize> {
+    if !strong(password) {
         return Err("short_pack_password");
     }
     let files = files_of(folder);
+    let there: BTreeSet<&str> = files.iter().filter_map(|(path, _)| path.strip_prefix("audio/")).collect();
+    let lost = project.tracks.iter().flat_map(|track| &track.takes).map(|take| &*take.file).collect::<BTreeSet<_>>().difference(&there).count();
     let whole = files.iter().map(|(_, size)| size).sum::<u64>().max(1);
     let result = (|| {
         let mut zip = ZipWriter::new(BufWriter::with_capacity(1 << 20, File::create_new(target).map_err(|_| "disk")?));
@@ -136,7 +143,7 @@ pub fn make(folder: &Path, project: &Project, password: &str, target: &Path, go_
     if result.is_err() {
         let _ = std::fs::remove_file(target);
     }
-    result
+    result.map(|()| lost)
 }
 
 /// Opens such a file: into a new folder, or only to see that it is whole. Nothing in it is believed.
@@ -227,7 +234,7 @@ mod tests {
         let (folder, project) = project("whole");
         let (song, file, back) = (folder.join("song"), folder.join("song.zip"), folder.join("back"));
         assert_eq!(make(&song, &project, "short", &file, &|_| Ok(())), Err("short_pack_password"));
-        make(&song, &project, PASSWORD, &file, &|_| Ok(())).unwrap();
+        assert_eq!(make(&song, &project, PASSWORD, &file, &|_| Ok(())), Ok(0));
         assert_eq!(open(&file, "another password", Some(&back), u64::MAX, &|_| Ok(())), Err("bad_pack_password"));
         assert_eq!(open(&file, PASSWORD, Some(&back), 1000, &|_| Ok(())), Err("disk_full"));
         assert_eq!(open(&file, PASSWORD, Some(&back), u64::MAX, &|_| Err("cancelled")), Err("cancelled"));
@@ -241,6 +248,10 @@ mod tests {
         let data = std::fs::read(&file).unwrap();
         assert!(!data.windows(64).any(|part| part == [7; 64]));
         assert!(["שיר", "זמר", "ראשון"].iter().all(|word| !data.windows(word.len()).any(|part| part == word.as_bytes())));
+        // What the disk has lost is not in it, and it says so.
+        std::fs::remove_file(song.join("audio/take-1.wav")).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(make(&song, &project, PASSWORD, &file, &|_| Ok(())), Ok(1));
         std::fs::remove_dir_all(folder).unwrap();
     }
 

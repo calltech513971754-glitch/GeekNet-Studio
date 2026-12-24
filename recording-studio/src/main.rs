@@ -8,6 +8,7 @@ mod card;
 mod chain;
 #[cfg(unix)]
 mod clap;
+mod copies;
 mod disk;
 mod dsp;
 mod engine;
@@ -32,6 +33,7 @@ mod rack;
 mod rack;
 mod sample;
 mod server;
+mod share;
 mod shelf;
 mod smf;
 mod studio;
@@ -44,6 +46,7 @@ mod wav;
 #[cfg(unix)]
 mod wire;
 
+use crate::copies::run_copies;
 use crate::server::{App, VERSION, router};
 use crate::studio::{Studio, lock, run_engine, run_shelf};
 use crate::users::{Role, Users};
@@ -269,6 +272,7 @@ fn run(folder: &Path, open: bool) -> Result<(), Box<dyn Error>> {
     server::furnish(&app);
     run_engine(&studio, std::env::current_exe()?);
     run_shelf(&studio, std::env::current_exe()?);
+    run_copies(&studio);
     look_after(&studio, folder);
     let tls = if net.network { Some(certificate(folder, &names)?) } else { None };
     if open {

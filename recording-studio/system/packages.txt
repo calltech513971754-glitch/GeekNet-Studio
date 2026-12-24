@@ -4,3 +4,4 @@ alsa-ucm-conf
 firmware-sof-signed
 lsp-plugins-clap
 dragonfly-reverb-clap
+smbclient

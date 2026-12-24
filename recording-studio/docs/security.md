@@ -1,6 +1,6 @@
 # Security
 
-As of 24 December 2026, version 0.2.2. What was tried here was tried by programs and by the author, not by somebody independent.
+As of 24 December 2026, version 0.3.0. What was tried here was tried by programs and by the author, not by somebody independent.
 
 ## Who could want what
 
@@ -59,13 +59,24 @@ It is a ZIP with AES-256 (the form of WinZip), so that 7-Zip opens it too and no
 - After it is made it is opened again and every file is compared by its SHA-256.
 - When a file comes in, only the files that a project has may be in it, each only in its own place. One wrong bit, a missing or an additional file, and nothing of it is taken. It becomes a new project and never replaces one that is there.
 
+## Copies on another computer
+
+They are off until an administrator turns them on. Then the same encrypted files go to one folder, such as a shared one on a QNAP.
+
+- Ubuntu's `smbclient` takes them there, in a process of its own with no more rights than the studio. It refuses SMB 1, and answers that are not signed. What is sent is encrypted already. Whoever looks into the folder sees the names of the songs, the times and the sizes.
+- **The password of the user there** lies in the studio's folder, where only the service can read it, because the studio has to sign in by itself. No page ever gets it back. It is only used for that computer and that user: when one of them changes, it has to be entered again. SMB does not send the password itself, but whoever answers at that address can try to guess it from what is sent. So the studio should have a user of its own there, with a long password and with rights to this folder only.
+- **The password of the copies** lies there as well. Administrators can see it, and nobody else.
+- The names of the computer, of the shared folder and of the user are checked before they get to `smbclient`, so that none of them can be a command.
+- A copy counts after it was read back from there with the same SHA-256. Only then the oldest one of the same project goes. No other file in the folder is ever touched. When recordings of a project are missing from the studio's disk, its older copies stay.
+- Whoever controls the studio's computer can remove the copies too. Snapshots on the QNAP protect from that.
+
 ## On the computer
 
 The service runs as a user of its own without any rights, with systemd's protections: the system is read-only for it, it sees no home folders, and of all devices it gets only sound and MIDI. It may put its two sound threads before other work. Its folder is readable by it alone. `systemd-analyze security` rates it 3.4 of 10, "OK"; what remains is mostly that it answers the network.
 
 ## What leaves the computer
 
-Nothing. The program contacts no other computer: no reports, no updates, no fonts, no statistics. Links to KORG open in the browser when somebody presses them. No recording is ever used for finding faults.
+Nothing, until an administrator turns on the copies: then the encrypted files of the projects go to the one computer that was chosen. The program contacts no other: no reports, no updates, no fonts, no statistics. Links to KORG open in the browser when somebody presses them. No recording is ever used for finding faults.
 
 ## The public repository
 
@@ -73,13 +84,13 @@ It holds no recordings, no sounds or styles of KORG, no names of clients and no 
 
 ## What was tried
 
-56 tests run against the whole program, among them: every address without signing in, and with each role; sessions and codes that were guessed, reused or old; a page of another site, another host name and a form; paths with `..` in many spellings; ZIP files with links, wrong sizes and paths; bodies that are too large. All of them were refused, with an answer that does not tell more than it should.
+72 tests run against the whole program, among them: every address without signing in, and with each role; sessions and codes that were guessed, reused or old; a page of another site, another host name and a form; paths with `..` in many spellings; ZIP files with links, wrong sizes and paths; bodies that are too large. All of them were refused, with an answer that does not tell more than it should.
 
 ## Known limits
 
 - The recordings are not encrypted on the disk. Whoever takes the disk has them. The installation can encrypt the whole disk instead.
 - The certificate is self-made. The first warning of the browser has to be accepted once, and it should only be accepted in the studio's own network.
-- Nothing makes a backup by itself. A person makes the file of a project and puts it somewhere else.
+- The copies on another computer hold the projects. The library, the instruments, the backups of a KORG, the settings and the users stay on this computer only.
 - The application for the Mac is not signed with an Apple account.
 - A plug-in runs with the studio's own rights, as said above.
 - Nobody independent has examined the program.

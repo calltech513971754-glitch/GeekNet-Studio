@@ -1,8 +1,8 @@
 # QA report
 
-As of 24 December 2026, version 0.2.2.
+As of 24 December 2026, version 0.3.0.
 
-**No real sound card, microphone, KORG or tablet has been tried yet, and no person has opened the application on a Mac.** Everything below ran on computers of GitHub and on a developer's computer without sound. The sound cards were these three:
+**No real sound card, microphone, KORG, tablet or QNAP has been tried yet, and no person has opened the application on a Mac.** Everything below ran on computers of GitHub and on a developer's computer without sound. The sound cards were these three:
 
 - **The test card**, a part of the program that only tests turn on. Its input hears its output, as with a cable, and another input counts every sample, so that a single missing one is noticed.
 - **The cable of the Linux kernel** (snd-aloop) in a small virtual computer. It goes through ALSA like a real card, also like one that gives 24 bits in three bytes or in four, and like one with 18 inputs.
@@ -14,7 +14,7 @@ As of 24 December 2026, version 0.2.2.
 | --- | --- |
 | 1. Several channels for 30 minutes without losing a sample, and the latency | Eight channels, 30 minutes of sound: every sample there. The test card runs faster than time for this, so it says nothing about heat or wear. Latency on the cable: 17 ms with a buffer of 256, 44 ms with 1024 |
 | 2. Tracks in time, record, play, undo, redo, export | A recording lies at most 4 samples (0.1 ms) from where the music was heard, with both buffers and at 44.1 and 48 kHz. Export in WAV, FLAC and MP3, as a mix and as tracks |
-| 3. Crash, full disk, card pulled out, KORG pulled out, bringing a backup back | The program was killed, the engine alone was killed, and the virtual computer was reset, each while recording: the recording was there until its last second. The card was pulled out while recording, 31 times in a row: every time the recording was kept, with the song in its place beside it, and the card worked again when it was back. A full disk stops the recording and says so. A project was put into its encrypted file, removed and brought back: the mix was the same, sample by sample. A MIDI plug that vanished from the virtual computer and came back was used again, without anybody choosing it anew |
+| 3. Crash, full disk, card pulled out, KORG pulled out, bringing a backup back | The program was killed, the engine alone was killed, and the virtual computer was reset, each while recording: the recording was there until its last second. The card was pulled out while recording, 31 times in a row: every time the recording was kept, with the song in its place beside it, and the card worked again when it was back. A full disk stops the recording and says so. A project was put into its encrypted file, removed and brought back: the mix was the same, sample by sample. The same with a file server in place of the QNAP. The cable to it was cut while a copy was sent and while it was read back, it had no room, it refused the password, and it stood still: a broken copy never took the place of a whole one, and the next one went through. A MIDI plug that vanished from the virtual computer and came back was used again, without anybody choosing it anew |
 | 4. MIDI out and back; the model | A rhythm goes to a MIDI file and comes back the same. At two MIDI plugs of a virtual computer a program played the keyboard and the KORG: its notes were recorded at the right pitch, it answered the question for the model, got a sound, and followed the song. No instrument has done so yet |
 | 5. SET and KST | With files that only look like KORG's: backup, comparison, a new set, warnings for other models, factory banks refused |
 | 6. Permissions, uploads, paths, ZIP traps, secrets, network, updates | See [security.md](security.md). An update that works, one that does not and goes back by itself, and one that is refused while recording |
@@ -37,14 +37,14 @@ As of 24 December 2026, version 0.2.2.
 
 | | Where | |
 | --- | --- | --- |
-| `cargo test` | Linux | 102 tests of the engine, mixer, keys, tuning, sounds, plug-ins, files, library, KORG sets and sign-in |
+| `cargo test` | Linux | 109 tests of the engine, mixer, keys, tuning, sounds, plug-ins, files, copies, library, KORG sets and sign-in |
 | `cargo test -- --ignored` | Linux | The 30 minutes |
-| `tests/test_*.py` | Linux, and a Mac before its application is released | 58 tests of the whole program through its own address, as people and strangers use it |
+| `tests/test_*.py` | Linux, and a Mac before its application is released | 72 tests of the whole program through its own address, as people and strangers use it. Those with a file server need Samba, so a Mac runs 65 of them |
 | `python3 licenses.py --check` | Linux | The list of licences against what is built in |
 | `tests/soundcard.py` | A small virtual computer with Ubuntu's kernel | The cable at two rates and buffers; measuring; a computer that stands still for 0.4 seconds; the card's own levels; the card pulled out and put back; three cards with other samples, one of them with 18 inputs; a keyboard and a KORG at its MIDI plugs |
-| `tests/installation.py` | A computer of GitHub | Installing as a service, updating, going back, falling and starting again, and the plug-ins inside the service |
+| `tests/installation.py` | A computer of GitHub | Installing as a service, updating, going back, falling and starting again, and the plug-ins and the copies to a file server inside the service |
 | `iso/try.py --recording` | Two empty virtual computers, one with UEFI and one with BIOS | Installing both studios from the disc without a network, recording 30 seconds, a plug-in on the voice, and a power cut while recording |
-| By hand in a browser | Chromium, at 1440, 768 and 360 wide, with a mouse and with a finger | Dragging, cutting, looping, tuning, sounds, instruments, plug-ins, users, KORG, keys, library, a project to its file and back, a lost connection |
+| By hand in a browser | Chromium, at 1440, 768 and 360 wide, with a mouse and with a finger | Dragging, cutting, looping, tuning, sounds, instruments, plug-ins, users, KORG, keys, library, a project to its file and back, setting up the copies and bringing one back, a lost connection |
 | By hand | Linux | A song with everything that is new in 0.2.0, opened, played, recorded and changed by 0.1.0, and opened by 0.2.0 again: every recording is there |
 | By hand | Linux | A studio of 0.1.0 opened by 0.2.1: songs, takes, settings, users and library are there, and the exported mix is the same, sample by sample |
 
@@ -74,6 +74,11 @@ As of 24 December 2026, version 0.2.2.
 - At the beginning of a song a KORG that follows its tempo was told to go on instead of to start, and its ticks came earlier than the beat by the length of the buffer.
 - On a phone the button for the export lay behind the edge of the screen, and some buttons were too low for a finger.
 - A recording that was paused or stopped during the count before it left a take with nothing but the count in it, and the next one began inside the count, or at the beginning of the song. What had been recorded there before was still kept as a take, but not heard.
+- When a recording of a project was missing from the disk, the encrypted file was made without it, and nobody was told.
+- A recording that was paused went on from where its file ended, and not from where the music had stopped. That was a few hundredths of a second later, and more than a second on a computer that had stood still. GitHub's busy Mac showed it.
+- A song that was changed while it played could go on one buffer too early.
+- When the music broke off while recording, because the computer did not read it in time, only the singer knew.
+- An installation without the internet stopped, also when nothing was missing.
 
 ## What only a real device can tell
 
@@ -83,6 +88,7 @@ In this order, because each depends on the one before:
 2. **A singer** with headphones: is the delay comfortable, and does the voice sit on the beat?
 3. **The Pa4X.** Save everything to a SET first. Then: does the studio find its model over USB? Does Import SMF take a rhythm? Does a new set with one user bank load, and is everything else still there?
 4. **A Mac mini M4**: opening the application, the question for the microphone, the same as 1, and the plug-ins that are installed there.
-5. **A tablet** as a second screen, with fingers.
+5. **The QNAP**: turning on the copies in the settings, and bringing one project back from there.
+6. **A tablet** as a second screen, with fingers.
 
 Until then the studio itself says "not tested" for every KORG model.

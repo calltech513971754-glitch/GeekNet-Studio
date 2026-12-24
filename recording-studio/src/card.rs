@@ -6,7 +6,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::SupportedBufferSize;
 use cpal::{BufferSize, ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -267,7 +267,7 @@ static AHEAD: AtomicU64 = AtomicU64::new(1_000_000_000_000);
 
 #[cfg(not(target_os = "macos"))]
 fn passed() -> u64 {
-    static BEGAN: OnceLock<Instant> = OnceLock::new();
+    static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     BEGAN.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
 

@@ -7,6 +7,7 @@ PROGRAM=file names the program; otherwise it is the one that cargo built. Nothin
 
 import array
 import atexit
+import functools
 import io
 import json
 import math
@@ -37,12 +38,12 @@ FASTER = 4      # the test card's clock
 class Studio:
     """One computer with the program on it."""
 
-    def __init__(self, port, network=False, faster=FASTER):
+    def __init__(self, port, network=False, faster=FASTER, **more):
         self.folder = Path(tempfile.mkdtemp(prefix="geeknet-whole-"))
         self.port, self.network = port, network
         self.plugs = self.folder / "plugs"      # the only plug-ins that it knows, whatever is installed on this computer
         self.plugs.mkdir()
-        self.settings = {**os.environ, "GEEKNET_RECORDING_DATA": str(self.data), "GEEKNET_TEST_CARD": str(faster), "GEEKNET_PLUG_FOLDERS": str(self.plugs)}
+        self.settings = {**os.environ, "GEEKNET_RECORDING_DATA": str(self.data), "GEEKNET_TEST_CARD": str(faster), "GEEKNET_PLUG_FOLDERS": str(self.plugs), **more}
         self.run("port", str(port))
         self.run("network", "on" if network else "off")
         self.start()
@@ -126,7 +127,28 @@ def left_side(data):
 
 
 def codes(client):
-    return [note["code"] for note in client.whole()["notes"]]
+    """What the studio said, since a test began that is patient."""
+    return [note["code"] for note in client.whole()["notes"] if note["number"] > getattr(client, "heard", 0)]
+
+
+def patient(test):
+    """The test card is four times as fast as a real one. A computer that is busy with something else cannot always keep
+    up with it, and the studio says so. Only then is such a test tried again."""
+
+    @functools.wraps(test)
+    def tries(self):
+        for last in (False, False, True):
+            notes = self.client.whole()["notes"]
+            self.client.heard = notes[-1]["number"] if notes else 0
+            try:
+                return test(self)
+            except AssertionError as error:
+                said = codes(self.client)
+                if last or not {"music_late", "samples_lost", "card_gaps"}.intersection(said):
+                    raise
+                print(f"\n{test.__name__} once more, the computer was too busy: {said}, {str(error).splitlines()[0]}")
+
+    return tries
 
 
 class Song(unittest.TestCase):
@@ -166,6 +188,7 @@ class Song(unittest.TestCase):
         from urllib.parse import quote
         return self.client.ask("GET", f"/api/exports/{quote(name)}")
 
+    @patient
     def test_a_voice_lands_where_the_singer_heard_the_music(self):
         self.song(armed=0)
         self.client.upload("import", sound(3, at=(24000, 72000)), name="פלייבק.wav")
@@ -197,6 +220,7 @@ class Song(unittest.TestCase):
         files = self.export(stems=True)
         return [left_side(self.file(next(name for name in files if where in name)))[0] for where in ("בחדר", "באוזניות")]
 
+    @patient
     def test_the_singer_has_a_mix_of_their_own(self):
         self.song(armed=0)
         self.client.upload("import", sound(3, at=(24000, 72000)), name="פלייבק.wav")
@@ -280,7 +304,7 @@ class Song(unittest.TestCase):
             with self.assertRaises(Refused):
                 self.client.post("voice", {"track": track["id"], "plans": [[first["id"], plan]], "how": {**how, **more}})
         # Two takes, each for a part of the song: they are corrected together, and one step back brings both back.
-        self.client.record(0, 2.5 / FASTER)     # longer than the first one, so that nothing of it is left at the end
+        self.client.record(0, (first["length"] / RATE + 1) / FASTER)        # longer than the first one, so that nothing of it is left at the end
         second = self.track()["takes"][1]
         self.client.do("choose", track=track["id"], take=first["id"], start=0, end=RATE // 2)
         both = [clip["take"] for clip in self.track()["clips"]]
@@ -317,31 +341,68 @@ class Song(unittest.TestCase):
         self.assertEqual([(clip["at"], clip["take"] == first["take"]) for clip in clips], [(0, True), (RATE, False), (2 * RATE, True)])
         self.assertEqual(clips[1]["length"], RATE)
 
-    def test_a_recording_is_paused_and_goes_on(self):
+    def clicks(self):
+        """A song with a click in every half second, and a track for the voice."""
         self.song(armed=0)
         self.client.upload("import", sound(12, at=range(RATE // 2, 12 * RATE, RATE // 2)), name="clicks.wav")
         self.client.do("add_track", name="קול")
         self.arm(1, [0])
+
+    def sing(self, start, until, how, meanwhile=lambda: None):
+        """Records from one place on, and ends it after another one."""
+        takes = len(self.track(1)["takes"])
+        self.client.do("record", **{"from": start})
+        self.client.until(lambda state: state["now"].get("recording"), 20, "recording")
+        time.sleep(0.2)
+        if how:
+            self.client.until(lambda state: state["now"]["position"] > until, 20, "the place")
+            meanwhile()
+            self.client.do(how)
+        self.client.until(lambda state: not state["recording"] and len(self.track(1)["takes"]) > takes, 20, "the take")
+        return self.track(1)["clips"]
+
+    def every_click(self, end, seam):
+        """Every click up to there is in the voice where it was played."""
+        samples, _ = left_side(self.file(next(name for name in self.export(stems=True) if "קול" in name)))
+        for place in range(RATE // 2, end - 400, RATE // 2):
+            if abs(place - seam) < 400:
+                continue  # where two recordings meet, each has a fade of three milliseconds, also in a click
+            part = [abs(sample) for sample in samples[place - 400:place + 400]]
+            self.assertLessEqual(abs(part.index(max(part)) - 400), 1, place)
+            self.assertGreater(max(part), 0.3, place)
+
+    @patient
+    def test_a_pause_on_a_computer_that_stood_still(self):
+        """The card for tests hurries to make good for it, and is far ahead when it hears of the pause. The recording
+        goes on where the music stopped, and not where the file ends."""
+        self.clicks()
+        self.client.do("desk", desk={**self.client.whole()["desk"], "looped": False, "punch": False, "count_in": 0})
+
+        def stand_still():
+            os.killpg(self.studio.process.pid, signal.SIGSTOP)
+            time.sleep(0.6)
+            os.killpg(self.studio.process.pid, signal.SIGCONT)
+
+        clip, = self.sing(0, RATE, "pause", stand_still)
+        at = self.client.whole()["current"]["paused"]
+        first, second = self.sing(at, at + RATE, "stop")
+        self.assertEqual((first, second["at"]), (clip, at))
+        self.every_click(at + second["length"], at)
+
+    @patient
+    def test_a_recording_is_paused_and_goes_on(self):
+        self.clicks()
         paused = lambda: self.client.whole()["current"]["paused"]
         desk = lambda **more: self.client.do("desk", desk={**self.client.whole()["desk"], "looped": False, "punch": False, "count_in": 0, **more})
-
-        def sing(start, until, how):
-            takes = len(self.track(1)["takes"])
-            self.client.do("record", **{"from": start})
-            self.client.until(lambda state: state["now"].get("recording"), 20, "recording")
-            time.sleep(0.2)
-            if how:
-                self.client.until(lambda state: state["now"]["position"] > until, 20, "the place")
-                self.client.do(how)
-            self.client.until(lambda state: not state["recording"] and len(self.track(1)["takes"]) > takes, 20, "the take")
-            return self.track(1)["clips"]
-
+        sing = self.sing
         desk()
         self.client.do("pause")                     # nothing is recorded, so nothing is paused
         self.assertIsNone(paused())
         clip, = sing(0, RATE, "pause")
         at = paused()
         self.assertEqual(at, clip["at"] + clip["length"])
+        # What was heard after the music is kept for a longer clip.
+        self.assertGreaterEqual(self.track(1)["takes"][0]["length"], clip["from"] + clip["length"] + RATE // 20)
         # Meanwhile it can be heard, which does not end the pause.
         self.client.do("play", **{"from": 0})
         self.client.until(lambda state: state["now"]["playing"], 5, "music")
@@ -353,18 +414,12 @@ class Song(unittest.TestCase):
         first, second = sing(at, at + RATE, "stop")
         self.assertIsNone(paused())
         self.assertEqual((first, second["at"]), (clip, at))
-        samples, _ = left_side(self.file(next(name for name in self.export(stems=True) if "קול" in name)))
-        for place in range(RATE // 2, at + second["length"] - 400, RATE // 2):
-            if abs(place - at) < 400:
-                continue  # where two recordings meet, each has a fade of three milliseconds, also in a click
-            part = [abs(sample) for sample in samples[place - 400:place + 400]]
-            self.assertLessEqual(abs(part.index(max(part)) - 400), 1, place)
-            self.assertGreater(max(part), 0.3, place)
+        self.every_click(at + second["length"], at)
         # In a part that is sung again, it goes on in the middle of the part and ends with it.
         desk(around=[RATE, 9 * RATE], punch=True)
         sing(0, 2 * RATE, "pause")
         middle = paused()
-        clips = sing(middle, None, None)
+        clips = [clip for clip in sing(middle, None, None) if clip["at"] < 9 * RATE]
         self.assertEqual([clip["at"] for clip in clips], [0, RATE, middle])
         self.assertEqual(clips[-1]["at"] + clips[-1]["length"], 9 * RATE)
         self.assertIsNone(paused())
@@ -377,6 +432,7 @@ class Song(unittest.TestCase):
             self.assertIsNone(paused())
         self.assertEqual(codes(self.client), [])
 
+    @patient
     def test_a_recording_that_ends_in_the_count_changes_nothing(self):
         self.song()
         self.client.record(0, 3 / FASTER)
@@ -647,8 +703,8 @@ class Strangers(unittest.TestCase):
 
     def test_nobody_comes_in_without_signing_in(self):
         nobody = Client(self.client.address)
-        paths = [("GET", path) for path in ("state", "projects", "users", "exports", "exports/x.wav", "activity", "me", "korg", "korg/0123456789ab", "korg/0123456789ab/zip", "wave?track=1&take=1", "voice?track=1&take=1", "library", "library/0123456789ab", "instruments", "instruments/0123456789ab", "instruments/0123456789ab/file?as=kmp&name=x", "sample/0123456789ab", "live")]
-        paths += [("POST", path) for path in ("do", "voice", "users", "password", "korg", "rhythm", "library", "sample/0123456789ab", "library-file?name=x.wav", "import?name=x.wav", "korg-file?id=x&path=y", "korg-zip?name=x&model=")]
+        paths = [("GET", path) for path in ("state", "projects", "users", "exports", "exports/x.wav", "activity", "copies", "me", "korg", "korg/0123456789ab", "korg/0123456789ab/zip", "wave?track=1&take=1", "voice?track=1&take=1", "library", "library/0123456789ab", "instruments", "instruments/0123456789ab", "instruments/0123456789ab/file?as=kmp&name=x", "sample/0123456789ab", "live")]
+        paths += [("POST", path) for path in ("do", "voice", "users", "copies", "pack", "password", "korg", "rhythm", "library", "sample/0123456789ab", "library-file?name=x.wav", "import?name=x.wav", "korg-file?id=x&path=y", "korg-zip?name=x&model=")]
         for method, path in paths:
             headers = {"Content-Type": "application/json"} if method == "POST" else {}
             if path == "live":

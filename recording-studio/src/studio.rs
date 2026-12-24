@@ -6,6 +6,7 @@
 
 use crate::band::Style;
 use crate::card::{self, Found};
+use crate::copies::Copies;
 use crate::disk::{now, private_folder, random, read_json, read_or_aside, write_json};
 use crate::dsp::BLOCK;
 use crate::engine::{Ask, Keys, Line, Phones, Reel, Route, Song, Touch};
@@ -335,6 +336,8 @@ pub struct Studio {
     fittings: BTreeMap<u32, Fitting>,
     serials: u64,
     turned: VecDeque<(Instant, Value)>, // the last knobs, with the words of the plug-ins for them
+    used: Instant,                      // somebody did something then, or the studio itself was at work
+    pub copies: Copies,
 }
 
 pub type Shared = Arc<Mutex<Studio>>;
@@ -351,12 +354,12 @@ fn text(value: &str, limit: usize, required: bool) -> Answer<String> {
     Ok(value.to_string())
 }
 
-fn safe_id(id: &str) -> Answer<&str> {
+pub fn safe_id(id: &str) -> Answer<&str> {
     if (1..=40).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') { Ok(id) } else { Err("not_found") }
 }
 
 /// The name of a file that people will see: every letter of every language, but nothing that means something to a disk.
-fn file_name(name: &str) -> String {
+pub fn file_name(name: &str) -> String {
     let clean: String = name.chars().map(|letter| if letter.is_alphanumeric() || " -_()".contains(letter) { letter } else { ' ' }).collect();
     let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
     // A disk counts bytes, 255 of them, and a Hebrew letter has two. An export has two such names in it.
@@ -422,26 +425,29 @@ pub fn load_project(folder: &Path) -> Answer<Project> {
     if project.valid() { Ok(project) } else { Err("damaged") }
 }
 
-/// Turns what was recorded into takes. Gives back how many there are.
-fn take_in(project: &mut Project, journal: &Journal, frames: &[u64]) -> usize {
+/// Turns what was recorded into takes. Gives back how many there are. ended: for how long the music went on, when that
+/// is known. What came after it belongs to the last take, and is not heard.
+fn take_in(project: &mut Project, journal: &Journal, frames: &[u64], ended: Option<i64>) -> usize {
     let route = Route::new(journal.from, journal.around);
     let least = project.rate as i64 / 5;
     let mut added = 0;
     for (index, ((track, file), frames)) in journal.reels.iter().zip(frames).enumerate() {
         let ahead = journal.ahead.as_ref().and_then(|ahead| ahead.get(index)).copied().unwrap_or(0);
-        let (frames, mut next) = (*frames as i64, project.next);
+        let (whole, mut next) = (ahead + *frames as i64, project.next);
+        let heard = whole.min(ended.unwrap_or(i64::MAX));
         let Some(track) = project.track(*track) else { continue };
         let mut rounds = vec![]; // elapsed time, and how long until the loop jumps back
         let mut elapsed = 0;
-        while elapsed < ahead + frames {
+        while elapsed < heard {
             let (_, straight) = route.place(elapsed);
-            let length = straight.min(ahead + frames - elapsed);
+            let length = straight.min(heard - elapsed);
             rounds.push((elapsed, length, straight));
             elapsed += length;
         }
         let mut best = None;
-        for (number, (elapsed, length, whole)) in rounds.iter().enumerate() {
+        for (number, (elapsed, length, straight)) in rounds.iter().enumerate() {
             let start = (*elapsed).max(ahead);
+            let after = if elapsed + length == heard { whole - heard } else { 0 };
             let length = length - (start - elapsed);
             // What was heard during the count belongs to the take that follows it. When none follows, it is no take.
             if length - (journal.counted - route.place(start).0).max(0) < least {
@@ -450,16 +456,16 @@ fn take_in(project: &mut Project, journal: &Journal, frames: &[u64]) -> usize {
             // The first one also keeps the moment before play, because nothing that was recorded is thrown away.
             let from = if number == 0 { 0 } else { start - ahead };
             let extra = start - ahead - from;
-            let take = Take { id: new_id(&mut next), file: file.clone(), from, length: length + extra, at: route.place(start).0 - extra, created: journal.started, tuned: None };
+            let take = Take { id: new_id(&mut next), file: file.clone(), from, length: extra + length + after, at: route.place(start).0 - extra, created: journal.started, tuned: None };
             // Of several rounds, the last one that was sung more or less to its end is heard.
-            if best.is_none() || length * 2 > (*whole).min(1 << 40) {
-                best = Some(take.id);
+            if best.is_none() || length * 2 > (*straight).min(1 << 40) {
+                best = Some((take.id, route.place(start).0 + length));
             }
             track.takes.push(take);
             added += 1;
         }
-        if let Some(take) = best {
-            track.choose(take, journal.counted, journal.until.unwrap_or(i64::MAX), &mut next);
+        if let Some((take, end)) = best {
+            track.choose(take, journal.counted, journal.until.unwrap_or(i64::MAX).min(end), &mut next);
         }
         project.next = next;
     }
@@ -506,11 +512,32 @@ impl Studio {
             fittings: BTreeMap::new(),
             serials: 0,
             turned: VecDeque::new(),
+            used: Instant::now(),
+            copies: Copies::load(folder)?,
         })
     }
 
     pub fn incoming(&self) -> PathBuf {
         self.folder.join("incoming")
+    }
+
+    pub fn projects_folder(&self) -> PathBuf {
+        self.folder.join("projects")
+    }
+
+    /// The pages have to look again.
+    pub fn changed(&mut self) {
+        self.version += 1;
+    }
+
+    /// Whether a project's file is made or opened.
+    pub fn packs(&self) -> bool {
+        self.packing.is_some()
+    }
+
+    /// For how long nobody has done anything here, and nothing went on by itself.
+    pub fn quiet(&self) -> Duration {
+        self.used.elapsed()
     }
 
     /// Something that people should know. The page has the words for it.
@@ -523,7 +550,7 @@ impl Studio {
         self.version += 1;
     }
 
-    fn busy(&self) -> bool {
+    pub fn busy(&self) -> bool {
         self.journal.is_some()
     }
 
@@ -543,6 +570,7 @@ impl Studio {
             state["whole"] = json!({"current": current, "desk": self.desk, "cards": self.cards, "card": self.card, "wanted": {"input": self.settings.input, "output": self.settings.output, "buffer": self.settings.buffer}, "presets": self.settings.presets, "keys": self.settings.keys, "wires": self.settings.wires, "phones": self.settings.phones, "styles": self.settings.styles, "midi": self.midi, "korg": self.korg, "notes": self.notes});
             let plugs: serde_json::Map<String, Value> = self.fittings.iter().map(|(id, fitting)| (id.to_string(), json!({"state": fitting.state, "error": fitting.error, "why": fitting.why, "mono": fitting.mono, "delay": fitting.delay, "knobs": fitting.changed}))).collect();
             (state["whole"]["plugs"], state["whole"]["plug_presets"]) = (plugs.into(), json!(self.settings.plug_presets));
+            state["whole"]["copies"] = self.copies.brief();
             // Which of them are there is long, and only asked for when somebody chooses one.
             state["whole"]["shelf"] = if cfg!(unix) { json!({"working": self.shelf.working(), "number": self.shelved}) } else { Value::Null };
         }
@@ -578,6 +606,7 @@ impl Studio {
 
     /// The keys. They do not wait for anything else.
     pub fn touch(&mut self, touch: Touch) {
+        self.used = Instant::now();
         self.tell(&Ask::Touch { touch });
     }
 
@@ -872,12 +901,12 @@ impl Studio {
         let Some(journal) = self.journal.take() else { return };
         let pauses = std::mem::take(&mut self.pausing) && said["error"].is_null();
         let counted = journal.counted;
-        let (added, end) = self.finish(journal);
+        let (added, end) = self.finish(journal, said["ended"].as_i64());
         if let Some(current) = &mut self.current {
             // When it was still counting, it goes on from where it would have begun.
             current.paused = pauses.then_some(if added > 0 { end } else { counted });
         }
-        for (what, code) in [("lost", "samples_lost"), ("gaps", "card_gaps")] {
+        for (what, code) in [("lost", "samples_lost"), ("gaps", "card_gaps"), ("late", "music_late")] {
             if said[what].as_u64().unwrap_or(0) > 0 {
                 self.note(code, said[what].clone());
             }
@@ -888,13 +917,13 @@ impl Studio {
     }
 
     /// Makes a recording part of the project: after it ended, or after it was cut off. Gives back how many takes there
-    /// are, and where the shortest of them ends.
-    fn finish(&mut self, journal: Journal) -> (usize, i64) {
+    /// are, and where the music stopped or the shortest of them ends.
+    fn finish(&mut self, journal: Journal, ended: Option<i64>) -> (usize, i64) {
         let Some(current) = &mut self.current else { return (0, 0) };
         let audio = current.audio();
         let frames: Vec<u64> = journal.reels.iter().map(|(_, file)| Reader::open(&audio.join(file)).map_or(0, |reader| reader.frames)).collect();
         let before = current.project.clone();
-        let added = take_in(&mut current.project, &journal, &frames);
+        let added = take_in(&mut current.project, &journal, &frames, ended);
         if added > 0 {
             current.undo.push(before);
             current.redo.clear();
@@ -915,7 +944,8 @@ impl Studio {
         self.version += 1;
         self.song();
         let ahead = |index| journal.ahead.as_ref().and_then(|ahead| ahead.get(index)).copied().unwrap_or(0);
-        (added, frames.iter().enumerate().map(|(index, frames)| journal.from + ahead(index) + *frames as i64).min().unwrap_or(0))
+        let shortest = frames.iter().enumerate().map(|(index, frames)| ahead(index) + *frames as i64).min().unwrap_or(0);
+        (added, journal.from + shortest.min(ended.unwrap_or(i64::MAX)))
     }
 
     /// Finds a recording that was cut off by a crash or a power cut.
@@ -941,7 +971,7 @@ impl Studio {
             let _ = repair(&current.audio().join(file));
         }
         let placed = journal.ahead.is_some();
-        let (added, _) = self.finish(journal);
+        let (added, _) = self.finish(journal, None);
         if added > 0 {
             self.note(if placed { "recovered" } else { "recovered_unplaced" }, json!(added));
         }
@@ -1051,6 +1081,7 @@ impl Studio {
     }
 
     pub fn act(&mut self, act: Act) -> Answer<Value> {
+        self.used = Instant::now();
         let track_of = |project: &mut Project, id: u32| -> Answer<usize> { project.tracks.iter().position(|track| track.id == id).ok_or("not_found") };
         match act {
             Act::Create { name, client, rate, tempo, beats } => {
@@ -1644,6 +1675,9 @@ impl Studio {
     /// Called every second or so, by a thread of its own.
     pub fn tend(&mut self, computer: Value, free: u64) {
         (self.computer, self.free) = (computer, free);
+        if self.busy() || self.packs() || self.now["playing"] == true || self.now["band"]["playing"] == true || self.exports.iter().any(|export| export.state == "working") {
+            self.used = Instant::now();
+        }
         if self.busy() && free < LEAST_DISK / 2 {
             self.tell(&Ask::Stop);
             self.note("disk_full", Value::Null);
@@ -2062,12 +2096,18 @@ fn start_packing(studio: &mut Studio) -> Answer<()> {
     Ok(())
 }
 
-/// Makes one encrypted file of a whole project. It waits among what comes in until it is fetched.
-/// The day in its name is the one where the person is.
-pub fn pack(studio: &Shared, id: &str, password: &str, day: &str, alive: &Alive) -> Answer<Value> {
+/// The file of a project, among what comes in.
+pub struct Packed {
+    pub file: PathBuf,
+    pub name: String,   // of the project
+    pub state: Vec<u8>, // the project as it lay on the disk at that moment
+    pub lost: usize,    // so many of its recordings were not on the disk any more
+}
+
+/// Makes one encrypted file of a whole project.
+pub fn pack_file(studio: &Shared, id: &str, password: &str, ticket: &str, go_on: pack::GoOn) -> Answer<Packed> {
     settle(studio);
-    let ticket = pack::ticket();
-    let (folder, project, target) = {
+    let (folder, project, state, target) = {
         let mut studio = lock(studio);
         let folder = studio.folder.join("projects").join(safe_id(id)?);
         let project = match &mut studio.current {
@@ -2083,21 +2123,30 @@ pub fn pack(studio: &Shared, id: &str, password: &str, day: &str, alive: &Alive)
         if pack::size(&folder) > studio.room() {
             return Err("disk_full");
         }
+        let state = std::fs::read(folder.join("project.json")).map_err(|_| "disk")?;
         start_packing(&mut studio)?;
-        if let Some((old, _)) = studio.packed.take() {
+        (folder, project, state, studio.incoming().join(ticket))
+    };
+    let result = pack::make(&folder, &project, password, &target, go_on);
+    lock(studio).packing = None;
+    result.map(|lost| Packed { file: target, name: project.name, state, lost })
+}
+
+/// The same for a person: it waits there until it is fetched. The day in its name is the one where the person is.
+pub fn pack(studio: &Shared, id: &str, password: &str, day: &str, alive: &Alive) -> Answer<Value> {
+    {
+        let mut studio = lock(studio);
+        if !studio.busy() && !studio.packs() && let Some((old, _)) = studio.packed.take() {
             let _ = std::fs::remove_file(studio.incoming().join(old));
         }
-        (folder, project, studio.incoming().join(&ticket))
-    };
-    let result = pack::make(&folder, &project, password, &target, &packing(studio, alive));
-    let mut studio = lock(studio);
-    studio.packing = None;
-    result?;
+    }
+    let ticket = pack::ticket();
+    let Packed { file, name: project, lost, .. } = pack_file(studio, id, password, &ticket, &packing(studio, alive))?;
     let day: String = day.chars().filter(|letter| letter.is_ascii_digit() || *letter == '-').take(10).collect();
-    let name = format!("{}.zip", format!("{} {day}", file_name(&project.name)).trim_end());
-    let size = std::fs::metadata(&target).map_or(0, |about| about.len());
-    studio.packed = Some((ticket.clone(), name.clone()));
-    Ok(json!({"file": ticket, "name": name, "size": size, "project": project.name}))
+    let name = format!("{}.zip", format!("{} {day}", file_name(&project)).trim_end());
+    let size = std::fs::metadata(&file).map_or(0, |about| about.len());
+    lock(studio).packed = Some((ticket.clone(), name.clone()));
+    Ok(json!({"file": ticket, "name": name, "size": size, "project": project, "lost": lost}))
 }
 
 /// Brings a project back from its file, beside whatever is there already.
