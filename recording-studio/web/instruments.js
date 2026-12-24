@@ -294,7 +294,7 @@ function instrumentPage() {
       h("div", { className: "strip" },
         !drums && part("section", "", () => [zonesOf(), built?.chosen, language], soundList),
         part("section", "", () => [chosenZone() && { ...chosenZone(), volume: 0, pan: 0 }, library?.items.length, hearing, language], soundPart),
-        part("section", "", () => [built?.instrument.name, whole.keys.kit, language], wholePart)))];
+        part("section", "", () => [built?.instrument.name, whole.keys.kit, zonesOf().length > 0, language], wholePart)))];
 }
 
 function chooseZone(index) {
@@ -373,7 +373,8 @@ function wholePart() {
     field(t("instrument_name"), h("input", { value: name, maxLength: 60, required: true, dir: "auto", onchange: ({ target }) => { const text = target.value.trim(); if (text) changeBuilt("name", (instrument) => { instrument.name = text; }); else target.value = name; } })),
     drums ? [check(t("kit_in_band"), whole.keys.kit === id, (on) => setKeys({ kit: on ? id : null })), h("p", { className: "muted" }, t("kit_in_band_help"))]
       : [timeKnob(t("built_attack"), "attack", 0, 2000, 0), timeKnob(t("built_release"), "release", 5, 5000, 150)],
-    h("div", { className: "actions" }, button(t("instrument_remove"), () => removeInstrument(built.instrument), "small danger", { symbol: "remove" }))];
+    h("div", { className: "actions" }, zonesOf().length > 0 && button(t("korg_file_open"), () => korgFile({ name: built.instrument.name, instrument: built.instrument }), "small", { symbol: "korg" }),
+      button(t("instrument_remove"), () => removeInstrument(built.instrument), "small danger", { symbol: "remove" }))];
 }
 
 // Before the keys of the song, which mean something else.

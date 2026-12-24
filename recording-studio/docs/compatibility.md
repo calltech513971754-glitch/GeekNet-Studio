@@ -32,6 +32,31 @@ International, Oriental and other regional versions, and the version of the oper
 | Pa5X: KORG's own tool turns a SET into a KST | says so and builds nothing |
 | Sticks are FAT16 or FAT32 | warns about a file above 4 GB |
 
+## Sounds of one's own
+
+An instrument, a drum kit or a sound of the library becomes a file that a KORG loads. All of these models take single sounds as WAV, KSF and AIFF, with 8 or 16 bits and from 11,025 to 48,000 frames in a second. The studio writes 16 bits, raises a lower rate, and cuts a longer sound with a short fade.
+
+| Model | One sound, in frames | Whole instrument (KMP) | SoundFont (SF2) | Where it says so |
+| --- | --- | --- | --- | --- |
+| Pa5X | not said | yes, one side in each file | yes, in stereo as well, since OS 1.3.1 | [New Features 1.3.1](https://cdn.korg.com/us/support/download/files/7591b72a556c8572139abfa7930be515.pdf), [specifications](https://www.korg.com/us/products/synthesizers/pa5x/specifications.php) |
+| Pa4X, Oriental, Musikant | 1,048,576 | yes | yes | [manual, page 472](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=472) and the next ones, [page 495](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=495) for the names of two sides |
+| Pa3X Le | not said | yes | yes | [manual, page 252](https://www.manualslib.com/manual/855081/Korg-Pa3xle.html?page=252) |
+| Pa2X Pro | 1,048,576 | yes | not named | [Advanced Edit](https://cdn.korg.com/us/support/download/files/74f4a94b3c0cbe12e4965e983393d74b.pdf) |
+| Pa1X | 524,288 | yes | not named | [manual, page 229](https://www.manualslib.com/manual/1146916/Korg-Pa1x.html?page=229) |
+| Pa1000 | 1,048,576 | yes | yes | [manual, page 468](https://www.manualslib.com/manual/1300117/Korg-Pa1000.html?page=468) |
+| Pa900 | 1,048,576 | yes | yes | [manual, page 246](https://www.manualslib.com/manual/837545/Korg-Pa-900.html?page=246) |
+| Pa800 | 1,048,576 | yes | not named | [Advanced Edit](https://cdn.korg.com/us/support/download/files/4ec419fed5c2247621b42ec46ddfc18d.pdf) |
+| Pa700, Oriental | not said | yes | yes | [specifications](https://www.korg.com/us/products/synthesizers/pa700/specifications.php): "Loads KORG, WAV, AIFF and SoundFont formats" |
+| Pa80 | 288,000 | no | no | [manual, page 146](https://www.manualslib.com/manual/831702/Korg-Pa-80.html?page=146) |
+| All others | not checked | not checked | not checked | |
+
+- No model imports a whole drum kit. For a kit the studio offers its sounds as WAV files first, with a list of their keys, and as a whole instrument second. That one plays on the keys as an ordinary sound.
+- A KMP lies beside a folder of its name with a KSF for every sound, which is how a Pa4X exports one. In stereo there are two of each. Their names end in "-L" and "-R", and for a Pa5X in "_L" and "_R".
+- A KMP says which keys a sound has, how high it is, and where it goes round. The level of a sound is in its samples. Its place between left and right is written, but KORG's description of the format calls that value unused, so it may be lost in mono. The attack and the release of the instrument are only in the SoundFont.
+- The layout of KMP and KSF is in the parameter manuals of the [Triton Studio](https://www.manualsdir.com/manuals/162161/korg-triton-studio.html?page=295), the [Triton Le](https://www.manualsdir.com/manuals/159492/korg-triton-le-electric-keyboard.html?page=257) and the [NAUTILUS](https://www.manualslib.com/manual/1942309/Korg-Nautilus-Series.html?page=949).
+
+What was checked without an instrument is in [qa.md](qa.md).
+
 ## Before anything is loaded
 
 1. On the KORG, save everything to a new SET on a USB stick.
@@ -42,4 +67,4 @@ International, Oriental and other regional versions, and the version of the oper
 
 ## Manuals
 
-From manualslib.com: 1354785 (Pa4X), 820702 and 523477 (Pa800), 688476 (Pa600), 828914 (Pa300), 855081 (Pa3X Le), 1300117 (Pa1000). The update guide of the Pa4X to version 2, from KORG.
+From manualslib.com: 1354785 (Pa4X), 820702 and 523477 (Pa800), 688476 (Pa600), 828914 (Pa300), 855081 (Pa3X Le), 1300117 (Pa1000), 837545 (Pa900), 1146916 (Pa1X), 831702 (Pa80). The update guide of the Pa4X to version 2, from KORG.

@@ -434,7 +434,7 @@ form { display: grid; gap: 14px; }
 /* The logo has a version with dark letters for the light themes. */
 :is([data-theme=clean], [data-theme=light]) .on-dark, :root:not([data-theme=clean], [data-theme=light]) .on-light { display: none !important; }
 .guide { max-width: 72ch; display: grid; gap: 18px; font-size: 1.07rem; line-height: 1.65; }
-.guide ol { margin: 0; padding-inline-start: 1.4em; display: grid; gap: 6px; }
+:is(.guide, dialog) ol { margin: 0; padding-inline-start: 1.4em; display: grid; gap: 6px; }
 kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; background: var(--field); font: 600 .86rem/1.6 Heebo, sans-serif; text-align: center; direction: ltr; }
 #toast { position: fixed; bottom: 5.6rem; inset-inline-end: 20px; max-width: min(360px, calc(100vw - 40px)); padding: 11px 18px; background: var(--solid); color: var(--ink); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 36px rgb(0 0 0 / .5); font-size: .93rem; font-weight: 500; z-index: 9; }
 #toast:empty { display: none; }

@@ -10,6 +10,7 @@ import sys
 import time
 import unittest
 import wave
+import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -41,6 +42,16 @@ def marks(data):
             return words[3] * 100 + round(words[4] / 2 ** 32 * 100), (words[11], words[12] + 1) if words[7] else None
         at += 8 + size + size % 2
     return None
+
+
+def chunks(data, order):
+    """The parts of a file by their names. order: which end of a number comes first."""
+    at, found = 0, {}
+    while at < len(data):
+        size = int.from_bytes(data[at + 4:at + 8], order)
+        found[data[at:at + 4].decode()] = data[at + 8:at + 8 + size]
+        at += 8 + size
+    return found
 
 
 def pitch(samples, rate):
@@ -317,6 +328,70 @@ class Instruments(unittest.TestCase):
         self.assertEqual(len(list((self.studio.data / "library").glob("instruments.*.damaged"))), 1)
 
     refused = Samples.refused
+
+    def test_a_korg_gets_the_sounds_as_files(self):
+        """Read here by the descriptions of KORG and Creative, as another program would read them."""
+        client = self.client
+        low, high, drum = self.add("עוד A3", 220, 1.0), self.add("עוד A4", 440, 1.0, channels=2), self.add("דום", 90, 0.5, fade=6)
+        oud = self.keep("העוד של סבא", [{"sound": low, "name": "עוד A3", "low": 45, "high": 62, "pitch": 5710}, {"sound": high, "name": "עוד A4", "low": 63, "high": 80, "pitch": 6900, "volume": -6}])
+        kit = self.keep("Darbuka", [{"sound": drum, "name": "דום", "low": 36, "high": 36, "stroke": 0}], drums=True)
+        file = lambda what, **more: client.get(f"instruments/{what['id']}/file", **{"name": "Oud Saba", "model": "pa4x", **more})
+        unzip = lambda data: (lambda zip: {name: zip.read(name) for name in zip.namelist()})(zipfile.ZipFile(io.BytesIO(data)))
+        self.assertEqual(client.get(f"instruments/{oud['id']}"), {"sounds": 2, "missing": 0, "stereo": 1, "frames": [44100, 44100]})
+        self.assertEqual(client.post("korg", {"do": "name", "name": oud["name"]}), {"name": "haod shl sba"})
+
+        # The whole instrument, as it goes into a KORG with one import.
+        files = unzip(file(oud, **{"as": "kmp"}))
+        self.assertEqual(sorted(files), ["OUD_SABA.KMP", "OUD_SABA/OUD00000.KSF", "OUD_SABA/OUD00001.KSF", "OUD_SABA/OUD00002.KSF"])
+        about = chunks(files["OUD_SABA.KMP"], "big")
+        rows = [struct.unpack(">BBbbBb12s", about["RLP1"][at:at + 18]) for at in range(0, len(about["RLP1"]), 18)]
+        self.assertEqual((about["MSP1"], rows), (b"Oud Saba        \x03\x01", [(44, 44, 0, 0, 64, 0, b"OUD00000.KSF"), (57, 62, -10, 0, 64, 0, b"OUD00001.KSF"), (69, 80, 0, 0, 64, 0, b"OUD00002.KSF")]))
+        loud = []
+        for number, cents in ((1, 5700), (2, 6900)):
+            sound = chunks(files[f"OUD_SABA/OUD0000{number}.KSF"], "big")["SMD1"]
+            rate, _, sides, bits, frames = struct.unpack(">IHBBI", sound[:12])
+            samples = array.array("h", sound[12:])
+            samples.byteswap()
+            self.assertEqual((rate, sides, bits, frames, len(samples)), (44100, 1, 16, 44100, 44100))
+            self.assertAlmostEqual(pitch(samples[2000:30000], rate), cents, delta=1)
+            loud.append(max(samples))
+        self.assertAlmostEqual(loud[1] / loud[0], 0.501, delta=0.01)
+        # In stereo there are two of them, and a Pa5X knows them by other ends than the ones before it.
+        self.assertEqual([sorted(name for name in unzip(file(oud, stereo="true", model=model, **{"as": "kmp"})) if name.endswith(".KMP")) for model in ("pa4x", "pa5x")], [["OUD_SA-L.KMP", "OUD_SA-R.KMP"], ["OUD_SA_L.KMP", "OUD_SA_R.KMP"]])
+
+        font = file(oud, **{"as": "sf2"})
+        self.assertEqual((font[:4], int.from_bytes(font[4:8], "little"), font[8:12]), (b"RIFF", len(font) - 8, b"sfbk"))
+        self.assertIn(b"Oud Saba\0", font)
+
+        files = unzip(file(kit, name="Darbuka", **{"as": "wav"}))
+        self.assertEqual(sorted(files), ["Darbuka/036 C2 dom.wav", "Darbuka/KEYS.txt"])
+        with wave.open(io.BytesIO(files["Darbuka/036 C2 dom.wav"])) as sound:
+            self.assertEqual((sound.getnchannels(), sound.getsampwidth(), sound.getframerate(), sound.getnframes()), (1, 2, 44100, 22050))
+        self.assertEqual(marks(files["Darbuka/036 C2 dom.wav"]), (3600, None))
+        self.assertIn("36 C2", files["Darbuka/KEYS.txt"].decode())
+
+        # One sound, as it was shaped. A Pa80 takes 288,000 frames of it, and its end is quiet there.
+        long = self.add("נאי", 440, 7.0)
+        one = lambda model: client.post(f"sample/{long}", {"do": "korg", "shape": {"start": 0, "end": 308700, "pitch": 6900}, "name": "Nay", "model": model})
+        for model, frames in (("pa4x", 308700), ("pa80", 288000)):
+            with wave.open(io.BytesIO(one(model))) as sound:
+                self.assertEqual((sound.getsampwidth(), sound.getframerate(), sound.getnframes()), (2, 44100, frames), model)
+        self.assertEqual(marks(one("pa80")), (6900, None))
+
+        def refused(code, ask):
+            with self.assertRaises(Refused) as found:
+                ask()
+            self.assertEqual(found.exception.code, code)
+        for name in ("", "עוד", " x", "../x", "a/b", "12345678901234567"):
+            refused("bad_korg_name", lambda name=name: file(oud, name=name, **{"as": "kmp"}))
+        refused("bad_request", lambda: file(oud, model="dx7", **{"as": "kmp"}))
+        refused("not_found", lambda: file({"id": "0123456789ab"}, **{"as": "kmp"}))
+        empty = self.keep("ריק", [{"sound": "0123456789ab"}])
+        self.assertEqual(client.get(f"instruments/{empty['id']}")["missing"], 1)
+        refused("no_sounds", lambda: file(empty, **{"as": "sf2"}))
+        # Nothing of all this stays on the disk, and everybody can see who took what.
+        self.assertEqual(list((self.studio.data / "incoming").iterdir()), [])
+        self.assertEqual([row["more"] for row in client.get("activity")["activity"] if row["what"] == "downloaded"][-1], "Oud Saba.zip")
 
 
 def tone24(hertz, seconds):

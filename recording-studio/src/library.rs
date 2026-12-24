@@ -143,7 +143,7 @@ impl Library {
         if size == 0 {
             return Err("bad_sound");
         }
-        let (seconds, rate) = if sound { files::measure(open()?, &ending)? } else { (None, None) };
+        let (seconds, rate, _) = if sound { files::measure(open()?, &ending)? } else { (None, None, 0) };
         let kind = match ending.as_str() {
             "mid" | "midi" => "midi",
             "sty" => "style",
@@ -316,7 +316,7 @@ mod tests {
         use crate::instruments::Zone;
         let folder = std::env::temp_dir().join(format!("library-{}", random(4)));
         let mut library = Library::load(&folder).unwrap();
-        let mut add = |library: &mut Library, seconds: usize, level: f32, name: &str| library.add(&sound(&folder, seconds, level), Item { seconds: Some(seconds as f64), ..Library::look(&sound(&folder, seconds, level), name).unwrap() }).unwrap();
+        let add = |library: &mut Library, seconds: usize, level: f32, name: &str| library.add(&sound(&folder, seconds, level), Item { seconds: Some(seconds as f64), ..Library::look(&sound(&folder, seconds, level), name).unwrap() }).unwrap();
         let (one, two, long) = (add(&mut library, 1, 0.5, "a.wav"), add(&mut library, 1, 0.2, "b.wav"), add(&mut library, 121, 0.1, "c.wav"));
         let zone = |item: &Item, low: u8, high: u8| Zone { sound: item.id.clone(), low, high, pitch: 6000, ..Zone::default() };
         let new = Instrument { name: " עוד של אבי ".into(), zones: vec![zone(&one, 0, 60), zone(&two, 61, 127)], ..Instrument::default() };

@@ -186,6 +186,59 @@ function korgBuild() {
 }
 const korgNote = (note, model) => [t(`korg_note_${note.code}`, note.set ?? modelName(model)), note.files?.length > 0 && note.files.length < 30 && h("span", { className: "muted" }, " ", ltr(note.files.join(", ")))];
 
+// ---------------------------------------------------------------- sounds and instruments as files
+
+/** The files that a model takes, the best one first. No model imports a drum kit, so its sounds go there one by one. A
+    model whose manual was not read is offered all of them. */
+function korgKinds(model, drums) {
+  const takes = korg.models.find(({ id }) => id === model)?.samples;
+  return (drums ? ["wav", "kmp", "sf2"] : ["kmp", "sf2", "wav"]).filter((kind) => kind === "wav" || !takes || takes[kind]);
+}
+
+/** What is done with the file on the instrument, in the words of KORG's manuals. */
+const korgSteps = (model, kind, { drums, one, stereo }) => [
+  one || kind === "sf2" ? "copy" : `unpack_${kind}`, model === "pa5x" ? "open_pa5x" : "open",
+  kind !== "wav" ? model === "pa5x" ? "import_pa5x" : "import" : one ? "load" : model === "pa5x" ? drums ? "folder_drums" : "folder" : "load_all",
+  kind === "kmp" && stereo && "both", kind === "wav" && !drums && !one && "zones",
+  one ? "use" : `${kind === "wav" && drums ? "kit" : "sound"}${model === "pa5x" ? "_pa5x" : ""}`,
+].filter(Boolean).map((step) => t(`korg_step_${step}`));
+
+/** Makes a file for a KORG. instrument: a whole one. Otherwise it is one sound: its id, its shape, and how long it is. */
+async function korgFile({ name, instrument = null, sound = null }) {
+  const [short, look] = await Promise.all([korgDo("name", { name }), instrument && ask(`instruments/${instrument.id}`), korg || readKorg()]).catch((error) => { toast(error.message); return []; });
+  if (!short || !korg) return;
+  const drums = Boolean(instrument?.drums), one = Boolean(sound), { frames, stereo, missing } = look ?? { frames: [sound.frames], stereo: 0, missing: 0 };
+  const kept = localStorage.getItem("korg-model"), chosen = { model: kept === "" || korg.models.some(({ id }) => id === kept) ? kept : "pa4x", kind: null, stereo: false };
+  const kinds = () => one ? ["wav"] : korgKinds(chosen.model, drums), kind = () => kinds().includes(chosen.kind) ? chosen.kind : kinds()[0];
+  const change = (more) => { Object.assign(chosen, more); state.textContent = ""; refresh(); };
+  const state = h("p", { className: "muted", role: "status" });
+  dialog(t("korg_file_title", name), [
+    form([
+      h("div", { className: "columns" },
+        field(t("model"), choice(t("model"), [...korg.models.map((model) => [model.id, model.name]), ["", t("korg_file_other")]], chosen.model, (model) => { localStorage.setItem("korg-model", model); change({ model }); })),
+        field(t("korg_file_name"), h("input", { name: "name", className: "ltr", required: true, maxLength: 16, pattern: "[A-Za-z0-9 _\\-]*[A-Za-z0-9][A-Za-z0-9 _\\-]*", title: t("korg_file_name_help"), value: short.name, autocomplete: "off", spellcheck: false }), t("korg_file_name_help"))),
+      part("div", "part", () => [chosen, language], () => {
+        const takes = korg.models.find(({ id }) => id === chosen.model)?.samples, most = takes?.frames || 1048576, long = frames.filter((count) => count > most).length;
+        return [!one && field(t("korg_file_kind"), choice(t("korg_file_kind"), kinds().map((kind) => [kind, t(`korg_kind_${kind}`)]), kind(), (kind) => change({ kind })), t(`korg_kind_${kind()}_${drums ? "kit" : "help"}`)),
+          stereo > 0 && kind() !== "wav" && h("div", {}, check(t("korg_file_stereo", stereo), chosen.stereo, (stereo) => change({ stereo })), h("p", { className: "muted" }, t("korg_file_stereo_help"))),
+          h("p", { className: "muted" }, takes ? t("korg_file_manual", modelName(chosen.model)) : t("korg_file_no_manual")),
+          long > 0 && h("p", {}, h("span", { className: "lamp wait" }, t(one ? "korg_file_long_one" : "korg_file_long", one ? korgSeconds(most) : long), !one && [" ", t("korg_file_cut", korgSeconds(most))])),
+          missing > 0 && h("p", {}, h("span", { className: "lamp wait" }, t("korg_file_missing", missing)))];
+      }),
+    ], t("korg_file_make"), async (data) => {
+      const as = kind(), name = data.get("name").trim().replace(/ +/g, " "), file = `${name}.${one ? "wav" : as === "sf2" ? "sf2" : "zip"}`;
+      state.textContent = t("korg_file_works");
+      try {
+        if (one) await keepFile(`sample/${sound.id}`, file, { do: "korg", shape: sound.shape, name, model: chosen.model });
+        else await keepFile(`instruments/${instrument.id}/file?${new URLSearchParams({ as, name, model: chosen.model, stereo: chosen.stereo && as !== "wav" })}`, file);
+        state.textContent = t("korg_file_ready", file);
+      } catch (error) { state.textContent = ""; throw error; }
+    }), state,
+    part("div", "part", () => [chosen, language], () => [h("h3", {}, t("korg_import_title")), h("ol", {}, korgSteps(chosen.model, kind(), { drums, one, stereo: chosen.stereo }).map((line) => h("li", {}, line))), h("p", { className: "muted" }, t("korg_file_source"))])]);
+}
+/** How long so many frames are, at the highest rate that a KORG takes. */
+const korgSeconds = (frames) => (frames / 48000).toFixed(1);
+
 // ---------------------------------------------------------------- rhythms, models and links
 
 const korgRhythms = () => [h("h2", {}, t("korg_styles")), h("p", {}, t("korg_styles_help")),
@@ -193,8 +246,9 @@ const korgRhythms = () => [h("h2", {}, t("korg_styles")), h("p", {}, t("korg_sty
   h("h3", {}, t("korg_import_title")), h("ol", {}, t("korg_import_steps").split("\n").map((line) => h("li", {}, line))), h("p", { className: "muted" }, t("korg_import_models"))];
 
 const korgModels = () => [h("h2", {}, t("korg_models")), h("p", {}, t("korg_models_help")),
-  part("div", "list scroll-x", () => korg?.models, () => h("table", { className: "data" }, h("thead", {}, h("tr", {}, ["model", "model_format", "model_backup", "model_build", "model_rhythm", "model_real"].map((name) => h("th", { scope: "col" }, t(name))))),
-    h("tbody", {}, (korg?.models ?? []).map((model) => h("tr", {}, h("td", {}, h("b", {}, ltr(model.name))), h("td", {}, ltr(model.set)), h("td", {}, t("model_yes")), h("td", {}, t(model.set !== "SET" ? "model_no" : model.manual ? "model_manual" : "model_no_manual")), h("td", {}, t(model.import ? "model_manual" : "model_no_manual")), h("td", {}, h("span", { className: `lamp ${model.tested ? "good" : "wait"}` }, t(model.tested ? "model_tested" : "model_not_tested"))))))))];
+  part("div", "list scroll-x", () => korg?.models, () => h("table", { className: "data" }, h("thead", {}, h("tr", {}, ["model", "model_format", "model_backup", "model_build", "model_rhythm", "model_samples", "model_real"].map((name) => h("th", { scope: "col" }, t(name))))),
+    h("tbody", {}, (korg?.models ?? []).map((model) => h("tr", {}, h("td", {}, h("b", {}, ltr(model.name))), h("td", {}, ltr(model.set)), h("td", {}, t("model_yes")), h("td", {}, t(model.set !== "SET" ? "model_no" : model.manual ? "model_manual" : "model_no_manual")), h("td", {}, t(model.import ? "model_manual" : "model_no_manual")),
+      h("td", {}, model.samples ? ltr(["WAV", model.samples.kmp && "KMP", model.samples.sf2 && "SF2"].filter(Boolean).join(" · ")) : t("model_no_manual")), h("td", {}, h("span", { className: `lamp ${model.tested ? "good" : "wait"}` }, t(model.tested ? "model_tested" : "model_not_tested"))))))))];
 
 const LINKS = [["https://www.korg.com/us/features/arrangers/bonusware/", "link_bonusware"], ["https://www.korg.com/us/support/download/", "link_support"], ["https://shop.korg.com/PA", "link_shop"], ["https://www.korg.com/us/products/synthesizers/pa5x/", "link_pa5x"]];
 const korgLinks = () => [h("h2", {}, t("korg_links")), h("p", {}, t("links_help")), h("ul", { className: "list" }, LINKS.map(([address, name]) => h("li", {}, h("div", { className: "what" }, h("b", {}, t(name)), ltr(address.replace("https://", ""))), h("a", { className: "button small", href: address, target: "_blank", rel: "noopener noreferrer" }, icon("link"), t("link_open")))))];

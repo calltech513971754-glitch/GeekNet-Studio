@@ -8,6 +8,7 @@ mod disk;
 mod dsp;
 mod engine;
 mod files;
+mod formats;
 mod instruments;
 mod korg;
 mod library;

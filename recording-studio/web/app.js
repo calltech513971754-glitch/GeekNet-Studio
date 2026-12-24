@@ -67,6 +67,15 @@ const choice = (label, list, selected, onchange, more = {}) =>
   h("select", { "aria-label": label, onchange: (event) => onchange(event.target.value), ...more }, options(list, selected));
 const ltr = (text) => h("bdi", { className: "ltr" }, text);
 
+/** Asks for a file that the studio makes at this moment, and lets the browser keep it. */
+async function keepFile(path, name, body) {
+  const response = await fetch(`/api/${path}`, body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => { throw new Error(t("connection_lost")); });
+  if (!response.ok) throw new Error(problem((await response.json().catch(() => ({}))).error ?? "internal"));
+  const address = URL.createObjectURL(await response.blob());
+  h("a", { href: address, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(address), 10000);
+}
+
 let toastTimer;
 function toast(message) {
   const box = document.getElementById("toast");

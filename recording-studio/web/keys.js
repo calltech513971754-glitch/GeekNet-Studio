@@ -265,11 +265,5 @@ async function readRhythm(name, data) {
 
 /** A file for "Import SMF" on the instrument. */
 async function saveRhythm(style) {
-  try {
-    const response = await fetch("/api/rhythm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ do: "write", style }) });
-    if (!response.ok) throw new Error(problem((await response.json()).error));
-    const address = URL.createObjectURL(await response.blob());
-    h("a", { href: address, download: `${styleName(style)}.mid` }).click();
-    setTimeout(() => URL.revokeObjectURL(address), 10000);
-  } catch (error) { toast(error.message); }
+  try { await keepFile("rhythm", `${styleName(style)}.mid`, { do: "write", style }); } catch (error) { toast(error.message); }
 }

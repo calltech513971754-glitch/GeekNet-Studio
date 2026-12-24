@@ -313,7 +313,14 @@ function sampleKeeping() {
   const title = h("h3", {}, t("sample_keep"));
   if (!shaped.sound) return title;
   return [title, h("form", { className: "part", onsubmit: (event) => { event.preventDefault(); keepSample(); } }, field(t("sample_name"), h("input", { value: shaped.name, maxLength: 100, required: true, dir: "auto", oninput: (event) => { shaped.name = event.target.value; } })),
-    h("div", { className: "actions again" }, h("button", { type: "submit", disabled: Boolean(shaped.busy) }, t("sample_save")))), h("p", { className: "muted" }, t("sample_safe"))];
+    h("div", { className: "actions again" }, h("button", { type: "submit", disabled: Boolean(shaped.busy) }, t("sample_save")))), h("p", { className: "muted" }, t("sample_safe")),
+    h("div", { className: "actions" }, button(t("korg_file_open"), sampleForKorg, "small", { symbol: "korg", disabled: Boolean(shaped.busy) }))];
+}
+
+/** As it sounds now, as a file for a KORG. It does not have to be kept in the library for that. */
+function sampleForKorg() {
+  const { item, shape, name } = shaped;
+  korgFile({ name: name.trim() || item.about.name, sound: { id: item.id, shape, frames: Math.round((heardEnd() - shape.start) / 2 ** (shape.cents / 1200)) } });
 }
 
 // ---------------------------------------------------------------- the picture

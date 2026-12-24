@@ -62,7 +62,7 @@ pub fn open(path: &Path) -> Result<(Sound, Marks), &'static str> {
 }
 
 /// So many frames from a place on, at another speed.
-fn at_speed(side: &[f32], from: usize, step: f64, count: usize) -> Vec<f32> {
+pub fn at_speed(side: &[f32], from: usize, step: f64, count: usize) -> Vec<f32> {
     if step == 1.0 {
         return side[from..from + count].to_vec();
     }

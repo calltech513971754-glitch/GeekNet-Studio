@@ -72,12 +72,12 @@ fn open(source: File, extension: &str) -> Result<Box<dyn FormatReader>, &'static
     Ok(symphonia::default::get_probe().format(&hint, stream, &options, &MetadataOptions::default()).map_err(|_| "bad_sound")?.format)
 }
 
-/// How long a sound file is, as far as it says so itself, and its sample rate.
-pub fn measure(source: File, extension: &str) -> Result<(Option<f64>, Option<u32>), &'static str> {
+/// How long a sound file is, as far as it says so itself, its sample rate, and how many sides it has.
+pub fn measure(source: File, extension: &str) -> Result<(Option<f64>, Option<u32>, usize), &'static str> {
     let format = open(source, extension)?;
     let about = &format.tracks().iter().find(|track| track.codec_params.codec != CODEC_TYPE_NULL).ok_or("bad_sound")?.codec_params;
     let seconds = about.n_frames.zip(about.sample_rate).map(|(frames, rate)| frames as f64 / rate.max(1) as f64);
-    Ok((seconds.filter(|seconds| seconds.is_finite()), about.sample_rate))
+    Ok((seconds.filter(|seconds| seconds.is_finite()), about.sample_rate, about.channels.map_or(1, |channels| channels.count())))
 }
 
 /// Reads a sound file from its beginning to its end. take is given the sample rate, the number of channels and a piece

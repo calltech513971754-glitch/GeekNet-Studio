@@ -6,8 +6,9 @@ use crate::card;
 use crate::disk;
 use crate::engine::Touch;
 use crate::files::Sound;
-use crate::korg::{self, Korg, Plan};
+use crate::formats::{self, Format, How};
 use crate::instruments::Instrument;
+use crate::korg::{self, Korg, Plan};
 use crate::library::{self, Library};
 use crate::sample::{self, Shape};
 use crate::studio::{self, Act, Shared, lock};
@@ -85,6 +86,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/library", get(library_list).post(library_do))
         .route("/api/library/{id}", get(library_file))
         .route("/api/instruments", get(instruments))
+        .route("/api/instruments/{id}", get(instrument_look))
+        .route("/api/instruments/{id}/file", get(instrument_file))
         .route("/api/sample/{id}", get(sample_open).post(sample_do))
         .route("/api/library-file", post(library_add).layer(DefaultBodyLimit::disable()))
         .route("/api/pack", post(pack))
@@ -749,6 +752,59 @@ async fn instruments(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
     reply(work(move || Ok(sounds(&app).instruments())).await?)
 }
 
+/// What the file of an instrument for a KORG will hold.
+async fn instrument_look(State(app): State<Arc<App>>, headers: HeaderMap, Part(id): Part<String>) -> Reply {
+    signed_in(&app, &headers, Role::Engineer)?;
+    reply(
+        work(move || {
+            let own = sounds(&app).own(&id).ok_or("not_found")?;
+            Ok(formats::look(&own))
+        })
+        .await?,
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForKorg {
+    r#as: Format,
+    name: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    stereo: bool,
+}
+
+async fn instrument_file(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, Part(id): Part<String>, Query(asked): Query<ForKorg>) -> Reply {
+    let (user, from) = (signed_in(&app, &headers, Role::Engineer)?, address(&from));
+    let (path, name) = work(move || {
+        let own = sounds(&app).own(&id).ok_or("not_found")?;
+        let ForKorg { r#as: format, name, model, stereo } = asked;
+        if !formats::valid_name(&name) {
+            return Err("bad_korg_name");
+        }
+        let (target, room) = {
+            let studio = lock(&app.studio);
+            (studio.incoming().join(disk::random(12)), studio.room())
+        };
+        // Two sides of 16 bits.
+        if formats::look(&own).frames.iter().sum::<u64>() * 4 > room {
+            return Err("disk_full");
+        }
+        let (most, ends) = korg::limits(&model)?;
+        let how = How { format, name, stereo, most, ends };
+        formats::write(&own, &how, &target)?;
+        let name = format!("{}.{}", how.name, format.ending());
+        app.activity.add(&user.name, &from, "downloaded", json!(name));
+        Ok((target, name))
+    })
+    .await?;
+    let reply = send(path.clone(), &name, &headers).await;
+    // It is open already; the disk forgets it when the last byte was sent.
+    let _ = tokio::fs::remove_file(path).await;
+    reply
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 enum LibraryDo {
@@ -907,6 +963,8 @@ enum SampleDo {
     Pitch { shape: Shape },
     /// As a new sound of the library, beside the one that it was made of.
     Keep { shape: Shape, name: String },
+    /// As a WAV file for a KORG.
+    Korg { shape: Shape, name: String, model: String },
 }
 
 async fn sample_do(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, Part(id): Part<String>, body: Bytes) -> Reply {
@@ -914,7 +972,7 @@ async fn sample_do(State(app): State<Arc<App>>, from: Where, headers: HeaderMap,
     work(move || {
         let (opened, item) = opened(&app, &id)?;
         let sound = &opened.sound;
-        let (SampleDo::Hear { shape } | SampleDo::Round { shape } | SampleDo::Pitch { shape } | SampleDo::Keep { shape, .. }) = &asked;
+        let (SampleDo::Hear { shape } | SampleDo::Round { shape } | SampleDo::Pitch { shape } | SampleDo::Keep { shape, .. } | SampleDo::Korg { shape, .. }) = &asked;
         if !shape.valid(sound.frames()) {
             return Err("bad_request");
         }
@@ -929,6 +987,15 @@ async fn sample_do(State(app): State<Arc<App>>, from: Where, headers: HeaderMap,
             SampleDo::Hear { shape } => {
                 let (made, marks) = sample::render(sound, shape);
                 ([(header::CONTENT_TYPE, "audio/wav")], crate::wav::file(&made.sides, made.rate, 24, &marks)).into_response()
+            }
+            SampleDo::Korg { shape, name, model } => {
+                if !formats::valid_name(name) {
+                    return Err("bad_korg_name");
+                }
+                let (made, marks) = sample::render(sound, shape);
+                let data = formats::one(made, marks, korg::limits(model)?.0);
+                app.activity.add(&user.name, &from, "downloaded", json!(format!("{name}.wav")));
+                ([(header::CONTENT_TYPE, "audio/wav")], data).into_response()
             }
             SampleDo::Keep { shape, name } => {
                 let (made, marks) = sample::render(sound, shape);
@@ -981,6 +1048,8 @@ enum KorgDo {
     Check { id: String, model: String },
     Preview { plan: Plan },
     Make { plan: Plan },
+    /// A name in the letters that a KORG can show.
+    Name { name: String },
 }
 
 async fn korg_do(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body: Bytes) -> Reply {
@@ -1020,6 +1089,7 @@ async fn korg_do(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, b
             KorgDo::Compare { one, two } => korg.compare(&one, &two)?,
             KorgDo::Check { id, model } => json!({"notes": korg.check(&id, &model)?}),
             KorgDo::Preview { plan } => korg.preview(&plan)?,
+            KorgDo::Name { name } => json!({"name": formats::latin(&name, 16)}),
             KorgDo::Make { plan } => {
                 let about = korg.make(&plan, room)?;
                 note("korg_made", &about.name);
