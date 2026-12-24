@@ -514,8 +514,10 @@ pub mod tests {
             let _ = std::fs::remove_dir_all(&folder);
             let program = if cfg!(target_os = "macos") { folder.join("test.clap/Contents/MacOS/test") } else { folder.join("test.clap") };
             std::fs::create_dir_all(program.parent().unwrap()).unwrap();
-            let built = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("examples");
-            std::fs::copy(built.join(format!("libtestplug.{}", if cfg!(target_os = "macos") { "dylib" } else { "so" })), &program).expect("cargo build --example testplug");
+            // Where cargo puts the tests changes with its versions, but the examples always lie in a folder above them.
+            let (tests, name) = (std::env::current_exe().unwrap(), format!("libtestplug.{}", if cfg!(target_os = "macos") { "dylib" } else { "so" }));
+            let built = tests.ancestors().map(|folder| folder.join("examples").join(&name)).find(|file| file.exists());
+            std::fs::copy(built.expect("cargo build --example testplug"), &program).unwrap();
             if cfg!(target_os = "macos") {
                 let about = r#"<plist version="1.0"><dict><key>CFBundleExecutable</key><string>test</string><key>CFBundleIdentifier</key><string>geeknet.test</string><key>CFBundlePackageType</key><string>BNDL</string></dict></plist>"#;
                 std::fs::write(folder.join("test.clap/Contents/Info.plist"), about).unwrap();
