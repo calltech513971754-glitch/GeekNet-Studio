@@ -32,6 +32,7 @@ mod rack;
 mod rack;
 mod sample;
 mod server;
+mod shelf;
 mod smf;
 mod studio;
 mod tape;
@@ -44,7 +45,7 @@ mod wav;
 mod wire;
 
 use crate::server::{App, VERSION, router};
-use crate::studio::{Studio, lock, run_engine};
+use crate::studio::{Studio, lock, run_engine, run_shelf};
 use crate::users::{Role, Users};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -267,6 +268,7 @@ fn run(folder: &Path, open: bool) -> Result<(), Box<dyn Error>> {
     });
     server::furnish(&app);
     run_engine(&studio, std::env::current_exe()?);
+    run_shelf(&studio, std::env::current_exe()?);
     look_after(&studio, folder);
     let tls = if net.network { Some(certificate(folder, &names)?) } else { None };
     if open {

@@ -6,6 +6,7 @@ that exists only for tests. Standard library only.
 PROGRAM=file names the program; otherwise it is the one that cargo built. Nothing here contacts another computer."""
 
 import array
+import atexit
 import io
 import json
 import math
@@ -39,7 +40,9 @@ class Studio:
     def __init__(self, port, network=False, faster=FASTER):
         self.folder = Path(tempfile.mkdtemp(prefix="geeknet-whole-"))
         self.port, self.network = port, network
-        self.settings = {**os.environ, "GEEKNET_RECORDING_DATA": str(self.folder / "data"), "GEEKNET_TEST_CARD": str(faster)}
+        self.plugs = self.folder / "plugs"      # the only plug-ins that it knows, whatever is installed on this computer
+        self.plugs.mkdir()
+        self.settings = {**os.environ, "GEEKNET_RECORDING_DATA": str(self.data), "GEEKNET_TEST_CARD": str(faster), "GEEKNET_PLUG_FOLDERS": str(self.plugs)}
         self.run("port", str(port))
         self.run("network", "on" if network else "off")
         self.start()
@@ -55,6 +58,7 @@ class Studio:
         self.output = open(self.folder / "output.txt", "ab+")       # noqa: SIM115, it lives as long as the program
         begin = self.output.seek(0, os.SEEK_END)
         self.process = subprocess.Popen([PROGRAM, "run"], env=self.settings, stdout=self.output, stderr=subprocess.STDOUT, start_new_session=True)
+        atexit.register(lambda process=self.process: process.poll() is None and process.kill())     # when somebody stops the tests
         self.client = Client(f"{'https' if self.network else 'http'}://127.0.0.1:{self.port}")
         end = time.monotonic() + 20
         while True:

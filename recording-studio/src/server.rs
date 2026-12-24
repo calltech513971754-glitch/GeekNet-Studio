@@ -69,6 +69,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/live", get(live))
         .route("/api/do", post(act))
         .route("/api/projects", get(projects))
+        .route("/api/plugs", get(plugs))
+        .route("/api/plugs/{id}", get(plug))
         .route("/api/exports", get(exports))
         .route("/api/levels", get(levels))
         .route("/api/exports/{file}", get(export))
@@ -376,6 +378,20 @@ async fn state(State(app): State<Arc<App>>, headers: HeaderMap, Query(seen): Que
     reply(state)
 }
 
+/// Every plug-in that is installed, also those that do not work, with the reason.
+async fn plugs(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
+    signed_in(&app, &headers, Role::Engineer)?;
+    let shelf = lock(&app.studio).shelf();
+    reply(shelf.list())
+}
+
+/// The knobs of one in the open project.
+async fn plug(State(app): State<Arc<App>>, headers: HeaderMap, Part(id): Part<u32>) -> Reply {
+    signed_in(&app, &headers, Role::Preview)?;
+    let knobs = lock(&app.studio).knobs(id).map_err(wrong)?;
+    reply(knobs)
+}
+
 async fn projects(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
     signed_in(&app, &headers, Role::Preview)?;
     reply(json!({"projects": work(move || Ok(studio::projects(&app.studio))).await?}))
@@ -392,7 +408,7 @@ async fn act(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body:
         let (noted, keys) = (act.noted(), matches!(act, Act::Keys { .. }));
         let answer = match act {
             Act::Export { stems, format, peak } => studio::export(&app.studio, stems, format, peak).map(|_| Value::Null),
-            act => lock(&app.studio).act(act),
+            act => studio::perform(&app.studio, act),
         }?;
         if keys {
             furnish(&app);

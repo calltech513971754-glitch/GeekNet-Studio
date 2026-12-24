@@ -216,6 +216,16 @@ impl Racks {
     /// What the song needs. What is there already stays, and is only told what is new.
     pub fn want(&mut self, mut chains: Vec<Fit>) {
         chains.retain(|fit| !fit.plugs.is_empty());
+        if chains.first().map(|fit| &fit.states) != self.wanted.first().map(|fit| &fit.states) {
+            // Another project, where the same numbers belong to others.
+            (self.out, self.falls) = (vec![], vec![]);
+        }
+        for plug in chains.iter_mut().flat_map(|fit| &mut fit.plugs) {
+            // As long as nobody changed its settings from outside, what it said itself is newer than what the song has.
+            if let Some(known) = self.wanted.iter().flat_map(|fit| &fit.plugs).find(|known| (known.id, known.serial) == (plug.id, plug.serial)) {
+                plug.state = known.state.clone();
+            }
+        }
         self.out.retain(|id| chains.iter().flat_map(|fit| &fit.plugs).any(|plug| plug.id == *id));
         self.wanted = chains;
         self.fill();
@@ -268,6 +278,12 @@ impl Racks {
     /// The song got faster or slower.
     pub fn tempo(&mut self, tempo: f64) {
         self.wanted.iter_mut().for_each(|fit| fit.tempo = tempo);
+        self.fill();
+    }
+
+    /// One is heard or not, also in the middle of a recording: it stays as late as it was.
+    pub fn switch(&mut self, plug: u32, on: bool) {
+        self.wanted.iter_mut().flat_map(|fit| &mut fit.plugs).filter(|fitted| fitted.id == plug).for_each(|fitted| fitted.on = on);
         self.fill();
     }
 
@@ -801,7 +817,7 @@ pub mod tests {
         card.racks.want(vec![card.shelf.fit(plugs)]);
         let ready = card.until("plug_ready");
         let errors: Vec<_> = ready["plugs"].as_array().unwrap().iter().map(|plug| plug["error"].as_str().unwrap_or("")).collect();
-        assert_eq!(errors, ["", "plug_not_there", "plug_no_file", "plug_no_file"]);
+        assert_eq!(errors, ["", "plug_not_there", "plug_no_file", "plug_not_loaded"]);
     }
 
     #[test]

@@ -99,6 +99,8 @@ pub enum Ask {
     Cue { track: usize, level: Option<f32> },
     /// A knob of a plug-in. serial: see Fitted.
     Turn { plug: u32, knob: u32, value: f64, serial: u64 },
+    /// One is heard or not, also in the middle of a recording.
+    Switch { plug: u32, on: bool },
     /// One more try with a plug-in that fell too often.
     Again { plug: u32 },
     /// The desk speaks to the singer.
@@ -1317,7 +1319,7 @@ impl Engine {
                 self.phones = phones;
                 self.tell(Tell::Phones(phones));
                 // The singer's own mix is made with the song.
-                if new { self.change_song(self.song.clone()) } else { Ok(()) }
+                if new { self.renew(true) } else { Ok(()) }
             }
             Ask::Cue { track, level } => {
                 if let Some(line) = self.song.tracks.get_mut(track) {
@@ -1328,6 +1330,11 @@ impl Engine {
             }
             Ask::Turn { plug, knob, value, serial } => {
                 self.racks.turn(plug, knob, value, serial);
+                Ok(())
+            }
+            Ask::Switch { plug, on } => {
+                self.song.tracks.iter_mut().flat_map(|line| &mut line.plugs).chain(&mut self.song.plugs).filter(|fitted| fitted.id == plug).for_each(|fitted| fitted.on = on);
+                self.racks.switch(plug, on);
                 Ok(())
             }
             Ask::Again { plug } => {
@@ -1543,7 +1550,7 @@ impl Engine {
             (self.placed, self.refits) = (chains, false);
         } else if self.recording.is_none() {
             self.refits = false;
-            let _ = self.change_song(self.song.clone());
+            let _ = self.renew(true);
         }
     }
 
@@ -1612,6 +1619,14 @@ impl Engine {
         let same = song.tracks.len() == self.song.tracks.len();
         self.song = song;
         self.fit();
+        self.renew(same)
+    }
+
+    /// The card's thread gets the song as it is now. same: the tracks are the ones it had before.
+    fn renew(&mut self, same: bool) -> Result<(), &'static str> {
+        if self.recording.is_some() {
+            return Err("recording");
+        }
         let Some(device) = &self.device else { return Ok(()) };
         let (rate, playing) = (device.wish.rate, device.shared.playing.load(Acquire));
         // What is on its way through plug-ins goes on when the same ones are there. Otherwise the music begins anew here.

@@ -14,8 +14,9 @@ use crate::files;
 use crate::midi;
 use crate::model::{Clip, MAX_TRACKS, Master, OWN, Plug, Project, RATES, STAGES, Strip, Take, Track, Tuned, new_id};
 use crate::pack;
-use crate::plug::Fitted;
+use crate::plug::{Fitted, Kind, Knob, MOST_PLUGS};
 use crate::rack::Fault;
+use crate::shelf::{Scout, Shelf};
 use crate::tape::{Tape, pieces};
 use crate::tune::{self, Note, Voice, Wishes};
 use crate::users::Role;
@@ -27,7 +28,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
 pub type Answer<T> = Result<T, &'static str>;
@@ -36,6 +37,8 @@ const UNDO: usize = 200;
 const LEAST_DISK: u64 = 500 << 20;
 /// How the files of takes with moved notes begin.
 const TUNED: &str = "tune-";
+/// The folder with the settings of plug-ins, in each project and for the presets.
+const PLUGS: &str = "plugs";
 
 // ---------------------------------------------------------------- what is kept
 
@@ -55,6 +58,7 @@ pub struct Settings {
     pub keys: Keys,
     pub wires: midi::Wish,
     pub styles: Vec<Style>, // rhythms that people made
+    pub plug_presets: Vec<PlugPreset>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,6 +66,16 @@ pub struct Preset {
     pub id: String,
     pub name: String,
     pub strip: Strip,
+}
+
+/// The settings of a plug-in under a name, for any project. state: the file with them, in the studio's own folder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlugPreset {
+    pub id: String,
+    pub name: String,
+    pub kind: Kind,
+    pub code: String,
+    pub state: String,
 }
 
 /// How the desk is set. Not part of a project, and not undone.
@@ -131,6 +145,17 @@ pub enum Act {
     KeepPreset { name: String, track: u32 },
     UsePreset { track: u32, preset: String },
     RemovePreset { preset: String },
+    // plug-ins. track: the whole mix when there is none
+    AddPlug { #[serde(default)] track: Option<u32>, kind: Kind, code: String },
+    RemovePlug { plug: u32 },
+    MovePlug { plug: u32, to: usize },
+    PlugOn { plug: u32, on: bool },
+    Turn { plug: u32, knob: u32, value: f64 },
+    PlugAgain { plug: u32 },
+    KeepPlugPreset { plug: u32, name: String },
+    UsePlugPreset { plug: u32, preset: String },
+    RemovePlugPreset { preset: String },
+    LookForPlugs,
     // editing
     Split { track: u32, at: i64 },
     MoveClip { track: u32, clip: u32, to: u32, at: i64 },
@@ -197,6 +222,16 @@ impl Remote {
 }
 
 impl Act {
+    /// Whether it needs the project as it is, with the knobs that were turned a moment ago. The others do not wait.
+    fn settles(&self) -> bool {
+        use Act::*;
+        !matches!(
+            self,
+            Turn { .. } | Play { .. } | Record { .. } | Stop | Desk { .. } | Cards | Card { .. } | Level { .. } | Phones { .. } | PhonesVolume { .. } | Measure { .. } | Keys { .. } | Wires { .. } | Korg { .. }
+                | KeepStyle { .. } | RemoveStyle { .. } | CancelExport | RemoveExport { .. } | PlugAgain { .. } | LookForPlugs
+        )
+    }
+
     /// What the list of activities says about it, for the things that somebody may ask about later.
     pub fn noted(&self) -> Option<(&'static str, Value)> {
         Some(match self {
@@ -220,6 +255,22 @@ impl Act {
             _ => Role::Engineer,
         }
     }
+}
+
+/// What is known of a plug-in of the open project while the engine has it.
+#[derive(Default)]
+struct Fitting {
+    serial: u64,             // of what the engine was told last. No other plug-in ever had the same
+    settings: Option<String>, // the file with its settings that go with it
+    first: Option<String>,   // the same as it was when it was new
+    turned: Option<Instant>, // a knob was turned then, and the file for it is not there yet
+    state: &'static str,     // loading, ready, failed, out
+    error: Option<String>,
+    why: String,
+    mono: bool,
+    delay: u64,
+    knobs: Vec<Knob>,
+    changed: u64, // grows when the knobs are to be read again
 }
 
 struct Current {
@@ -273,6 +324,13 @@ pub struct Studio {
     closing: bool,
     unsaved: bool, // the settings
     own: [Option<Own>; 2], // the instrument of the keys and the kit of the band, as the engine was told
+    shelf: Arc<Shelf>,
+    looks: Option<mpsc::Sender<()>>, // asks for another look at what is installed
+    looking: Option<Value>,          // how far that is
+    shelved: u64,                    // how often something new was found
+    fittings: BTreeMap<u32, Fitting>,
+    serials: u64,
+    turned: VecDeque<(Instant, Value)>, // the last knobs, with the words of the plug-ins for them
 }
 
 pub type Shared = Arc<Mutex<Studio>>;
@@ -327,11 +385,14 @@ fn shown(project: &Project) -> Value {
     shown
 }
 
-/// Removes tuned takes that nothing in the project or in its kept versions uses. They are made again from the
-/// recording and the plan. A recording itself is never removed.
+/// Removes tuned takes and settings of plug-ins that nothing in the project or in its kept versions uses. The takes are
+/// made again from the recording and the plan. A recording itself is never removed.
 fn tidy(folder: &Path, project: &Project) {
     let mut used: Vec<String> = vec![];
-    let mut add = |project: &Project| used.extend(project.tracks.iter().flat_map(|track| &track.takes).map(|take| take.file.clone()));
+    let mut add = |project: &Project| {
+        used.extend(project.tracks.iter().flat_map(|track| &track.takes).map(|take| take.file.clone()));
+        used.extend(project.plugs().filter_map(|plug| plug.state.clone()));
+    };
     add(project);
     for entry in std::fs::read_dir(folder.join("versions")).into_iter().flatten().flatten() {
         match read_json::<Project>(&entry.path()) {
@@ -342,6 +403,11 @@ fn tidy(folder: &Path, project: &Project) {
     for entry in std::fs::read_dir(folder.join("audio")).into_iter().flatten().flatten() {
         let name = entry.file_name().into_string().unwrap_or_default();
         if name.starts_with(TUNED) && !used.contains(&name) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    for entry in std::fs::read_dir(folder.join(PLUGS)).into_iter().flatten().flatten() {
+        if entry.file_name().to_str().is_none_or(|name| !used.iter().any(|used| used == name)) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -397,7 +463,7 @@ fn take_in(project: &mut Project, journal: &Journal, frames: &[u64]) -> usize {
 
 impl Studio {
     pub fn load(folder: &Path) -> std::io::Result<Self> {
-        for part in ["", "projects", "removed", "incoming"] {
+        for part in ["", "projects", "removed", "incoming", PLUGS] {
             private_folder(&folder.join(part))?;
         }
         sweep(&folder.join("incoming"), Duration::ZERO);
@@ -427,6 +493,13 @@ impl Studio {
             closing: false,
             unsaved: false,
             own: [None, None],
+            shelf: Arc::new(read_or_aside(&folder.join("plugs.json")).unwrap_or_default()),
+            looks: None,
+            looking: None,
+            shelved: 0,
+            fittings: BTreeMap::new(),
+            serials: 0,
+            turned: VecDeque::new(),
         })
     }
 
@@ -451,19 +524,35 @@ impl Studio {
     // ------------------------------------------------------------ what the page shows
 
     pub fn state(&self, seen: u64) -> Value {
-        let mut state = json!({"version": self.version, "now": self.now, "computer": self.computer, "recording": self.busy(), "exports": self.exports, "packing": self.packing});
+        let mut state = json!({"version": self.version, "now": self.now, "computer": self.computer, "recording": self.busy(), "exports": self.exports, "packing": self.packing, "looking": self.looking});
         if seen != self.version {
             let current = self.current.as_ref().map(|current| {
                 json!({"id": current.id, "project": shown(&current.project), "length": current.project.length(), "undo": current.undo.len(), "redo": current.redo.len()})
             });
             state["whole"] = json!({"current": current, "desk": self.desk, "cards": self.cards, "card": self.card, "wanted": {"input": self.settings.input, "output": self.settings.output, "buffer": self.settings.buffer}, "presets": self.settings.presets, "keys": self.settings.keys, "wires": self.settings.wires, "phones": self.settings.phones, "styles": self.settings.styles, "midi": self.midi, "korg": self.korg, "notes": self.notes});
+            let plugs: serde_json::Map<String, Value> = self.fittings.iter().map(|(id, fitting)| (id.to_string(), json!({"state": fitting.state, "error": fitting.error, "why": fitting.why, "mono": fitting.mono, "delay": fitting.delay, "knobs": fitting.changed}))).collect();
+            (state["whole"]["plugs"], state["whole"]["plug_presets"]) = (plugs.into(), json!(self.settings.plug_presets));
+            // Which of them are there is long, and only asked for when somebody chooses one.
+            state["whole"]["shelf"] = if cfg!(unix) { json!({"working": self.shelf.working(), "number": self.shelved}) } else { Value::Null };
         }
         state
     }
 
-    /// What moves all the time: the meters and the place in the song.
+    /// What moves all the time: the meters, the place in the song, and the knobs of plug-ins that somebody turns.
     pub fn live(&self) -> Value {
-        json!({"version": self.version, "now": self.now, "recording": self.busy()})
+        let turned: Vec<&Value> = self.turned.iter().filter(|(when, _)| when.elapsed() < Duration::from_secs(1)).map(|(_, said)| said).collect();
+        json!({"version": self.version, "now": self.now, "recording": self.busy(), "turned": turned})
+    }
+
+    /// What is installed.
+    pub fn shelf(&self) -> Arc<Shelf> {
+        self.shelf.clone()
+    }
+
+    /// The knobs of one plug-in.
+    pub fn knobs(&self, plug: u32) -> Answer<Value> {
+        let fitting = self.fittings.get(&plug).ok_or("not_found")?;
+        Ok(json!({"knobs": fitting.knobs, "changed": fitting.changed}))
     }
 
     /// Whether there is a sound card, and whether something is being recorded.
@@ -569,13 +658,92 @@ impl Studio {
 
     fn song(&mut self) {
         let Some(current) = &self.current else {
+            self.fittings.clear();
             self.tell(&Ask::Song(Song::default()));
             return;
         };
-        let (project, audio) = (&current.project, current.audio());
-        let tracks = project.tracks.iter().map(|track| Line { pieces: pieces(track, &audio), inputs: track.inputs.clone(), monitor: track.monitor, strip: track.strip, cue: track.cue, plugs: vec![] }).collect();
-        let song = Song { tracks, master: project.master, tempo: project.tempo, beats: project.beats, rate: project.rate, plugs: vec![], states: current.folder.join("plugs") };
+        let (project, audio, states) = (&current.project, current.audio(), current.folder.join(PLUGS));
+        self.fittings.retain(|id, _| project.plugs().any(|plug| plug.id == *id));
+        let (fittings, serials, shelf) = (&mut self.fittings, &mut self.serials, &self.shelf);
+        let mut fitted = |plugs: &[Plug]| -> Vec<Fitted> {
+            let one = |plug: &Plug| {
+                let fitting = fittings.entry(plug.id).or_insert_with(|| Fitting { settings: plug.state.clone(), state: "loading", ..Fitting::default() });
+                let settings = plug.state.clone().or(fitting.first.clone());
+                // After an undo, a version from before or a preset they are to be read from the file again.
+                if fitting.serial == 0 || settings != fitting.settings {
+                    *serials += 1;
+                    (fitting.serial, fitting.settings, fitting.turned) = (*serials, settings.clone(), None);
+                }
+                shelf.fitted(plug, settings.map(|name| states.join(name)), fitting.serial)
+            };
+            plugs.iter().map(one).collect()
+        };
+        let tracks = project.tracks.iter().map(|track| Line { pieces: pieces(track, &audio), inputs: track.inputs.clone(), monitor: track.monitor, strip: track.strip, cue: track.cue, plugs: fitted(&track.plugs) }).collect();
+        let song = Song { tracks, master: project.master, tempo: project.tempo, beats: project.beats, rate: project.rate, plugs: fitted(&project.plugs), states };
         self.tell(&Ask::Song(song));
+    }
+
+    /// What the engine said about plug-ins.
+    fn heard_plug(&mut self, what: &str, said: &Value) {
+        let id = |value: &Value| value.as_u64().unwrap_or(0) as u32;
+        let text = |value: &Value| value.as_str().map(str::to_string);
+        match what {
+            "plug_ready" => {
+                for plug in said["plugs"].as_array().into_iter().flatten() {
+                    let Some(fitting) = self.fittings.get_mut(&id(&plug["id"])) else { continue };
+                    (fitting.error, fitting.why) = (text(&plug["error"]), text(&plug["why"]).unwrap_or_default());
+                    (fitting.mono, fitting.delay) = (plug["mono"] == true, plug["delay"].as_u64().unwrap_or(0));
+                    fitting.state = match fitting.error.as_deref() {
+                        None | Some("plug_settings") => "ready", // it works, but not with the settings that it should have
+                        Some("plug_out") => "out",
+                        Some(_) => "failed",
+                    };
+                }
+            }
+            "plug_knobs" => {
+                let Some(fitting) = self.fittings.get_mut(&id(&said["plug"])) else { return };
+                fitting.knobs = serde_json::from_value(said["knobs"].clone()).unwrap_or_default();
+                fitting.changed += 1;
+            }
+            "plug_turned" => {
+                let Some(fitting) = self.fittings.get_mut(&id(&said["plug"])) else { return };
+                let knob = id(&said["knob"]);
+                if let Some(knob) = fitting.knobs.iter_mut().find(|other| other.id == knob) {
+                    (knob.value, knob.text) = (said["value"].as_f64().unwrap_or(knob.value), text(&said["text"]).unwrap_or_default());
+                }
+                self.turned.retain(|(when, before)| when.elapsed() < Duration::from_secs(1) && (&before["plug"], &before["knob"]) != (&said["plug"], &said["knob"]));
+                self.turned.push_back((Instant::now(), json!({"plug": said["plug"], "knob": said["knob"], "value": said["value"], "text": said["text"]})));
+                return; // the pages hear of it together with the meters
+            }
+            "plug_state" => {
+                let (number, state) = (id(&said["plug"]), text(&said["state"]));
+                let Some(fitting) = self.fittings.get_mut(&number).filter(|fitting| said["serial"] == fitting.serial) else { return };
+                if fitting.settings.is_none() {
+                    fitting.first = state.clone();
+                }
+                (fitting.settings, fitting.turned) = (state.clone(), None);
+                if let Some(current) = &mut self.current
+                    && let Some(plug) = current.project.plug(number)
+                {
+                    (plug.state, current.dirty) = (state, true);
+                }
+            }
+            "plug_trouble" => {
+                let Some(fitting) = self.fittings.get_mut(&id(&said["plug"])) else { return };
+                fitting.error = text(&said["error"]);
+            }
+            _ => {
+                let fell: Vec<u32> = said["plugs"].as_array().into_iter().flatten().map(id).collect();
+                for (_, fitting) in self.fittings.iter_mut().filter(|(id, _)| fell.contains(id)) {
+                    (fitting.state, fitting.turned) = (if said["out"] == true { "out" } else { "loading" }, None);
+                }
+                let names: Vec<String> = self.current.iter().flat_map(|current| current.project.plugs()).filter(|plug| fell.contains(&plug.id)).map(|plug| plug.name.clone()).collect();
+                if !names.is_empty() {
+                    self.note(if said["out"] == true { "plug_out" } else { "plug_fell" }, json!(names.join(", ")));
+                }
+            }
+        }
+        self.version += 1;
     }
 
     fn rate(&self) -> u32 {
@@ -658,6 +826,7 @@ impl Studio {
             }
             "recorded" => self.recorded(&said),
             "sounds_missing" => self.note("sounds_missing", said["count"].clone()),
+            what @ ("plug_ready" | "plug_knobs" | "plug_turned" | "plug_state" | "plug_trouble" | "plug_fell") => self.heard_plug(what, &said),
             "midi" => {
                 self.midi = said;
                 self.version += 1;
@@ -808,6 +977,49 @@ impl Studio {
         }
     }
 
+    /// A knob of a plug-in is turned. The project hears of it when the plug-in has said what its settings are now.
+    fn turn(&mut self, plug: u32, knob: u32, value: f64) -> Answer<()> {
+        let fitting = self.fittings.get_mut(&plug).ok_or("not_found")?;
+        let there = fitting.knobs.iter().find(|other| other.id == knob).ok_or("not_found")?;
+        if there.shows || !(there.least.min(there.most)..=there.most.max(there.least)).contains(&value) {
+            return Err("bad_request");
+        }
+        let current = self.current.as_mut().ok_or("no_project")?;
+        let about = format!("turn{plug} {knob}");
+        // One knob that is dragged is one step, and so are several that are turned at once.
+        let on = current.last.as_ref().is_some_and(|(last, time)| *last == about && time.elapsed() < Duration::from_secs(1) || fitting.turned.is_some() && last.starts_with(&format!("turn{plug} ")));
+        self.serials += 1;
+        (fitting.serial, fitting.turned) = (self.serials, Some(Instant::now()));
+        let serial = self.serials;
+        if !on {
+            current.undo.push(current.project.clone());
+            if current.undo.len() > UNDO {
+                current.undo.remove(0);
+            }
+            current.redo.clear();
+            self.version += 1;
+        }
+        current.last = Some((about, Instant::now()));
+        self.tell(&Ask::Turn { plug, knob, value, serial });
+        Ok(())
+    }
+
+    /// What was found on the computer. Whatever the open project waited for is there now.
+    fn shelve(&mut self, shelf: Shelf) {
+        self.looking = None;
+        self.version += 1;
+        if shelf == *self.shelf {
+            return;
+        }
+        let _ = write_json(&self.folder.join("plugs.json"), &shelf);
+        let before = std::mem::replace(&mut self.shelf, Arc::new(shelf));
+        self.shelved += 1;
+        let path = |shelf: &Shelf, plug: &Plug| shelf.find(plug.kind, &plug.code).map(|(module, _)| module.path.clone());
+        if !self.busy() && self.current.as_ref().is_some_and(|current| current.project.plugs().any(|plug| path(&before, plug) != path(&self.shelf, plug))) {
+            self.song();
+        }
+    }
+
     pub fn act(&mut self, act: Act) -> Answer<Value> {
         let track_of = |project: &mut Project, id: u32| -> Answer<usize> { project.tracks.iter().position(|track| track.id == id).ok_or("not_found") };
         match act {
@@ -833,7 +1045,7 @@ impl Studio {
                 self.leave()?;
                 let id = random(6);
                 let folder = self.folder.join("projects").join(&id);
-                for part in ["", "audio", "exports", "versions"] {
+                for part in ["", "audio", "exports", "versions", PLUGS] {
                     private_folder(&folder.join(part)).map_err(|_| "disk")?;
                 }
                 write_json(&folder.join("project.json"), &project).map_err(|_| "disk")?;
@@ -995,6 +1207,93 @@ impl Studio {
             Act::RemovePreset { preset } => {
                 self.settings.presets.retain(|other| other.id != preset);
                 self.save_settings()?;
+            }
+
+            Act::AddPlug { track, kind, code } => {
+                let about = self.shelf.find(kind, &code).ok_or("plug_no_file")?.1.about.clone();
+                let plain = |text: String| text.chars().filter(|letter| !letter.is_control()).take(120).collect::<String>();
+                let mut made = 0;
+                self.cut(|project| {
+                    made = new_id(&mut project.next);
+                    let chain = match track {
+                        Some(track) => &mut project.track(track).ok_or("not_found")?.plugs,
+                        None => &mut project.plugs,
+                    };
+                    if chain.len() >= MOST_PLUGS {
+                        return Err("too_many_plugs");
+                    }
+                    chain.push(Plug { id: made, kind, code, name: plain(about.name), maker: plain(about.maker), on: true, state: None });
+                    Ok(())
+                })?;
+                return Ok(json!({"id": made}));
+            }
+            Act::RemovePlug { plug } => self.cut(|project| {
+                let (chain, at) = project.chain(plug).ok_or("not_found")?;
+                chain.remove(at);
+                Ok(())
+            })?,
+            Act::MovePlug { plug, to } => self.cut(|project| {
+                let (chain, at) = project.chain(plug).ok_or("not_found")?;
+                let moved = chain.remove(at);
+                chain.insert(to.min(chain.len()), moved);
+                Ok(())
+            })?,
+            Act::PlugOn { plug, on } => {
+                self.edit(None, |project| {
+                    project.plug(plug).ok_or("not_found")?.on = on;
+                    Ok(())
+                })?;
+                self.tell(&Ask::Switch { plug, on });
+            }
+            Act::Turn { plug, knob, value } => self.turn(plug, knob, value)?,
+            Act::PlugAgain { plug } => {
+                self.fittings.get_mut(&plug).ok_or("not_found")?.state = "loading";
+                self.version += 1;
+                self.tell(&Ask::Again { plug });
+            }
+            Act::KeepPlugPreset { plug, name } => {
+                let name = text(&name, 60, true)?;
+                let current = self.current.as_mut().ok_or("no_project")?;
+                let from = current.folder.join(PLUGS);
+                let plug = current.project.plug(plug).ok_or("not_found")?;
+                let (kind, code, state) = (plug.kind, plug.code.clone(), plug.state.clone().ok_or("plug_keeps_nothing")?);
+                std::fs::copy(from.join(&state), self.folder.join(PLUGS).join(&state)).map_err(|_| "disk")?;
+                let presets = &mut self.settings.plug_presets;
+                presets.retain(|preset| (preset.kind, &preset.code, &preset.name) != (kind, &code, &name));
+                if presets.len() >= 1000 {
+                    return Err("too_many");
+                }
+                presets.push(PlugPreset { id: random(6), name, kind, code, state });
+                self.save_settings()?;
+            }
+            Act::UsePlugPreset { plug, preset } => {
+                let preset = self.settings.plug_presets.iter().find(|other| other.id == preset).ok_or("not_found")?.clone();
+                let to = self.current.as_ref().ok_or("no_project")?.folder.join(PLUGS).join(&preset.state);
+                if !crate::model::safe_state(&preset.state) || !to.exists() && std::fs::copy(self.folder.join(PLUGS).join(&preset.state), &to).is_err() {
+                    return Err("not_found");
+                }
+                self.cut(|project| {
+                    let plug = project.plug(plug).ok_or("not_found")?;
+                    if (plug.kind, &plug.code) != (preset.kind, &preset.code) {
+                        return Err("bad_request");
+                    }
+                    plug.state = Some(preset.state);
+                    Ok(())
+                })?;
+            }
+            Act::RemovePlugPreset { preset } => {
+                let presets = &mut self.settings.plug_presets;
+                let at = presets.iter().position(|other| other.id == preset).ok_or("not_found")?;
+                let PlugPreset { state, .. } = presets.remove(at);
+                if crate::model::safe_state(&state) && !presets.iter().any(|other| other.state == state) {
+                    let _ = std::fs::remove_file(self.folder.join(PLUGS).join(&state));
+                }
+                self.save_settings()?;
+            }
+            Act::LookForPlugs => {
+                if let Some(looks) = &self.looks {
+                    let _ = looks.send(());
+                }
             }
 
             Act::Split { track, at } => self.cut(|project| {
@@ -1221,6 +1520,7 @@ impl Studio {
         let project = load_project(&folder)?;
         let rate = project.rate;
         tidy(&folder, &project);
+        private_folder(&folder.join(PLUGS)).map_err(|_| "disk")?; // one that was made before has none
         self.current = Some(Current { id: id.into(), folder, project, undo: vec![], redo: vec![], last: None, dirty: false });
         self.desk = Desk { click: self.desk.click, click_volume: self.desk.click_volume, count_in: self.desk.count_in, ..Desk::default() };
         self.version += 1;
@@ -1387,6 +1687,47 @@ pub fn projects(studio: &Shared) -> Vec<Value> {
     list.into_iter().map(|(_, value)| value).collect()
 }
 
+/// A knob of a plug-in that was turned a moment ago belongs to the project as soon as the plug-in has said how it is now.
+fn settle(studio: &Shared) {
+    const PATIENCE: Duration = Duration::from_secs(1);
+    let end = Instant::now() + PATIENCE;
+    while Instant::now() < end && lock(studio).fittings.values().any(|fitting| fitting.turned.is_some_and(|turned| turned.elapsed() < PATIENCE)) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// What a person wants.
+pub fn perform(studio: &Shared, act: Act) -> Answer<Value> {
+    if act.settles() {
+        settle(studio);
+    }
+    lock(studio).act(act)
+}
+
+/// Looks which plug-ins are installed: when the studio starts, and whenever somebody asks.
+pub fn run_shelf(studio: &Shared, program: PathBuf) {
+    let (sender, asked) = mpsc::channel();
+    lock(studio).looks = Some(sender);
+    let studio = studio.clone();
+    std::thread::spawn(move || {
+        let mut again = false;
+        loop {
+            let known = lock(&studio).shelf();
+            let tells = |done: usize, all: usize, path: &Path| {
+                lock(&studio).looking = Some(json!({"done": done, "all": all, "file": path.file_name().unwrap_or_default().to_string_lossy()}));
+            };
+            let scout = Scout { program: &program, waits: &|| lock(&studio).busy(), ends: &|| lock(&studio).closing, tells: &tells };
+            let Some(shelf) = scout.look(&known, again) else { return };
+            lock(&studio).shelve(shelf);
+            if asked.recv().is_err() {
+                return;
+            }
+            while asked.try_recv().is_ok() {} // one look is enough for all who asked
+            again = true;
+        }
+    });
+}
+
 /// Starts the engine, listens to it, and starts it again when it falls.
 pub fn run_engine(studio: &Shared, program: PathBuf) {
     let studio = studio.clone();
@@ -1429,6 +1770,7 @@ pub fn run_engine(studio: &Shared, program: PathBuf) {
                 let _ = child.wait();
             }
             (guard.engine, guard.card, guard.now) = (None, Value::Null, json!({"card": false}));
+            guard.fittings.values_mut().for_each(|fitting| (fitting.state, fitting.turned) = ("loading", None));
             guard.note("engine_fell", Value::Null);
             if guard.journal.take().is_some() {
                 guard.recover();
@@ -1681,6 +2023,7 @@ fn start_packing(studio: &mut Studio) -> Answer<()> {
 /// Makes one encrypted file of a whole project. It waits among what comes in until it is fetched.
 /// The day in its name is the one where the person is.
 pub fn pack(studio: &Shared, id: &str, password: &str, day: &str, alive: &Alive) -> Answer<Value> {
+    settle(studio);
     let ticket = pack::ticket();
     let (folder, project, target) = {
         let mut studio = lock(studio);
@@ -1758,7 +2101,8 @@ pub fn export(studio: &Shared, stems: bool, format: String, peak: Option<f32>) -
     if !files::FORMATS.contains(&format.as_str()) || peak.is_some_and(|peak| !(-20.0..=0.0).contains(&peak)) {
         return Err("bad_request");
     }
-    let (project, folder, cancel) = {
+    settle(studio);
+    let (project, folder, shelf, cancel) = {
         let mut studio = lock(studio);
         if studio.busy() {
             return Err("recording");
@@ -1774,7 +2118,7 @@ pub fn export(studio: &Shared, stems: bool, format: String, peak: Option<f32>) -
         let export = Export { id: random(6), project: current.id.clone(), state: "working", part: 0.0, files: vec![], error: None, plug: None };
         studio.exports = vec![export];
         studio.cancel = Arc::default();
-        (project, folder, studio.cancel.clone())
+        (project, folder, studio.shelf(), studio.cancel.clone())
     };
     let studio = studio.clone();
     std::thread::spawn(move || {
@@ -1785,7 +2129,7 @@ pub fn export(studio: &Shared, stems: bool, format: String, peak: Option<f32>) -
         };
         let (count, done, mut made) = (parts.len(), AtomicU32::new(0), vec![]);
         let stamp = now();
-        let fitted = |plug: &Plug| Fitted { id: plug.id, kind: plug.kind, path: PathBuf::new(), code: plug.code.clone(), on: true, state: plug.state.as_ref().map(|name| folder.join("plugs").join(name)), serial: 0, out: false };
+        let fitted = |plug: &Plug| shelf.fitted(plug, plug.state.as_ref().map(|name| folder.join(PLUGS).join(name)), 0);
         let mut work = || -> Result<(), Fault> {
             for part in &parts {
                 let progress = |share: f32| {

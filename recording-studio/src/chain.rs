@@ -330,7 +330,11 @@ fn own_files() -> (File, File) {
 /// it was when this process falls.
 pub fn check(kind: Kind, path: &Path, skip: usize) {
     let (mut out, _) = own_files();
-    let mut say = |line: Value| drop(writeln!(out, "{line}").and_then(|_| out.flush()));
+    let mut say = |line: Value| {
+        if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
+            leave(); // nobody wants to know any more
+        }
+    };
     let library = match Library::open(kind, path) {
         Ok(library) => library,
         Err((error, why)) => return say(json!({"is": "refused", "error": error, "why": why})),

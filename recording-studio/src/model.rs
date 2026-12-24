@@ -241,8 +241,18 @@ impl Project {
     }
 
     /// Every plug-in, of the tracks and of the mix.
-    pub fn plugs(&mut self) -> impl Iterator<Item = &mut Plug> {
-        self.tracks.iter_mut().flat_map(|track| &mut track.plugs).chain(&mut self.plugs)
+    pub fn plugs(&self) -> impl Iterator<Item = &Plug> {
+        self.tracks.iter().flat_map(|track| &track.plugs).chain(&self.plugs)
+    }
+
+    /// The plug-ins among which this one is, and where it is among them.
+    pub fn chain(&mut self, id: u32) -> Option<(&mut Vec<Plug>, usize)> {
+        let chains = self.tracks.iter_mut().map(|track| &mut track.plugs).chain([&mut self.plugs]);
+        chains.into_iter().find_map(|chain| chain.iter().position(|plug| plug.id == id).map(|at| (chain, at)))
+    }
+
+    pub fn plug(&mut self, id: u32) -> Option<&mut Plug> {
+        self.chain(id).map(|(chain, at)| &mut chain[at])
     }
 
     /// Whether everything in it makes sense, also when the file was changed by hand.

@@ -169,9 +169,11 @@ impl Module {
         use std::io::Read;
         use std::os::unix::ffi::OsStrExt;
         // Made for another kind of processor: bytes 18 and 19 of the file say which.
-        let mut head = [0; 20];
-        if std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut head)).is_err() || &head[..4] != b"\x7FELF" {
-            return trouble("plug_no_file");
+        let (Ok(mut file), mut head) = (std::fs::File::open(path), [0; 20]) else { return trouble("plug_no_file") };
+        if file.read_exact(&mut head).is_err() || &head[..4] != b"\x7FELF" {
+            // The one for Windows begins with MZ, and the ones for a Mac with one of these numbers.
+            let other = &head[..2] == b"MZ" || [[0xCF, 0xFA, 0xED, 0xFE], [0xCA, 0xFE, 0xBA, 0xBE]].contains(&[head[0], head[1], head[2], head[3]]);
+            return trouble(if other { "plug_other_computer" } else { "plug_not_loaded" });
         }
         let ours = if cfg!(target_arch = "aarch64") { 183 } else { 62 };
         if u16::from_le_bytes([head[18], head[19]]) != ours {
