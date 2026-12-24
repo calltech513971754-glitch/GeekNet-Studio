@@ -724,6 +724,7 @@ class Keeping(unittest.TestCase):
             file.write_bytes(data)
             self.assertEqual([subprocess.run([program, "t", f"-p{password}", file], capture_output=True, check=False).returncode == 0 for password in (PASSWORD, "another password")], [True, False])
 
+        self.assertGreater(self.client.state()["now"]["position"], 0)
         self.client.do("discard", id=id)
         self.assertEqual(self.client.get("projects")["projects"], [])
         ticket = self.client.upload("unpack", data)["file"]
@@ -732,6 +733,8 @@ class Keeping(unittest.TestCase):
         self.assertEqual(back["name"], "שיר לגיבוי")
         self.refused("not_found", lambda: self.client.post("pack", {"do": "open", "file": ticket, "password": PASSWORD}))
         self.client.do("open", id=back["id"])
+        time.sleep(0.3)
+        self.assertEqual(self.client.state()["now"]["position"], 0)         # not where the other song was left
         self.assertEqual(self.client.project(), before)
         self.assertTrue(self.mix() == heard, "the mix is not the same, sample by sample")
         found = self.client.get("projects")["projects"]

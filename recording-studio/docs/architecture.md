@@ -59,9 +59,9 @@ Fourteen instruments and the drums are computed while they play. Nothing is a re
 
 ## Projects
 
-A folder for each song holds `project.json`, the takes (`T<track>-<number>.wav`, never changed after they were recorded), kept versions, and exports. Editing changes only the description: which part of which take is heard, where, and with which fades. 200 steps can be undone. Every change is on the disk within a moment; the file is written beside the old one, synced and then renamed.
+A folder for each song holds `project.json`, the takes (`T<track>-<number>.wav`, never changed after they were recorded), kept versions, and exports. Editing changes only the description: which part of which take is heard, where, and with which fades. 200 steps can be undone. Every change is on the disk within a moment; the file is written beside the old one, synced and then renamed. What a newer version adds to such a file is passed over by an older one, so going back stays possible.
 
-**One file of a whole project** is an encrypted ZIP with everything of its folder. It is made beside the projects, opened again, compared, and waits two hours to be fetched. The way back goes through a folder of its own that becomes a project only when every file in it is the one that was listed. Both stop when a recording starts or when nobody waits for them any more. What is visible in such a file without its password is in [security.md](security.md).
+**One file of a whole project** is an encrypted ZIP with everything of its folder. It is made beside the projects, opened again, compared, and waits two hours to be fetched. The way back goes through a folder of its own that becomes a project only when every file in it is the one that was listed. Both stop when a recording starts or when nobody waits for them any more; until then the answer sends a space every few seconds, because browsers give up on one that is silent. What is visible in such a file without its password is in [security.md](security.md).
 
 ## The library
 

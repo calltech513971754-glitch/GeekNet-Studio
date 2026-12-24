@@ -6,7 +6,7 @@
 
 use crate::band::Style;
 use crate::card::{self, Found};
-use crate::disk::{now, private_folder, random, read_json, write_json};
+use crate::disk::{now, private_folder, random, read_json, read_or_aside, write_json};
 use crate::engine::{Ask, Keys, Line, Reel, Route, Song, Touch};
 use crate::files;
 use crate::midi;
@@ -357,7 +357,7 @@ impl Studio {
         sweep(&folder.join("incoming"), Duration::ZERO);
         Ok(Studio {
             folder: folder.to_path_buf(),
-            settings: read_json(&folder.join("settings.json"))?.unwrap_or_else(|| Settings { buffer: 256, ..Settings::default() }),
+            settings: read_or_aside(&folder.join("settings.json")).unwrap_or_else(|| Settings { buffer: 256, ..Settings::default() }),
             current: None,
             desk: Desk::default(),
             version: 1,
@@ -1144,6 +1144,10 @@ impl Studio {
             current.save()?;
         }
         self.current = None;
+        self.tell(&Ask::Rewind);
+        if let Some(position) = self.now.get_mut("position") {
+            *position = json!(0);
+        }
         self.version += 1;
         Ok(())
     }
@@ -1203,7 +1207,7 @@ impl Studio {
             self.tell(&Ask::Stop);
             self.note("disk_full", Value::Null);
         }
-        if self.swept.elapsed() > Duration::from_secs(600) {
+        if self.packing.is_none() && self.swept.elapsed() > Duration::from_secs(600) {
             self.swept = Instant::now();
             sweep(&self.incoming(), Duration::from_secs(2 * 3600));
         }

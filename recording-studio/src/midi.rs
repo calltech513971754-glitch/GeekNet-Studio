@@ -17,7 +17,7 @@ const LONGEST: usize = 256;
 
 /// Which devices are used for what.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Wish {
     pub keyboard: Option<String>, // plays the sounds of the studio
     pub channel: Option<u8>,      // only this one, 1 to 16

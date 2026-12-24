@@ -10,7 +10,7 @@ pub const BANDS: [f32; 5] = [100.0, 300.0, 1000.0, 3500.0, 10000.0];
 
 /// The treatment of one track. Nothing here changes a recording; it is applied while playing and exporting.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Strip {
     pub volume: f32, // decibels; -60 is silence
     pub pan: f32,    // -1 left, 1 right
@@ -44,7 +44,7 @@ impl Strip {
 
 /// The whole mix, after the tracks.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Master {
     pub volume: f32,
     pub tones: [f32; 5],
@@ -191,6 +191,8 @@ impl Project {
 
     /// Whether everything in it makes sense, also when the file was changed by hand.
     pub fn valid(&self) -> bool {
+        // Months of sound, and far from the numbers that a computer cannot add up any more.
+        const FAR: i64 = 1 << 40;
         self.format == 1
             && RATES.contains(&self.rate)
             && (30.0..=300.0).contains(&self.tempo)
@@ -202,9 +204,9 @@ impl Project {
                     && track.other.valid()
                     && track.inputs.len() <= 2
                     && (track.inputs.iter().all(|input| *input < OWN) || [vec![OWN, OWN + 1], vec![OWN + 2, OWN + 3]].contains(&track.inputs))
-                    && track.takes.iter().all(|take| safe_file(&take.file) && take.from >= 0 && take.length >= 0 && take.at.abs() < 1 << 40)
+                    && track.takes.iter().all(|take| safe_file(&take.file) && (0..FAR).contains(&take.from) && (0..FAR).contains(&take.length) && (-FAR..FAR).contains(&take.at))
                     && track.clips.iter().all(|clip| {
-                        clip.at >= 0 && clip.from >= 0 && clip.length > 0 && clip.fade_in >= 0 && clip.fade_out >= 0
+                        (0..FAR).contains(&clip.at) && clip.from >= 0 && clip.length > 0 && (0..FAR).contains(&clip.fade_in) && (0..FAR).contains(&clip.fade_out)
                             && track.take(clip.take).is_some_and(|take| clip.from.checked_add(clip.length).is_some_and(|end| end <= take.length))
                     })
             })
@@ -257,5 +259,18 @@ mod tests {
         for name in ["../x.wav", "/etc/passwd", "a/b.wav", ".wav", "x.mp3", "a\0.wav", "..wav"] {
             assert!(!safe_file(name), "{name}");
         }
+    }
+
+    #[test]
+    fn what_comes_from_a_file_is_checked() {
+        let read = |at: i64, length: i64| {
+            let take = serde_json::json!({"id": 2, "file": "a.wav", "from": 0, "length": length, "at": at, "created": 0});
+            let clip = serde_json::json!({"id": 3, "take": 2, "at": at.max(0), "from": 0, "length": length});
+            let track = serde_json::json!({"id": 1, "name": "x", "inputs": [0], "armed": false, "monitor": false, "strip": {"pan": 0.5, "from a newer version": 1}, "other": {}, "side": false, "takes": [take], "clips": [clip]});
+            serde_json::from_value::<Project>(serde_json::json!({"format": 1, "name": "x", "client": "", "notes": "", "stage": "idea", "created": 0, "rate": 48000, "tempo": 100, "beats": 4, "next": 4, "tracks": [track], "master": {}})).unwrap()
+        };
+        assert!(read(-200, 1000).valid());
+        assert_eq!(read(0, 1000).tracks[0].strip, Strip { pan: 0.5, ..Strip::default() });
+        assert!([(i64::MIN, 1000), (i64::MAX, 1000), (0, i64::MAX), (0, 0)].iter().all(|(at, length)| !read(*at, *length).valid()));
     }
 }

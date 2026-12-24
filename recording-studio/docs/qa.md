@@ -24,7 +24,7 @@ As of 24 December 2026, version 0.1.0.
 
 | | Where | |
 | --- | --- | --- |
-| `cargo test` | Linux | 47 tests of the engine, mixer, keys, files, library, KORG sets and sign-in |
+| `cargo test` | Linux | 51 tests of the engine, mixer, keys, files, library, KORG sets and sign-in |
 | `cargo test -- --ignored` | Linux | The 30 minutes |
 | `tests/test_whole.py` | Linux | 34 tests of the whole program through its own address, as people and strangers use it |
 | `tests/soundcard.py` | A small virtual computer with Ubuntu's kernel | The cable at two rates and buffers; measuring; a computer that stands still for 0.4 seconds; the card's own levels; the card pulled out and put back |
@@ -44,6 +44,9 @@ As of 24 December 2026, version 0.1.0.
 - A lost connection was shown for only six seconds.
 - The name of the song could be read in the encrypted file of a project without its password.
 - A track with a long Hebrew name could not be exported.
+- A backup of a very large project would have been given up by Safari after a minute, and by Firefox after five.
+- A song that was opened showed the time at which the song before it had stopped.
+- Settings written by a newer version would have kept an older one from starting, after going back to it.
 
 ## What only a real device can tell
 

@@ -574,7 +574,6 @@ pub const LONGEST: usize = 32;
 /// One bar, one letter for every step. Drums: D dum, T tek, k soft tek, S slap. Others: x strong, o soft.
 /// Bass: 1 root, 5 fifth, 8 octave. Chords: X long, x short. Each row has a calm and a busy version.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Style {
     pub id: String,
     #[serde(default)]

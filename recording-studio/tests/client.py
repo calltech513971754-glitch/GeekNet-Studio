@@ -52,9 +52,12 @@ class Client:
         status, headers, data = self.send(method, path, body, {"Content-Type": kind} if method == "POST" else None)
         if cookie := headers.get("Set-Cookie"):
             self.cookie = cookie.split(";")[0]
-        if status >= 400:
-            raise Refused(status, json.loads(data)["error"])
-        return json.loads(data) if headers.get_content_type() == "application/json" else data
+        if headers.get_content_type() != "application/json":
+            return data
+        answer = json.loads(data)
+        if status >= 400 or isinstance(answer, dict) and "error" in answer:      # a long work says it at its end
+            raise Refused(status, answer["error"])
+        return answer
 
     def get(self, path, **query):
         return self.ask("GET", f"/api/{path}" + (f"?{urlencode(query)}" if query else ""))

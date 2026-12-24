@@ -114,6 +114,26 @@ async fn work<T: Send + 'static>(job: impl FnOnce() -> Result<T, &'static str> +
     tokio::task::spawn_blocking(job).await.map_err(|_| Failed(StatusCode::INTERNAL_SERVER_ERROR, "internal"))?.map_err(wrong)
 }
 
+/// For an answer that may take minutes. A browser gives up on one that stays silent, Safari after one minute. So after
+/// `quiet` it begins, with a space now and then, which JSON allows, and what goes wrong later is in the answer itself.
+/// The job is dropped when nobody waits for it any more.
+async fn patiently(quiet: Duration, job: impl Future<Output = Result<Value, Failed>> + Send + 'static) -> Reply {
+    let mut job = Box::pin(job);
+    if let Ok(done) = tokio::time::timeout(quiet, &mut job).await {
+        return reply(done?);
+    }
+    let parts = futures_util::stream::unfold(Some(job), move |job| async move {
+        let mut job = job?;
+        let part = match tokio::time::timeout(quiet, &mut job).await {
+            Err(_) => return Some((Bytes::from_static(b" "), Some(job))),
+            Ok(Ok(answer)) => answer,
+            Ok(Err(Failed(_, code))) => json!({"error": code}),
+        };
+        Some((Bytes::from(part.to_string()), None))
+    });
+    Ok(([(header::CONTENT_TYPE, "application/json")], Body::from_stream(parts.map(Ok::<_, std::convert::Infallible>))).into_response())
+}
+
 // ---------------------------------------------------------------- who may ask
 
 /// A page of another site can make a browser send requests here. It cannot make it lie about where they come from.
@@ -579,10 +599,10 @@ enum PackDo {
 
 async fn pack(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body: Bytes) -> Reply {
     let (user, asked, from) = (signed_in(&app, &headers, Role::Engineer)?, read::<PackDo>(&body)?, address(&from));
-    // It is dropped with this answer, or when nobody waits for it any more.
+    // It is dropped with the answer, or when nobody waits for it any more.
     let here = Arc::new(());
     let alive = Arc::downgrade(&here);
-    let answer = work(move || {
+    let job = work(move || {
         let (answer, what) = match asked {
             PackDo::Make { project, password, day } => (studio::pack(&app.studio, &project, &password, &day, &alive)?, "project_packed"),
             PackDo::Open { file, password } => (studio::unpack(&app.studio, &file, &password, &alive)?, "project_unpacked"),
@@ -591,10 +611,12 @@ async fn pack(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body
         let name = answer["project"].as_str().or(answer["name"].as_str()).unwrap_or("");
         app.activity.add(&user.name, &from, what, json!(name));
         Ok(answer)
+    });
+    patiently(Duration::from_secs(4), async move {
+        let _here = here;
+        job.await
     })
-    .await?;
-    drop(here);
-    reply(answer)
+    .await
 }
 
 async fn packed(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, Part(file): Part<String>) -> Reply {
@@ -834,5 +856,39 @@ async fn rhythm(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) ->
         Rhythm::Write { style } if style.valid() => Ok(([(header::CONTENT_TYPE, "audio/midi")], crate::smf::from_style(&style)).into_response()),
         Rhythm::Write { .. } => Err(wrong("bad_request")),
         Rhythm::Read { name, data } => reply(crate::smf::to_style(&data, &name).map_err(wrong)?),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_work_keeps_talking_and_ends_when_nobody_listens() {
+        let quiet = Duration::from_millis(20);
+        let after = |time, answer: Result<Value, Failed>| async move {
+            tokio::time::sleep(quiet * time).await;
+            answer
+        };
+        let text = async |answer: Reply| String::from_utf8(axum::body::to_bytes(answer.unwrap().into_body(), 1000).await.unwrap().to_vec()).unwrap();
+        tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {
+            assert_eq!(text(patiently(quiet, after(0, Ok(json!({"size": 5})))).await).await, "{\"size\":5}");
+            assert_eq!(patiently(quiet, after(0, Err(wrong("not_found")))).await.unwrap_err().0, StatusCode::NOT_FOUND);
+            let long = text(patiently(quiet, after(5, Ok(json!({"size": 5})))).await).await;
+            assert!(long.starts_with("  "), "{long:?}");
+            assert_eq!(serde_json::from_str::<Value>(&long).unwrap(), json!({"size": 5}));
+            assert_eq!(text(patiently(quiet, after(5, Err(wrong("damaged")))).await).await.trim(), "{\"error\":\"damaged\"}");
+
+            let here = Arc::new(());
+            let alive = Arc::downgrade(&here);
+            let answer = patiently(quiet, async move {
+                let _here = here;
+                std::future::pending().await
+            })
+            .await;
+            assert_eq!(alive.strong_count(), 1);
+            drop(answer);
+            assert_eq!(alive.strong_count(), 0);
+        });
     }
 }

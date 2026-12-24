@@ -52,10 +52,11 @@ function libraryTable() {
   });
   const head = (name) => h("th", { scope: "col", "aria-sort": librarySort.by === name ? (librarySort.down ? "descending" : "ascending") : null },
     h("button", { type: "button", className: "sort", onclick: () => { librarySort = { by: name, down: librarySort.by === name ? !librarySort.down : ["added", "size"].includes(name) }; refresh(); } }, t(`library_${name}`)));
-  return [h("p", { className: "muted" }, t("library_count", `${found.length} / ${library.items.length}`), " ", t("library_heard_here")),
+  const shown = found.slice(0, 500);    // more is slow to draw, and nobody reads it
+  return [h("p", { className: "muted" }, t("library_count", `${shown.length} / ${library.items.length}`), " ", t("library_heard_here")),
     !found.length ? h("p", { className: "empty" }, t("nothing_found")) : h("div", { className: "list scroll-x" }, h("table", { className: "data library" },
       h("thead", {}, h("tr", {}, h("th", { scope: "col" }, h("span", { className: "hidden-text" }, t("library_listen"))), Object.keys(COLUMNS).map(head), h("th", {}))),
-      h("tbody", {}, found.map((item) => libraryRow(item, may)))))];
+      h("tbody", {}, shown.map((item) => libraryRow(item, may)))))];
 }
 
 function libraryRow(item, may) {

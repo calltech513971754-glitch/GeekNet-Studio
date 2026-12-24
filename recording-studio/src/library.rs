@@ -1,7 +1,7 @@
 //! The studio's own collection: samples, loops, backing tracks, MIDI and KORG files that people brought, with what
 //! they know about them. A file stays as it came. Nothing is fetched from the network, and nothing is sent to it.
 
-use crate::disk::{hex, now, private_folder, random, read_json, write_json};
+use crate::disk::{hex, now, private_folder, random, read_or_aside, write_json};
 use crate::files;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,7 +24,7 @@ const LICENSES: [&str; 4] = ["", "own", "free", "bought"];
 
 /// What people say about a file.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default)]
 pub struct About {
     pub name: String,
     pub kind: String,
@@ -71,8 +71,8 @@ pub struct Library {
 fn tempo_in(name: &str) -> Option<f64> {
     let name = name.to_lowercase();
     let before = name[..name.find("bpm")?].trim_end_matches([' ', '_', '-']);
-    let digits = before.len() - before.bytes().rev().take_while(u8::is_ascii_digit).count();
-    before[digits..].parse().ok().filter(|tempo| (20.0..=400.0).contains(tempo))
+    let number = before.len() - before.bytes().rev().take_while(|byte| byte.is_ascii_digit() || *byte == b'.').count();
+    before[number..].trim_start_matches('.').parse().ok().filter(|tempo| (20.0..=400.0).contains(tempo))
 }
 
 impl Library {
@@ -80,7 +80,7 @@ impl Library {
         for part in ["", "files", "removed"] {
             private_folder(&folder.join(part))?;
         }
-        Ok(Library { folder: folder.to_path_buf(), items: read_json(&folder.join("list.json"))?.unwrap_or_default() })
+        Ok(Library { folder: folder.to_path_buf(), items: read_or_aside(&folder.join("list.json")).unwrap_or_default() })
     }
 
     pub fn list(&self) -> Value {
@@ -212,6 +212,11 @@ mod tests {
     }
 
     #[test]
+    fn a_name_tells_the_tempo() {
+        assert_eq!(["דבקה 112.5bpm", "x-90 BPM", "v.110bpm", "5000 bpm", "bpm"].map(tempo_in), [Some(112.5), Some(90.0), Some(110.0), None, None]);
+    }
+
+    #[test]
     fn files_are_kept_with_what_is_known_about_them() {
         let folder = std::env::temp_dir().join(format!("library-{}", random(4)));
         let mut library = Library::load(&folder).unwrap();
@@ -240,6 +245,13 @@ mod tests {
         assert_eq!(again.items, library.items);
         assert_eq!((again.items.len(), &again.find(&short.id).unwrap().about), (2, &about));
         assert!(again.file(&short.id).unwrap().0.exists());
+
+        // The version before reads what a newer one wrote, and a list that nobody can read does not stop the studio.
+        let list = folder.join("list.json");
+        std::fs::write(&list, std::fs::read_to_string(&list).unwrap().replace("\"maqam\"", "\"newer\": 1, \"maqam\"")).unwrap();
+        assert_eq!(Library::load(&folder).unwrap().items, library.items);
+        std::fs::write(&list, "[{").unwrap();
+        assert!(Library::load(&folder).unwrap().items.is_empty());
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

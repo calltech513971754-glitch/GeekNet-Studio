@@ -158,7 +158,7 @@ fn unpack(archive: &Path, password: &str, target: Option<&Path>, room: u64, go_o
     zip.by_index_decrypt(list, password.as_bytes()).map_err(fault)?.take(MOST_LIST).read_to_end(&mut text).map_err(|_| "damaged")?;
     let contents: Contents = serde_json::from_slice(&text).map_err(|_| "damaged")?;
     let paths: BTreeSet<&str> = contents.files.iter().map(|file| file.path.as_str()).collect();
-    if contents.format != 1 || paths.len() != contents.files.len() || !paths.contains("project.json") || !paths.iter().all(|path| belongs(path)) {
+    if contents.format != 1 || paths.len() > MOST_FILES || paths.len() != contents.files.len() || !paths.contains("project.json") || !paths.iter().all(|path| belongs(path)) {
         return Err("damaged");
     }
     let whole = contents.files.iter().fold(0u64, |sum, file| sum.saturating_add(file.size));
@@ -174,18 +174,18 @@ fn unpack(archive: &Path, password: &str, target: Option<&Path>, room: u64, go_o
     for file in &contents.files {
         let index = zip.index_for_name(&file.stored).ok_or("damaged")?;
         let entry = zip.by_index_decrypt(index, password.as_bytes()).map_err(fault)?;
-        let mut out: Box<dyn Write> = match target {
-            Some(target) => Box::new(File::create_new(target.join(&file.path)).map_err(|_| "disk")?),
-            None => Box::new(std::io::sink()),
-        };
+        let mut out = target.map(|target| File::create_new(target.join(&file.path))).transpose().map_err(|_| "disk")?;
+        let mut nowhere = std::io::sink();
+        let mut to: &mut dyn Write = out.as_mut().map_or(&mut nowhere, |file| file as &mut dyn Write);
         // One byte more than it should hold is enough to know that it is not the same file.
-        let (size, sha256) = copy(&mut entry.take(file.size.saturating_add(1)), &mut out, &mut |count| {
+        let (size, sha256) = copy(&mut entry.take(file.size.saturating_add(1)), &mut to, &mut |count| {
             done += count;
             go_on(done as f32 / whole.max(1) as f32)
         })?;
         if (size, &sha256) != (file.size, &file.sha256) {
             return Err("damaged");
         }
+        out.map_or(Ok(()), |file| file.sync_all()).map_err(|_| "disk")?;
     }
     let Some(target) = target else { return Ok(()) };
     let project = load_project(target).map_err(|_| "damaged")?;

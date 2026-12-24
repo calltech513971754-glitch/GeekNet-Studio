@@ -42,6 +42,15 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     }
 }
 
+/// For what the studio can do without: a damaged file is put aside, so that it does not keep everybody from recording.
+pub fn read_or_aside<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    read_json(path).unwrap_or_else(|error| {
+        eprintln!("{} cannot be read and was put aside: {error}", path.display());
+        let _ = fs::rename(path, path.with_extension(format!("{}.damaged", now())));
+        None
+    })
+}
+
 pub fn private_folder(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)?;
     #[cfg(unix)]

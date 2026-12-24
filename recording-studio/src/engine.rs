@@ -78,6 +78,8 @@ pub enum Ask {
     /// from may be before the beginning of the song, for a count-in. With reels it also records.
     Play { from: i64, #[serde(default)] counted: i64, #[serde(default)] around: Option<(i64, i64)>, #[serde(default)] until: Option<i64>, #[serde(default)] reels: Vec<Reel> },
     Stop,
+    /// To the beginning, when the music has faded out: another song was opened.
+    Rewind,
     /// Plays a sound and listens for it, to find the delay that the card does not tell about.
     Measure { input: u16 },
     /// Pulls the plug of the test card.
@@ -86,7 +88,7 @@ pub enum Ask {
 
 /// How the keys and the band are set.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Keys {
     pub sound: usize,
     pub scale: String,
@@ -925,6 +927,7 @@ pub struct Engine {
     route: Route,
     counted: i64,
     until: Option<i64>,
+    rewind: bool,
     recording: Option<Recording>,
     said: Instant,
     keys: Keys,
@@ -953,6 +956,7 @@ impl Engine {
             route: Route::new(0, None),
             counted: i64::MIN,
             until: None,
+            rewind: false,
             recording: None,
             said: Instant::now(),
             keys: Keys::default(),
@@ -1037,6 +1041,10 @@ impl Engine {
             Ask::Play { from, counted, around, until, reels } => self.play(from, counted, around, until, reels),
             Ask::Stop => {
                 self.stop(None);
+                Ok(())
+            }
+            Ask::Rewind => {
+                self.rewind = true;
                 Ok(())
             }
             Ask::Measure { input } => self.measure(input),
@@ -1254,7 +1262,7 @@ impl Engine {
                 return Err("no_input");
             }
         }
-        (self.route, self.counted, self.until) = (Route::new(from, around), counted, until);
+        (self.route, self.counted, self.until, self.rewind) = (Route::new(from, around), counted, until, false);
         self.band = self.keys.with_song || reels.iter().any(|reel| reel.inputs.iter().any(|input| *input >= OWN + 2));
         if reels.is_empty() {
             let scene = self.ready(rate, None, &[]);
@@ -1460,6 +1468,10 @@ impl Engine {
         }
         if let Some(event) = self.wires.as_mut().and_then(Wires::tick) {
             (self.say)(event);
+        }
+        if self.rewind && let Some(device) = &self.device && !device.shared.playing.load(Acquire) {
+            device.shared.position.store(0, Release);
+            self.rewind = false;
         }
         let (playing, position, rate) = self.device.as_ref().map_or((false, 0, 0), |device| (device.shared.playing.load(Acquire), device.shared.position.load(Acquire), device.wish.rate));
         self.beat.position.store(position, Release);
@@ -1803,6 +1815,25 @@ mod tests {
         bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: Some(48000), reels });
         assert_eq!(bench.until("recorded", 5.0)["error"], Value::Null); // it stops by itself too
         count(&bench.path("again.wav"), 48000);
+    }
+
+    #[test]
+    fn another_song_begins_at_its_beginning() {
+        let mut bench = Bench::new("rewind", 4.0, 48000, 256);
+        let play = || Ask::Play { from: 48000, counted: 0, around: None, until: None, reels: vec![] };
+        bench.engine.ask(play());
+        bench.run_to(60000);
+        bench.engine.ask(Ask::Stop);
+        bench.engine.ask(Ask::Rewind);
+        let end = Instant::now() + Duration::from_secs(2);
+        while bench.engine.position() != 0 && Instant::now() < end {
+            bench.engine.tick();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(bench.engine.position(), 0);
+        bench.engine.ask(Ask::Rewind);
+        bench.engine.ask(play());
+        bench.run_to(60000);
     }
 
     #[test]

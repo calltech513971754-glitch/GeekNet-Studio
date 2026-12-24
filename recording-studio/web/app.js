@@ -84,7 +84,7 @@ async function ask(path, body, signal) {
   } catch {
     throw new Error(t("connection_lost"));
   }
-  if (response.ok) return data;
+  if (response.ok && !data?.error) return data; // a long work says at its end what went wrong
   if (response.status === 401 && me) signIn(t("error_signed_out"));
   throw Object.assign(new Error(problem(data.error)), { code: data.error });
 }
@@ -445,7 +445,7 @@ function packProject({ id, name }) {
       const bar = packBar(t("pack_works"));
       state.replaceChildren(bar.show);
       try {
-        const made = await ask("pack", { do: "make", project: id, password: data.get("password"), day: new Date().toLocaleDateString("sv") }, closed.signal);
+        const made = await ask("pack", { do: "make", project: id, password: data.get("password").trim(), day: new Date().toLocaleDateString("sv") }, closed.signal);
         state.replaceChildren(h("p", {}, t("pack_ready", size(made.size))), h("div", { className: "actions" }, h("a", { className: "button main", href: `/api/pack/${made.file}`, download: made.name }, icon("download"), t("pack_download"))));
       } catch (error) { state.replaceChildren(); throw error; } finally { bar.stop(); }
     }), state]);
