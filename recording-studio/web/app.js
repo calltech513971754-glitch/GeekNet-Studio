@@ -10,6 +10,7 @@ let now = { card: false };  // the meters and the place in the song, many times 
 let computer = null;
 let exporting = [];
 let recording = false;
+let begins = null;          // where the part begins that is recorded now, when the count before it is over
 let packing = null;         // how much of a project's file is made or opened
 let looking = null;         // how far the search for plug-ins is
 let turned = [];            // knobs of plug-ins that somebody turned in the last second, in the plug-ins' own words
@@ -295,7 +296,7 @@ let loading = null;
 async function load() {
   loading ??= (async () => {
     const state = await ask(`state?seen=${whole?.version ?? 0}`);
-    [computer, exporting, recording, now, packing, looking] = [state.computer, state.exports, state.recording, state.now, state.packing, state.looking];
+    [computer, exporting, recording, begins, now, packing, looking] = [state.computer, state.exports, state.recording, state.begins, state.now, state.packing, state.looking];
     if (state.whole) {
       const before = whole?.current?.paused ?? null;
       whole = { ...state.whole, version: state.version };
@@ -311,7 +312,7 @@ function listen() {
   const socket = live = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/live`);
   socket.onmessage = async (event) => {
     const said = JSON.parse(event.data);
-    [now, recording, turned] = [said.now, said.recording, said.turned ?? []];
+    [now, recording, begins, turned] = [said.now, said.recording, said.begins, said.turned ?? []];
     if (whole && said.version !== whole.version && !loading) {
       const before = whole.current?.id;
       try { await load(); } catch { return; }

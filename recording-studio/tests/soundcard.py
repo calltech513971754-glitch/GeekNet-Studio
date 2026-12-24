@@ -5,7 +5,7 @@ to this program, which plays the keyboard and the KORG that stand there.
 
     python3 -B tests/soundcard.py PROGRAM FOLDER [CHECK ...]
 
-It needs apt, qemu-system-x86_64, busybox-static, cpio, kmod and zstd. FOLDER keeps the kernel for the next time."""
+It needs apt, gcc, libasound2-dev, qemu-system-x86_64, busybox-static, cpio, kmod and zstd. FOLDER keeps the kernel for the next time."""
 
 import json
 import os
@@ -69,6 +69,7 @@ def disk(folder, program):
         (root / name).mkdir(parents=True)
     shutil.copy2("/usr/bin/busybox", root / "bin/busybox")
     shutil.copy2(program, root / "bin/geeknet-recording")
+    run("gcc", "-O2", "-Wall", "-o", root / "bin/cable", Path(__file__).with_name("cable.c"), "-lasound")
     for library in re.findall(r"(/\S+) \(0x", run("ldd", program)):
         (root / library[1:]).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(library, root / library[1:])
@@ -273,6 +274,30 @@ def sets_levels(client, _):
     return f"{len(before)} controls; {one['name']}: {one['volume']} {one['on']}, then {after['volume']} {after['on']}"
 
 
+def knows_odd_cards(client, computer):
+    """Cards with three bytes for each sample, as many USB cards have, with 24 bits in four bytes, and with 18 inputs of 16
+    bits. A program holds the far end of the cable in that form and sends everything back, a little later."""
+    said = []
+    for form, channels in (("S24_3LE", 2), ("S24_LE", 2), ("S16_LE", 18)):
+        choose(client, None, BUILT_IN, 1024)    # the first who opens the cable decides on its form
+        computer.shell(f"cable hw:CARD=Loopback,DEV=1 {form} {channels} {RATE} > /tmp/cable.txt 2>&1 & true")
+        computer.until_shell("cat /tmp/cable.txt", f"cable: {form}, {channels} channels")
+        card = choose(client, CABLE, CABLE, 512)
+        assert (card["inputs"], card["outputs"]) == (channels, channels), card
+        song(client, form)
+        client.do("record", **{"from": 0})
+        client.until(lambda state: state["now"]["recording"] and state["now"].get("position", 0) > RATE * 4, 40, "four seconds")
+        assert f"format: {form}" in computer.shell("cat /proc/asound/Loopback/pcm0c/sub0/hw_params"), form
+        client.do("stop")
+        client.until(lambda state: not state["now"]["recording"] and client.project()["tracks"][1]["takes"], 20, "the take")
+        found = places(client)
+        assert 6 <= len(found) <= 9 and 0 < min(found) and max(found) < 6000, f"a click for every half second, and nothing else: {form} {found}"
+        choose(client, None, BUILT_IN, 1024)
+        computer.shell("killall cable")
+        said.append(f"{form} with {channels}: {len(found)} clicks")
+    return ", ".join(said)
+
+
 def is_pulled_out(client, computer):
     """The card disappears while it records: the recording is kept, it is said, and the card works again when it is back."""
     choose(client, "alsa:hw:CARD=Dummy,DEV=0", "alsa:hw:CARD=Dummy,DEV=0", 256)
@@ -403,7 +428,7 @@ def main():
         assert not any(word in card for card in cards for word in ("plug", "null", "default", "dmix", "surround")), "only cards that exist"
         assert (cards[BUILT_IN]["inputs"], cards[BUILT_IN]["outputs"]) == (2, 2), "as many channels as the card has"
 
-        for check in (records_in_place, measures, stumbles, sets_levels, speaks_midi, is_pulled_out):
+        for check in (records_in_place, measures, stumbles, sets_levels, knows_odd_cards, speaks_midi, is_pulled_out):
             for _ in range(sys.argv[3:].count(check.__name__) if sys.argv[3:] else 1):
                 began = time.monotonic()
                 print(f"{check.__name__}: {check(client, computer)} ({time.monotonic() - began:.0f} seconds)", flush=True)

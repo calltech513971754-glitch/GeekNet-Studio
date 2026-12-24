@@ -355,6 +355,8 @@ class Song(unittest.TestCase):
         self.assertEqual((first, second["at"]), (clip, at))
         samples, _ = left_side(self.file(next(name for name in self.export(stems=True) if "קול" in name)))
         for place in range(RATE // 2, at + second["length"] - 400, RATE // 2):
+            if abs(place - at) < 400:
+                continue  # where two recordings meet, each has a fade of three milliseconds, also in a click
             part = [abs(sample) for sample in samples[place - 400:place + 400]]
             self.assertLessEqual(abs(part.index(max(part)) - 400), 1, place)
             self.assertGreater(max(part), 0.3, place)
@@ -366,13 +368,41 @@ class Song(unittest.TestCase):
         self.assertEqual([clip["at"] for clip in clips], [0, RATE, middle])
         self.assertEqual(clips[-1]["at"] + clips[-1]["length"], 9 * RATE)
         self.assertIsNone(paused())
-        # Stop ends a pause, and so does another recording.
+        # Stop ends a pause. So does another recording, and going back to before this one.
         desk()
-        for ends in (lambda: self.client.do("stop"), lambda: sing(0, RATE, "stop")):
+        for ends in (lambda: self.client.do("stop"), lambda: sing(0, RATE, "stop"), lambda: self.client.do("undo")):
             sing(0, RATE, "pause")
             self.assertIsNotNone(paused())
             ends()
             self.assertIsNone(paused())
+        self.assertEqual(codes(self.client), [])
+
+    def test_a_recording_that_ends_in_the_count_changes_nothing(self):
+        self.song()
+        self.client.record(0, 3 / FASTER)
+        self.client.do("tempo", tempo=60, beats=4)
+        self.client.do("desk", desk={**self.client.whole()["desk"], "count_in": 2})
+        whole = self.client.whole()["current"]
+
+        def count(how):
+            """Records from the first second on, and ends it long before the two bars are over."""
+            self.client.do("record", **{"from": RATE})
+            self.client.until(lambda state: state["now"].get("recording") and state["now"]["position"] < 0, 20, "the count")
+            self.assertEqual(self.client.state()["begins"], RATE)
+            time.sleep(0.3)  # more than a short recording has
+            self.client.do(how)
+            self.client.until(lambda state: not state["recording"], 20, "the end")
+            self.assertIsNone(self.client.state()["begins"])
+            return self.client.whole()["current"]
+
+        self.assertEqual(count("stop"), whole)
+        # A pause stays where it would have begun, however often it is asked for.
+        for _ in range(2):
+            self.assertEqual(count("pause"), {**whole, "paused": RATE})
+        self.client.do("desk", desk={**self.client.whole()["desk"], "count_in": 0})
+        self.client.record(RATE, 2 / FASTER)
+        track = self.track()
+        self.assertEqual([(clip["at"], clip["take"]) for clip in track["clips"]][:2], [(0, track["takes"][0]["id"]), (RATE, track["takes"][1]["id"])])
         self.assertEqual(codes(self.client), [])
 
     def test_editing_changes_no_recording_and_every_step_can_be_undone(self):

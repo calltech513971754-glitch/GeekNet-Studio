@@ -63,7 +63,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n linux -n newer && chmod +x linux/* newer/*
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 busybox-static cpio kmod zstd && sudo chmod 666 /dev/kvm
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 busybox-static cpio kmod zstd libasound2-dev && sudo chmod 666 /dev/kvm
       - name: With the sound cards of a real Linux
         run: python3 -u -B tests/soundcard.py linux/geeknet-recording "$RUNNER_TEMP/computer"
       - name: As a service, with updates that work and one that does not

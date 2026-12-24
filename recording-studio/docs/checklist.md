@@ -1,6 +1,6 @@
 # Master checklist
 
-What the specification asks for, and how it stands on 24 December 2026, version 0.2.1.
+What the specification asks for, and how it stands on 24 December 2026, version 0.2.2.
 
 - **Works**: built, and a test did it from end to end. Where the test ran is in [qa.md](qa.md).
 - **Needs a device**: built, and tested as far as a computer without that device can. It is not called finished before it was tried on the real one.
@@ -24,7 +24,7 @@ What the specification asks for, and how it stands on 24 December 2026, version 
 | A project for each song, with client, date, notes, stage and versions | Works | An album has no level of its own; the search finds songs by name and client |
 | Several tracks at once | Needs a device | Eight inputs for 30 minutes on a card made for tests. Up to 64 inputs and 48 tracks |
 | Each track in its own file, the original always kept | Works | |
-| Pause and go on | Works | One button. It goes on from the last sample, also in the middle of a part that is sung again, and meanwhile everything can be heard and edited. In a loop it only stops |
+| Pause and go on | Works | One button. It goes on from the last sample, also in the middle of a part that is sung again, and meanwhile everything can be heard and edited. During the count it goes back to where the recording would have begun. In a loop it only stops |
 | Solo, mute, arm, count-in, metronome | Works | |
 | Loop recording, takes, choosing the best parts, only a marked part again | Works | |
 | Waveform and timeline; split, move, trim, fade without changing the recording | Works | |

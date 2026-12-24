@@ -12,7 +12,7 @@ let ears = null;                               // whether the mixer shows what t
 let speaking = null;                           // what holds the microphone in the control room open: {by, timer}
 let drag = null;                               // what is moved right now: {track, clip, at, length, to}
 let marking = null;                            // the part that is marked right now, in frames
-let rolled = null;                             // where the running recording began, for its picture
+let rolled = null;                             // the running recording, for its picture
 const shapes = new Map();                      // take → the lowest and highest points, 100 of each in a second
 const canvases = new Map();                    // track → its picture
 
@@ -327,12 +327,11 @@ function movePlayhead() {
     const x = (inSeconds(now.position) - view.from) * view.scale;
     const page = Math.max(0, inSeconds(now.position) - 24 / view.scale);
     if (!drag && !marking && (x > width - 24 || x < 0) && Math.abs(page - view.from) * view.scale > 1) { view.from = page; return drawSong(); }
-    if (now.recording) {
-      rolled ??= { from: now.position, levels: {}, last: 0 };
+    if (now.recording && begins !== null) {
+      rolled ??= { from: begins, levels: {}, last: 0 };
       if (now.position < rolled.last) rolled.levels = {};      // the loop begins again
-      rolled.from = Math.min(rolled.from, now.position);
       rolled.last = now.position;
-      for (const track of project().tracks) if (track.armed) (rolled.levels[track.id] ??= []).push([now.position, track.inputs[0] < 100 ? now.inputs?.[track.inputs[0]] ?? 0 : (now.mix?.[0] ?? 0)]);
+      for (const track of project().tracks) if (track.armed && now.position >= begins) (rolled.levels[track.id] ??= []).push([now.position, track.inputs[0] < 100 ? now.inputs?.[track.inputs[0]] ?? 0 : (now.mix?.[0] ?? 0)]);
       project().tracks.filter((track) => track.armed).forEach(drawLane);
     }
   }
@@ -734,8 +733,10 @@ async function playOrStop() {
   playedFrom = whole.desk.looped && whole.desk.around ? whole.desk.around[0] : cursor;
   await act("play", { from: playedFrom });
 }
+/** Where the song stays when it is stopped. In the count before a recording, that is where the recording would have begun. */
+const stopsAt = () => Math.max(0, now.position ?? cursor, begins ?? 0);
 async function stopPlaying() {
-  if (now.playing || recording) { cursor = Math.max(0, now.position ?? cursor); return act("stop"); }
+  if (now.playing || recording) { cursor = stopsAt(); return act("stop"); }
   if (paused() !== null) await act("stop"); // it does not go on any more
   putCursor(playedFrom === cursor ? 0 : playedFrom);
 }
@@ -751,7 +752,7 @@ async function startRecording() {
 async function pauseRecording() {
   if (!recording) return paused() !== null && startRecording();
   if (!is("musician") || whole.desk.looped) return;
-  cursor = Math.max(0, now.position ?? cursor);
+  cursor = stopsAt();
   await act("pause");
 }
 function toStart() { putCursor(whole.desk.around && cursor > whole.desk.around[0] ? whole.desk.around[0] : 0); view.from = Math.max(0, inSeconds(cursor) - 1); drawSong(); }
@@ -768,7 +769,7 @@ function transport() {
     if (!project()) return;
     const at = position() ?? 0, text = clockText(at);
     if (time.textContent !== text) time.textContent = text;
-    const words = at < 0 ? t("count_in_runs") : paused() !== null && !now.playing && !recording ? t("state_paused") : t("bar_beat", bars(at));
+    const words = at < (begins ?? 0) ? t("count_in_runs") : paused() !== null && !now.playing && !recording ? t("state_paused") : t("bar_beat", bars(at));
     if (place.textContent !== words) place.textContent = words;
   });
   const may = is("musician");

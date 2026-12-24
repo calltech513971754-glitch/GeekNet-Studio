@@ -1,11 +1,11 @@
 # QA report
 
-As of 24 December 2026, version 0.2.1.
+As of 24 December 2026, version 0.2.2.
 
 **No real sound card, microphone, KORG or tablet has been tried yet, and no person has opened the application on a Mac.** Everything below ran on computers of GitHub and on a developer's computer without sound. The sound cards were these three:
 
 - **The test card**, a part of the program that only tests turn on. Its input hears its output, as with a cable, and another input counts every sample, so that a single missing one is noticed.
-- **The cable of the Linux kernel** (snd-aloop) in a small virtual computer. It goes through ALSA like a real card.
+- **The cable of the Linux kernel** (snd-aloop) in a small virtual computer. It goes through ALSA like a real card, also like one that gives 24 bits in three bytes or in four, and like one with 18 inputs.
 - **The built-in card of a virtual computer** (HDA), on the installed disc.
 
 ## What the specification asks for
@@ -39,13 +39,14 @@ As of 24 December 2026, version 0.2.1.
 | --- | --- | --- |
 | `cargo test` | Linux | 102 tests of the engine, mixer, keys, tuning, sounds, plug-ins, files, library, KORG sets and sign-in |
 | `cargo test -- --ignored` | Linux | The 30 minutes |
-| `tests/test_*.py` | Linux, and a Mac before its application is released | 57 tests of the whole program through its own address, as people and strangers use it |
+| `tests/test_*.py` | Linux, and a Mac before its application is released | 58 tests of the whole program through its own address, as people and strangers use it |
 | `python3 licenses.py --check` | Linux | The list of licences against what is built in |
-| `tests/soundcard.py` | A small virtual computer with Ubuntu's kernel | The cable at two rates and buffers; measuring; a computer that stands still for 0.4 seconds; the card's own levels; the card pulled out and put back; a keyboard and a KORG at its MIDI plugs |
+| `tests/soundcard.py` | A small virtual computer with Ubuntu's kernel | The cable at two rates and buffers; measuring; a computer that stands still for 0.4 seconds; the card's own levels; the card pulled out and put back; three cards with other samples, one of them with 18 inputs; a keyboard and a KORG at its MIDI plugs |
 | `tests/installation.py` | A computer of GitHub | Installing as a service, updating, going back, falling and starting again, and the plug-ins inside the service |
 | `iso/try.py --recording` | Two empty virtual computers, one with UEFI and one with BIOS | Installing both studios from the disc without a network, recording 30 seconds, a plug-in on the voice, and a power cut while recording |
 | By hand in a browser | Chromium, at 1440, 768 and 360 wide, with a mouse and with a finger | Dragging, cutting, looping, tuning, sounds, instruments, plug-ins, users, KORG, keys, library, a project to its file and back, a lost connection |
 | By hand | Linux | A song with everything that is new in 0.2.0, opened, played, recorded and changed by 0.1.0, and opened by 0.2.0 again: every recording is there |
+| By hand | Linux | A studio of 0.1.0 opened by 0.2.1: songs, takes, settings, users and library are there, and the exported mix is the same, sample by sample |
 
 ## Faults that these tests found, all corrected
 
@@ -72,6 +73,7 @@ As of 24 December 2026, version 0.2.1.
 - The licences of the libraries inside the program did not come with it.
 - At the beginning of a song a KORG that follows its tempo was told to go on instead of to start, and its ticks came earlier than the beat by the length of the buffer.
 - On a phone the button for the export lay behind the edge of the screen, and some buttons were too low for a finger.
+- A recording that was paused or stopped during the count before it left a take with nothing but the count in it, and the next one began inside the count, or at the beginning of the song. What had been recorded there before was still kept as a take, but not heard.
 
 ## What only a real device can tell
 

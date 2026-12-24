@@ -443,7 +443,8 @@ fn take_in(project: &mut Project, journal: &Journal, frames: &[u64]) -> usize {
         for (number, (elapsed, length, whole)) in rounds.iter().enumerate() {
             let start = (*elapsed).max(ahead);
             let length = length - (start - elapsed);
-            if length < least {
+            // What was heard during the count belongs to the take that follows it. When none follows, it is no take.
+            if length - (journal.counted - route.place(start).0).max(0) < least {
                 continue;
             }
             // The first one also keeps the moment before play, because nothing that was recorded is thrown away.
@@ -526,10 +527,15 @@ impl Studio {
         self.journal.is_some()
     }
 
+    /// Where the part begins that is recorded now, when the count before it is over.
+    fn begins(&self) -> Option<i64> {
+        self.journal.as_ref().map(|journal| journal.counted)
+    }
+
     // ------------------------------------------------------------ what the page shows
 
     pub fn state(&self, seen: u64) -> Value {
-        let mut state = json!({"version": self.version, "now": self.now, "computer": self.computer, "recording": self.busy(), "exports": self.exports, "packing": self.packing, "looking": self.looking});
+        let mut state = json!({"version": self.version, "now": self.now, "computer": self.computer, "recording": self.busy(), "begins": self.begins(), "exports": self.exports, "packing": self.packing, "looking": self.looking});
         if seen != self.version {
             let current = self.current.as_ref().map(|current| {
                 json!({"id": current.id, "project": shown(&current.project), "length": current.project.length(), "undo": current.undo.len(), "redo": current.redo.len(), "paused": current.paused})
@@ -546,7 +552,7 @@ impl Studio {
     /// What moves all the time: the meters, the place in the song, and the knobs of plug-ins that somebody turns.
     pub fn live(&self) -> Value {
         let turned: Vec<&Value> = self.turned.iter().filter(|(when, _)| when.elapsed() < Duration::from_secs(1)).map(|(_, said)| said).collect();
-        json!({"version": self.version, "now": self.now, "recording": self.busy(), "turned": turned})
+        json!({"version": self.version, "now": self.now, "recording": self.busy(), "begins": self.begins(), "turned": turned})
     }
 
     /// What is installed.
@@ -865,9 +871,11 @@ impl Studio {
     fn recorded(&mut self, said: &Value) {
         let Some(journal) = self.journal.take() else { return };
         let pauses = std::mem::take(&mut self.pausing) && said["error"].is_null();
+        let counted = journal.counted;
         let (added, end) = self.finish(journal);
         if let Some(current) = &mut self.current {
-            current.paused = (pauses && added > 0).then_some(end);
+            // When it was still counting, it goes on from where it would have begun.
+            current.paused = pauses.then_some(if added > 0 { end } else { counted });
         }
         for (what, code) in [("lost", "samples_lost"), ("gaps", "card_gaps")] {
             if said[what].as_u64().unwrap_or(0) > 0 {
@@ -1393,6 +1401,10 @@ impl Studio {
                 let (from, to) = if matches!(act, Act::Undo) { (&mut current.undo, &mut current.redo) } else { (&mut current.redo, &mut current.undo) };
                 let mut other = from.pop().ok_or("nothing")?;
                 other.next = other.next.max(current.project.next); // numbers are never given twice
+                let takes = |project: &Project| project.tracks.iter().map(|track| track.takes.len()).sum::<usize>();
+                if takes(&other) < takes(&current.project) {
+                    current.paused = None; // the recording that was paused may be gone
+                }
                 to.push(std::mem::replace(&mut current.project, other));
                 (current.last, current.dirty) = (None, true);
                 self.version += 1;
