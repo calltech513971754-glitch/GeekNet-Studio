@@ -79,6 +79,8 @@ jobs:
     continue-on-error: true
     permissions:
       contents: write
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0" # as in mac/Info.plist
     defaults:
       run:
         working-directory: recording-studio
@@ -88,8 +90,9 @@ jobs:
           persist-credentials: false
       - run: rustup update stable --no-self-update && rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: Build
+        id: build
         run: |
-          cargo build --release --locked --target x86_64-apple-darwin --target aarch64-apple-darwin
+          cargo build --release --locked --keep-going --target x86_64-apple-darwin --target aarch64-apple-darwin
           mkdir -p target/release
           lipo -create target/*-apple-darwin/release/geeknet-recording -output target/release/geeknet-recording
           lipo -info target/release/geeknet-recording
@@ -101,6 +104,7 @@ jobs:
           path: recording-studio/GeekNet-Recording-Mac.zip
       - run: cargo test --release --locked --target "$(rustc -vV | sed -n 's/^host. //p')"
       - name: The whole program, as people and strangers use it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests
       - name: Release
         if: contains(github.event.head_commit.message, '[mac]')
