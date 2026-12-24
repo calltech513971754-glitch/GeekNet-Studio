@@ -1169,11 +1169,6 @@ impl Studio {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-
-    #[cfg(test)]
-    pub fn engine_id(&self) -> Option<u32> {
-        self.child.as_ref().map(Child::id)
-    }
 }
 
 fn versions(folder: &Path) -> Vec<Value> {

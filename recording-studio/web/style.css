@@ -11,7 +11,7 @@
   --button: color-mix(in srgb, var(--green) 80%, #000); --on-button: #ffffff;
   --orb1: rgb(149 87 255 / .46); --orb2: rgb(160 215 255 / .30);
   --wa-bg: #100a26; --wa-panel: #160f33; --wa-header: #21164a; --wa-hover: #21164a; --wa-active: #2e2066; --wa-div: #2c2160;
-  --rim-rgb: 255 255 255; --muted-part: 66%; --surface-part: .86; --panel-shadow: 0 6px 26px rgb(0 0 0 / .35);
+  --rim-rgb: 255 255 255; --muted-part: 66%; --surface-part: .86; --panel-shadow: 0 6px 26px rgb(0 0 0 / .35); --slider: #b48cff;
   color-scheme: dark;
 }
 [data-theme=calltech] {
@@ -76,7 +76,7 @@ bdi, .ltr { unicode-bidi: isolate; }
 .hidden-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 [hidden] { display: none !important; }
 svg.icon { width: 1.28rem; height: 1.28rem; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-[dir=rtl] svg.leave { transform: scaleX(-1); }
+[dir=rtl] svg.icon-leave { transform: scaleX(-1); }
 
 button, input, select, textarea { font: inherit; color: inherit; }
 button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 2.57rem; padding: 0 1rem; transition: background-color .12s, border-color .12s;
@@ -107,7 +107,7 @@ option { background: var(--solid); color: var(--ink); }
 input[type=checkbox] { appearance: none; flex: none; display: grid; place-items: center; width: 1.2rem; height: 1.2rem; margin: 0; border: 1.5px solid color-mix(in srgb, var(--text) 48%, transparent); border-radius: 4px; }
 input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); }
 input[type=checkbox]:checked::after { content: ""; width: 4px; height: 8px; margin-top: -2px; border: solid var(--on-accent); border-width: 0 2px 2px 0; transform: rotate(45deg); }
-input[type=range] { width: 100%; min-height: 2rem; margin: 0; accent-color: var(--line); }
+input[type=range] { width: 100%; min-height: 2rem; margin: 0; accent-color: var(--slider, var(--line)); direction: ltr; }
 label.field { display: grid; gap: 4px; font-size: .93rem; align-content: start; }
 label.check { display: flex; align-items: center; gap: 8px; min-height: 2.57rem; font-size: .93rem; }
 .error { color: var(--program-ink); font-size: .93rem; }
@@ -133,6 +133,7 @@ progress { accent-color: var(--line); }
 .page-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 20px; background: var(--bar); border-bottom: 1px solid var(--hairline); min-height: 3.9rem; }
 .page-head h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .page-head .space { flex: 1; }
+.page-head .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .page-body { width: 100%; max-width: 1240px; margin-inline: auto; padding: 20px 24px 40px; display: grid; gap: 24px; align-content: start; }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .toolbar .space { flex: 1; }
@@ -224,9 +225,9 @@ progress { accent-color: var(--line); }
 .mixer .channel.chosen { background: var(--selected); border-radius: 8px; }
 .mixer .channel .name { min-height: 2rem; padding: 0 4px; border: 0; background: none; overflow: hidden; }
 .mixer .channel .name bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mixer .fader { display: grid; grid-template-columns: auto auto; justify-content: center; gap: 10px; height: 10rem; }
-.mixer .fader input { writing-mode: vertical-lr; direction: rtl; width: 2rem; height: 10rem; min-height: 0; }
-.mixer .fader .tall { width: 9px; height: 10rem; border: 1px solid var(--border); border-radius: 4px; background: var(--field); overflow: hidden; }
+.mixer .fader { display: grid; grid-auto-flow: column; justify-content: center; gap: 10px; height: 8.6rem; }
+.mixer .fader input { writing-mode: vertical-lr; direction: rtl; width: 2rem; height: 8.6rem; min-height: 0; }
+.mixer .fader .tall { width: 9px; height: 8.6rem; margin: 0; border: 1px solid var(--border); border-radius: 4px; background: var(--field); overflow: hidden; }
 .mixer .fader .tall i { display: block; height: 100%; background: linear-gradient(0deg, var(--preview) 0 72%, var(--warning) 72% 92%, var(--program) 92%); clip-path: inset(100% 0 0 0); }
 .mixer output { text-align: center; direction: ltr; font-variant-numeric: tabular-nums; font-size: .86rem; color: var(--muted); }
 .mixer .switches { display: flex; justify-content: center; gap: 4px; }
@@ -321,16 +322,18 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
 /* On a phone the rail becomes a bar at the top. */
 @media (max-width: 760px) {
   .studio { padding-inline-start: 0; }
-  .rail { position: sticky; inset-block: 0 auto; flex-direction: row; width: 100%; padding: 4px 8px; border-inline-end: 0; border-bottom: 1px solid var(--hairline); overflow-x: auto; }
+  .rail { position: sticky; inset-block: 0 auto; flex-direction: row; gap: 0; width: 100%; padding: 4px; border-inline-end: 0; border-bottom: 1px solid var(--hairline); overflow-x: auto; }
   .rail .home { display: none; }
-  .rail .item { width: auto; flex: 1 0 auto; min-width: 3.6rem; min-height: 3.2rem; padding: 5px 4px; gap: 2px; font-size: .78rem; }
+  .rail .item { width: auto; flex: 1 0 auto; min-width: 2.9rem; min-height: 3.2rem; padding: 5px 2px; gap: 2px; font-size: .75rem; }
   .rail .item[aria-current=page]::before { inset-block: auto 0; inset-inline: 10px; width: auto; height: 3px; }
   .rail .space { display: none; }
   .page-head { padding: 8px 12px; }
+  .page-head .tools { width: 100%; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
+  .page-head .tools button { flex: none; }
   .page-body { padding: 14px 12px 28px; }
   .keys-page { padding: 12px; }
-  .song { grid-template-columns: 8.4rem minmax(0, 1fr); }
-  .lane-head { padding-inline: 6px; }
+  .song { grid-template-columns: 8.8rem minmax(0, 1fr); }
+  .lane-head { grid-template-columns: minmax(0, 1fr); padding-inline: 6px; }
   .lane-head .input { display: none; }
   .lane-head .switches { gap: 2px; }
   .lane-head .switches button { min-width: 1.9rem; padding: 0; }
@@ -338,7 +341,10 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
   .desk { max-height: 52vh; }
   .strip { padding-inline: 12px; }
   .transport { padding: 6px 8px; gap: 6px; }
-  .transport button { min-width: 2.7rem; }
+  .transport button { min-width: 2.7rem; padding-inline: .4rem; }
+  .transport .clock { min-width: 7.6rem; padding-inline: 6px; }
+  .transport .clock b { font-size: 1.14rem; }
+  .transport select { width: 6.2rem; padding-inline: .5rem; }
   .transport .main-meter { display: none; }
   .facts > div { flex-basis: 45%; border-bottom: 1px solid var(--hairline); }
   #toast, [dir=ltr] #toast { left: 16px; bottom: 9rem; }

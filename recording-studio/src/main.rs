@@ -262,12 +262,16 @@ async fn serve(app: Arc<App>, listener: std::net::TcpListener, tls: Option<(Path
             #[allow(deprecated)] // the newer one needs a C compiler, and brings nothing inside a home network
             let _ = rustls::crypto::ring::default_provider().install_default();
             let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(certificate, key).await?;
-            let mut server = axum_server::from_tcp_rustls(listener, config)?.handle(handle).http1_only();
+            // Only HTTP/1.1, which has the header that says how the studio was called, and the socket for the meters.
+            let mut one = (*config.get_inner()).clone();
+            one.alpn_protocols = vec![b"http/1.1".to_vec()];
+            config.reload_from_config(Arc::new(one));
+            let mut server = axum_server::from_tcp_rustls(listener, config)?.handle(handle);
             server.http_builder().http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(patience);
             server.serve(service).await?;
         }
         None => {
-            let mut server = axum_server::from_tcp(listener)?.handle(handle).http1_only();
+            let mut server = axum_server::from_tcp(listener)?.handle(handle);
             server.http_builder().http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(patience);
             server.serve(service).await?;
         }

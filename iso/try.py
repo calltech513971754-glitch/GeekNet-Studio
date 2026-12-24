@@ -1,7 +1,10 @@
 """Installs the disc on an empty virtual computer, starts it, and checks
 that the studio answers, also after a fixed address and another port are chosen on the first screen.
 
-    try.py DISC.iso FOLDER [--bios]
+    try.py DISC.iso FOLDER [--bios] [--recording]
+
+--recording: the recording studio is on the disc too. It then records from the computer's sound card, and the
+power goes out in the middle of a recording.
 
 It uses KVM when there is one. Pictures of the screen are kept in FOLDER."""
 
@@ -18,8 +21,9 @@ import time
 import urllib.request
 from pathlib import Path
 
-PORT, OTHER_PORT = 18480, 18481      # here, for 8480 and 9000 in the virtual computer
-SSH_PORT = 18422
+HERE = 19000 if "--bios" in sys.argv else 18000      # so that both kinds of computers can be tried at the same time
+PORT, OTHER_PORT = HERE + 480, HERE + 481      # here, for 8480 and 9000 in the virtual computer
+SSH_PORT, RECORDING_PORT = HERE + 422, HERE + 490
 PASSWORD = "only-for-this-test"
 ANSWERS = """
   # What went wrong is written to the serial port, which this program reads.
@@ -115,6 +119,46 @@ def over_ssh(folder, command):
                           env={**os.environ, "SSH_ASKPASS": str(helper), "SSH_ASKPASS_REQUIRE": "force"})
 
 
+def recording_studio(folder, computer, patience):
+    """The other studio on the disc, as a person at a browser uses it."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "recording-studio" / "tests"))
+    from client import Client
+
+    computer.wait_for(RECORDING_PORT, 60 * patience)
+    code = re.search(r"Setup code:\s+(\S+)", over_ssh(folder, "cat /run/geeknet-recording/console.issue").stdout)
+    if not code:
+        computer.give_up("the recording studio shows no setup code")
+    person = Client(f"https://127.0.0.1:{RECORDING_PORT}")
+    try:
+        person.set_up(code[1], "admin", PASSWORD)
+        card = person.until(lambda state: state["whole"]["card"], 60 * patience, "a sound card")
+        print("sound cards:", json.dumps(person.whole()["cards"], ensure_ascii=False), "\nopened:", card, flush=True)
+        song = person.do("create", name="שיר ניסיון", client="", rate=48000, tempo=120, beats=4)["id"]
+        person.do("add_track", name="קול")
+        voice = person.project()["tracks"][0]["id"]
+        person.do("track", track=voice, name="קול", inputs=[0], armed=True, monitor=False)
+        person.record(0, 30)
+        takes, notes = person.project()["tracks"][0]["takes"], [note["code"] for note in person.whole()["notes"]]
+        print("recorded", takes[0]["length"] / 48000, "seconds, latency", person.state()["now"].get("latency"), "ms, notes:", notes, flush=True)
+        if len(takes) != 1 or takes[0]["length"] < 30 * 48000 or "samples_lost" in notes:
+            computer.give_up("the recording is not whole")
+        person.do("record", **{"from": 0})
+        person.until(lambda state: state["now"].get("position", 0) > 10 * 48000, 60, "the second recording")
+        computer.tell("system_reset")
+        computer.wait_for(RECORDING_PORT, 300 * patience)
+        person.sign_in("admin", PASSWORD)
+        if not person.get("projects")["projects"][0]["unfinished"]:
+            computer.give_up("the studio forgot the recording that the power cut ended")
+        person.do("open", id=song)
+        takes, notes = person.project()["tracks"][0]["takes"], [note["code"] for note in person.whole()["notes"]]
+        print("after the power cut:", [take["length"] / 48000 for take in takes], "seconds, notes:", notes, flush=True)
+        if len(takes) != 2 or takes[1]["length"] < 8 * 48000 or "recovered" not in notes:
+            computer.give_up("the recording that the power cut ended is not whole")
+    except (AssertionError, OSError) as error:
+        print(over_ssh(folder, "cat /proc/asound/cards; ls -l /dev/snd; systemctl --no-pager status geeknet-recording").stdout)
+        computer.give_up(f"the recording studio: {error}")
+
+
 def main():
     disc, folder, bios = Path(sys.argv[1]).resolve(), Path(sys.argv[2]), "--bios" in sys.argv
     shutil.rmtree(folder, ignore_errors=True)
@@ -146,7 +190,9 @@ def main():
     computer.process.wait()
     print(f"installed in {int(time.monotonic() - started) // 60} minutes")
 
-    computer = Computer(folder, "-nic", f"user,hostfwd=tcp:127.0.0.1:{PORT}-:8480,hostfwd=tcp:127.0.0.1:{OTHER_PORT}-:9000,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22", bios=bios)
+    ports = {PORT: 8480, OTHER_PORT: 9000, SSH_PORT: 22, RECORDING_PORT: 8490}
+    sound = ["-audiodev", "none,id=sound", "-device", "intel-hda", "-device", "hda-duplex,audiodev=sound"] if "--recording" in sys.argv else []
+    computer = Computer(folder, "-nic", "user" + "".join(f",hostfwd=tcp:127.0.0.1:{port}-:{inside}" for port, inside in ports.items()), *sound, bios=bios)
     computer.wait_for(PORT, 300 * patience)
     time.sleep(20 * patience)
     computer.show("first-screen")
@@ -172,6 +218,10 @@ def main():
     if checks != ["log", "ok"]:
         computer.give_up(f"what the person can reach is not right: {checks}")
     computer.show("repair-screen")
+    if "--recording" in sys.argv:
+        recording_studio(folder, computer, patience)
+        time.sleep(5 * patience)
+        computer.show("login-screen")
     if "--keep" in sys.argv:
         print("running; monitor:", computer.monitor)
         return

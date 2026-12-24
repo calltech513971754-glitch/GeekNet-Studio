@@ -24,7 +24,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
-type Failed = (StatusCode, &'static str);
+/// An answer that says no: with a code that the pages have the words for.
+#[derive(Debug)]
+pub struct Failed(StatusCode, &'static str);
 type Reply = Result<Response, Failed>;
 
 const COOKIE: &str = "recording-session";
@@ -73,11 +75,13 @@ pub fn router(app: Arc<App>) -> Router {
     for (path, kind, data) in crate::pages::PAGES {
         router = router.route(path, get(move || async move { ([(header::CONTENT_TYPE, *kind)], Bytes::from_static(data)) }));
     }
-    router.fallback(|| async { refuse((StatusCode::NOT_FOUND, "not_found")) }).layer(middleware::from_fn_with_state(app.clone(), guard)).with_state(app)
+    router.fallback(|| async { wrong("not_found") }).layer(middleware::from_fn_with_state(app.clone(), guard)).with_state(app)
 }
 
-fn refuse((status, code): Failed) -> Response {
-    (status, axum::Json(json!({"error": code}))).into_response()
+impl IntoResponse for Failed {
+    fn into_response(self) -> Response {
+        (self.0, axum::Json(json!({"error": self.1}))).into_response()
+    }
 }
 
 fn reply(value: impl serde::Serialize) -> Reply {
@@ -92,12 +96,12 @@ fn wrong(code: &'static str) -> Failed {
         "wait" => StatusCode::TOO_MANY_REQUESTS,
         _ => StatusCode::BAD_REQUEST,
     };
-    (status, code)
+    Failed(status, code)
 }
 
 /// Runs what may wait for a disk or count on a password outside the threads that serve everybody.
 async fn work<T: Send + 'static>(job: impl FnOnce() -> Result<T, &'static str> + Send + 'static) -> Result<T, Failed> {
-    tokio::task::spawn_blocking(job).await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "internal"))?.map_err(wrong)
+    tokio::task::spawn_blocking(job).await.map_err(|_| Failed(StatusCode::INTERNAL_SERVER_ERROR, "internal"))?.map_err(wrong)
 }
 
 // ---------------------------------------------------------------- who may ask
@@ -107,21 +111,26 @@ async fn guard(State(app): State<Arc<App>>, request: Request, then: Then) -> Res
     let headers = request.headers();
     let host = headers.get(header::HOST).and_then(|host| host.to_str().ok()).unwrap_or("").to_string();
     if !known_host(&host, &app.names) {
-        return refuse((StatusCode::MISDIRECTED_REQUEST, "bad_host"));
+        return Failed(StatusCode::MISDIRECTED_REQUEST, "bad_host").into_response();
     }
     let origin = headers.get(header::ORIGIN).map(|origin| origin.to_str().unwrap_or("?").to_string());
     let here = format!("{}://{host}", if app.tls { "https" } else { "http" });
     let changes = request.method() != Method::GET && request.method() != Method::HEAD;
     let socket = headers.contains_key(header::UPGRADE);
     if origin.as_ref().is_some_and(|origin| *origin != here) || socket && origin.is_none() {
-        return refuse((StatusCode::FORBIDDEN, "bad_request"));
+        return Failed(StatusCode::FORBIDDEN, "bad_request").into_response();
     }
     // A form of another site can send text, but neither of these.
     let kind = headers.get(header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok()).unwrap_or("");
     if changes && !["application/json", "application/octet-stream"].contains(&kind.split(';').next().unwrap_or("").trim()) {
-        return refuse((StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_request"));
+        return Failed(StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_request").into_response();
     }
     let mut response = then.run(request).await;
+    // What was refused before it reached the studio gets a code as well.
+    if response.status().is_client_error() && response.headers().get(header::CONTENT_TYPE).is_none_or(|kind| kind != "application/json") {
+        let code = if response.status() == StatusCode::PAYLOAD_TOO_LARGE { "too_large" } else { "bad_request" };
+        response = Failed(response.status(), code).into_response();
+    }
     let set = [
         ("cache-control", "no-store"),
         ("x-content-type-options", "nosniff"),
@@ -452,7 +461,7 @@ pub async fn send(path: PathBuf, name: &str, headers: &HeaderMap) -> Reply {
     if range.is_some() {
         response = response.header(header::CONTENT_RANGE, format!("bytes {first}-{last}/{size}"));
     }
-    response.body(Body::from_stream(stream)).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "internal"))
+    response.body(Body::from_stream(stream)).map_err(|_| Failed(StatusCode::INTERNAL_SERVER_ERROR, "internal"))
 }
 
 /// Writes what is sent into a file of its own, as it comes, and never more than there is room for.

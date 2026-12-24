@@ -43,7 +43,7 @@ function h(tag, options = {}, ...children) {
 function icon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("class", `icon ${name}`);
+  svg.setAttribute("class", `icon icon-${name}`);
   svg.setAttribute("aria-hidden", "true");
   for (const [tag, attributes] of ICONS[name]) {
     const shape = document.createElementNS(svg.namespaceURI, tag);
@@ -109,7 +109,8 @@ function send(key, what, more) {
 const pad = (number, digits = 2) => String(Math.floor(number)).padStart(digits, "0");
 const duration = (seconds) => `${seconds >= 3600 ? `${Math.floor(seconds / 3600)}:` : ""}${pad(seconds / 60 % 60)}:${pad(seconds % 60)}`;
 const LOCALES = { he: "he-IL", ar: "ar-u-nu-latn", en: "en-GB" };
-const date = (time) => new Date(time * 1000).toLocaleString(LOCALES[language], { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" });
+/** From left to right in every language, or the day and the hour change places. */
+const date = (time) => `\u2066${new Date(time * 1000).toLocaleString(LOCALES[language], { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(/\u200f/g, "")}\u2069`;
 function size(bytes) {
   const steps = ["B", "KB", "MB", "GB", "TB"];
   let step = 0;
@@ -310,7 +311,7 @@ function show(name) {
   page = name;
   history.replaceState(null, "", `#${name}`);
   draw();
-  document.querySelector("main")?.scrollTo?.(0, 0);
+  scrollTo(0, 0);
 }
 
 function draw() {

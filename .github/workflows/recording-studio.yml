@@ -54,3 +54,61 @@ jobs:
           name: mac
           path: recording-studio/GeekNet-Recording-Mac.zip
       - run: cargo test --release --locked
+
+  disc:
+    if: contains(github.event.head_commit.message, '[disc]')
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.STUDIO }}
+          path: live
+          persist-credentials: false
+      - name: The program that was tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n linux -D more/geeknet-recording
+          chmod +x more/geeknet-recording/geeknet-recording
+          cp -r recording-studio/install.sh recording-studio/system more/geeknet-recording/
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso squashfs-tools dpkg-dev qemu-system-x86 qemu-utils ovmf python3-pil
+      - name: Build
+        run: |
+          sudo STUDIO="$PWD/live" MORE="$PWD/more" iso/build.sh "$PWD/geeknet-all.iso" /mnt/disc
+          sudo chown "$USER" geeknet-all.iso /mnt/disc
+          sha256sum geeknet-all.iso | tee geeknet-all.iso.sha256
+      - name: Keep the test studios away from the makers' servers
+        run: grep -oh "https://[a-z0-9.-]*workers\.dev" live/studio/*.py | sort -u | sed "s,https://,0.0.0.0 ," | sudo tee -a /etc/hosts
+      - name: Install from it on two empty computers, a new one and an old one
+        run: |
+          sudo chmod 666 /dev/kvm
+          python3 -u iso/try.py geeknet-all.iso /mnt/disc/try --recording > uefi.txt 2>&1 & new=$!
+          python3 -u iso/try.py geeknet-all.iso /mnt/disc/try-bios --recording --bios > bios.txt 2>&1 & old=$!
+          failed=0
+          wait $new || failed=1
+          wait $old || failed=1
+          grep -v "a PNG in base64" uefi.txt bios.txt
+          exit $failed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: screens
+          path: |
+            /mnt/disc/try/*.png
+            /mnt/disc/try-bios/*.png
+      # Every disc gets a tag of its own, so none that somebody is trying is ever replaced.
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "disc-all-$(date -u +%Y.%m.%d)-$GITHUB_RUN_NUMBER" geeknet-all.iso geeknet-all.iso.sha256 \
+            --target "$GITHUB_SHA" --prerelease --latest=false --title "Both studios on one disc $(date -u +%d.%m.%Y)" \
+            --notes "A preview. Installs Ubuntu Server 24.04 without a desktop, with GeekNet Studio and GeekNet Recording Studio inside. For Intel and AMD computers. **It erases the disk that you choose.**"

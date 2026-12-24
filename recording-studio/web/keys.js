@@ -38,7 +38,7 @@ function tuningOf(scale, root) {
 function keysPage() {
   if (!korgStyles.length) ask("korg").then((data) => { korgStyles = data.styles; refresh(); }).catch((error) => toast(error.message));
   const may = is("musician");
-  return [pageHead(t("page_keys"), part("span", "lamp", () => [Boolean(whole.card)], () => t(whole.card ? "keys_ready" : "state_no_card"), {})),
+  return [pageHead(t("page_keys"), part("span", "", () => [Boolean(whole.card)], () => h("span", { className: `lamp ${whole.card ? "good" : "wait"}` }, t(whole.card ? "keys_ready" : "state_no_card")))),
     h("div", { className: "keys-page" },
       part("div", "sounds", () => [whole.keys.sound], () => SOUNDS.map((name, index) => h("button", { type: "button", "aria-pressed": String(whole.keys.sound === index), disabled: !may, onclick: () => setKeys({ sound: index }) }, t(`sound_${name}`))), { role: "group", "aria-label": t("sounds") }),
       part("div", "columns", () => [whole.keys.scale, whole.keys.root, language], () => [
@@ -145,7 +145,7 @@ function bandPart() {
         (id) => { const style = allStyles().find((other) => other.id === id); setKeys({ style, tempo: style.tempo }); }, { disabled }))]),
       knob(t("tempo"), () => whole.keys.tempo, (tempo) => setKeys({ tempo }), { min: 40, max: 240, step: 1, text: (value) => `${value} BPM`, disabled }),
       knob(t("band_volume"), () => whole.keys.band_volume, (band_volume) => setKeys({ band_volume }), { min: -60, max: 6, step: 0.5, text: decibels, rest: -3, disabled }),
-      part("div", "", () => whole.keys.split, () => [check(t("split"), whole.keys.split !== null, (on) => setKeys({ split: on ? 60 : null }), { disabled }), h("p", { className: "muted" }, t("split_help", noteName(whole.keys.split ?? 60)))])),
+      part("div", "", () => whole.keys.split, () => [check(t("left_hand"), whole.keys.split !== null, (on) => setKeys({ split: on ? 60 : null }), { disabled }), h("p", { className: "muted" }, t("left_hand_help", noteName(whole.keys.split ?? 60)))])),
     h("div", { className: "part" }, h("div", { className: "toolbar" },
       part("div", "toolbar", () => now.band?.playing, () => now.band?.playing ? button(t("band_stop"), () => touch({ play: "stop" }), "big main", { symbol: "stop", disabled }) : button(t("band_start"), () => touch({ play: "start", part: whole.keys.part }), "big main", { symbol: "play", disabled: disabled || !whole.card })),
       button(t("band_wait"), () => { touch({ play: "wait", on: true }); toast(t("band_waits")); }, "big", { disabled }), chord, beats),

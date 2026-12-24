@@ -48,12 +48,12 @@ function songPage() {
   const file = h("input", { type: "file", accept: ".wav,.mp3,.flac,.m4a,.aac,.ogg,.aif,.aiff,audio/*", hidden: true, multiple: true, onchange: () => { bringIn([...file.files]); file.value = ""; } });
   const head = part("header", "page-head", () => [project().name, project().client, project().stage, project().rate, whole.current.undo, whole.current.redo, recording, exporting], () => [
     h("h1", {}, h("bdi", {}, project().name)), h("span", { className: "muted" }, project().client && [h("bdi", {}, project().client), " · "], t(`stage_${project().stage}`), " · ", ltr(`${project().rate / 1000} kHz`)),
-    h("span", { className: "space" }),
+    h("span", { className: "space" }), h("div", { className: "tools" },
     is("engineer") && [small("undo", t("undo"), () => act("undo"), "", { disabled: !whole.current.undo || recording }), small("redo", t("redo"), () => act("redo"), "", { disabled: !whole.current.redo || recording })],
     is("musician") && button(t("import"), () => file.click(), "", { symbol: "upload", disabled: recording }),
     is("engineer") && button(t("versions"), projectVersions, "", { symbol: "save" }),
     is("engineer") && button(t("project_details"), projectDetails, "", { symbol: "edit" }),
-    button(exporting.some((item) => item.state === "working") ? `${t("export_works")} ${Math.round(exporting.at(-1).part * 100)}%` : t("export"), exportDialog, "", { symbol: "export" })]);
+    button(exporting.some((item) => item.state === "working") ? `${t("export_works")} ${Math.round(exporting.at(-1).part * 100)}%` : t("export"), exportDialog, "", { symbol: "export" }))]);
   return [head, file, songArea(), desk()];
 }
 
@@ -316,7 +316,8 @@ function movePlayhead() {
   const width = songArea.ruler.clientWidth;
   if (now.playing) {
     const x = (inSeconds(now.position) - view.from) * view.scale;
-    if (!drag && !marking && (x > width - 24 || x < 0)) { view.from = Math.max(0, inSeconds(now.position) - 24 / view.scale); drawSong(); }
+    const page = Math.max(0, inSeconds(now.position) - 24 / view.scale);
+    if (!drag && !marking && (x > width - 24 || x < 0) && Math.abs(page - view.from) * view.scale > 1) { view.from = page; return drawSong(); }
     if (now.recording) {
       rolled ??= { from: now.position, levels: {}, last: 0 };
       if (now.position < rolled.last) rolled.levels = {};      // the loop begins again
