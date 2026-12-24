@@ -57,7 +57,7 @@ def main():
     version, newer = (subprocess.run([program, "version"], capture_output=True, text=True, check=True).stdout.strip() for program in programs)
     work = Path(tempfile.mkdtemp())
     first, second = (package(work / name, program.read_bytes()) for name, program in zip(("first", "second"), programs))
-    broken = package(work / "broken", b'#!/bin/sh\n[ "$1" = version ] && echo 9.9.9\nexit 1\n')
+    broken = package(work / "broken", b'#!/bin/sh\n[ "$1" = version ] && echo 9.9.9 && exit 0\nexit 1\n')
 
     # A sound card for tests, because this computer has none.
     Path("/etc/systemd/system/geeknet-recording.service.d").mkdir(parents=True)
