@@ -1,7 +1,9 @@
 """Installs the program on this computer as a service, and does to it what happens to a service. It needs root and
 systemd and changes the computer, so it is for an empty one only: GitHub's.
 
-    sudo python3 -B tests/installation.py PROGRAM"""
+    sudo python3 -B tests/installation.py PROGRAM NEWER
+
+NEWER is the same program with a higher version."""
 
 import json
 import re
@@ -51,12 +53,10 @@ def wait(check, what):
 
 
 def main():
-    program = Path(sys.argv[1]).read_bytes()
-    version = subprocess.run([sys.argv[1], "version"], capture_output=True, text=True, check=True).stdout.strip()
+    programs = [Path(name).resolve() for name in sys.argv[1:]]
+    version, newer = (subprocess.run([program, "version"], capture_output=True, text=True, check=True).stdout.strip() for program in programs)
     work = Path(tempfile.mkdtemp())
-    newer = version[:-1] + "9"
-    first = package(work / "first", program)
-    second = package(work / "second", program.replace(version.encode(), newer.encode()))
+    first, second = (package(work / name, program.read_bytes()) for name, program in zip(("first", "second"), programs))
     broken = package(work / "broken", b'#!/bin/sh\n[ "$1" = version ] && echo 9.9.9\nexit 1\n')
 
     # A sound card for tests, because this computer has none.

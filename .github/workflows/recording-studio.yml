@@ -1,5 +1,5 @@
-# GeekNet Recording Studio, on its own branch: tests on Linux and on a Mac with Apple silicon, the file for the Mac,
-# and, when a commit asks for it with [disc], one installation disc with both studios.
+# GeekNet Recording Studio, on its own branch: tests on Linux and on a Mac, the application for the Mac, released when a
+# commit asks for it with [mac], and, when it asks with [disc], one installation disc with both studios.
 # Nothing here updates a studio: the release is a preview, and never the latest.
 name: Recording studio
 on:
@@ -38,6 +38,14 @@ jobs:
         with:
           name: linux
           path: recording-studio/geeknet-recording
+      - name: The same as a newer version, to try an update with
+        run: |
+          sed -i '0,/^version = .*/s//version = "99.0.0"/' Cargo.toml
+          mkdir newer && cargo build --release && strip -o newer/geeknet-recording target/release/geeknet-recording
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: newer
+          path: recording-studio/newer/geeknet-recording
 
   computer:
     needs: linux
@@ -56,17 +64,57 @@ jobs:
       - name: The program that was tested
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n linux && chmod +x geeknet-recording
+        run: gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n linux -n newer && chmod +x linux/* newer/*
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 busybox-static cpio kmod zstd && sudo chmod 666 /dev/kvm
       - name: With the sound cards of a real Linux
-        run: python3 -u -B tests/soundcard.py geeknet-recording "$RUNNER_TEMP/computer"
+        run: python3 -u -B tests/soundcard.py linux/geeknet-recording "$RUNNER_TEMP/computer"
       - name: As a service, with updates that work and one that does not
         if: ${{ !cancelled() }}
-        run: sudo python3 -u -B tests/installation.py "$PWD/geeknet-recording"
+        run: sudo python3 -u -B tests/installation.py linux/geeknet-recording newer/geeknet-recording
 
+  # Built on a Mac with an Intel processor, for both kinds, because the other runners are seldom free.
   mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: recording-studio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update && rustup target add aarch64-apple-darwin
+      - name: Build
+        run: |
+          cargo build --release --locked --target x86_64-apple-darwin --target aarch64-apple-darwin
+          mkdir -p target/release
+          lipo -create target/*-apple-darwin/release/geeknet-recording -output target/release/geeknet-recording
+          lipo -info target/release/geeknet-recording
+          sh mac/bundle.sh GeekNet-Recording-Mac.zip
+          shasum -a 256 GeekNet-Recording-Mac.zip | tee GeekNet-Recording-Mac.zip.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac
+          path: recording-studio/GeekNet-Recording-Mac.zip
+      - run: cargo test --release --locked --target x86_64-apple-darwin
+      - name: The whole program, as people and strangers use it
+        run: PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests
+      - name: Release
+        if: contains(github.event.head_commit.message, '[mac]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "mac-$(date -u +%Y.%m.%d)-$GITHUB_RUN_NUMBER" GeekNet-Recording-Mac.zip GeekNet-Recording-Mac.zip.sha256 \
+            --target "$GITHUB_SHA" --prerelease --latest=false --title "GeekNet Recording Studio for Mac $(date -u +%d.%m.%Y)" \
+            --notes "A preview. For Macs with Apple silicon or an Intel processor, macOS 13 and later. It is not signed with a paid Apple account, so macOS asks before it opens it the first time: System Settings, Privacy & Security. It has not been tried with a real sound card on a Mac yet."
+
+  # The same tests on Apple silicon, when such a Mac is free.
+  silicon:
     runs-on: macos-15
     timeout-minutes: 40
+    continue-on-error: true
     defaults:
       run:
         working-directory: recording-studio
@@ -75,12 +123,8 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup update stable --no-self-update
-      - run: cargo build --release --locked && sh mac/bundle.sh GeekNet-Recording-Mac.zip && ls -l GeekNet-Recording-Mac.zip
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: mac
-          path: recording-studio/GeekNet-Recording-Mac.zip
       - run: cargo test --release --locked
+      - run: cargo build --release --locked && PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests
 
   disc:
     if: contains(github.event.head_commit.message, '[disc]')
