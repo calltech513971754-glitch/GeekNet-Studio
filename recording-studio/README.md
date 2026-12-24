@@ -19,7 +19,7 @@ sudo sh geeknet-recording/install.sh
 
 ההקלטות, הפרויקטים וההגדרות נשארים.
 
-**על Mac, עם שבב M או Intel.** פותחים את ה-ZIP וגוררים את GeekNet Recording לתיקיית היישומים. התוכנה לא חתומה בחשבון Apple בתשלום, ולכן בפעם הראשונה macOS חוסם אותה. מאשרים אותה ב-System Settings, תחת Privacy & Security, בכפתור Open Anyway. macOS מבקש גם אישור למיקרופון.
+**על Mac, עם שבב M או Intel.** פותחים את ה-ZIP וגוררים את GeekNet Recording לתיקיית היישומים. התוכנה לא חתומה בחשבון Apple בתשלום, ולכן בפעם הראשונה macOS כותב "Not Opened". לוחצים Done, ולא Move to Trash, ואז מאשרים אותה ב-System Settings, תחת Privacy & Security, בכפתור Open Anyway. אחר כך macOS שואל על המיקרופון, ולוחצים Allow.
 
 ב-Mac האולפן נפתח בדפדפן, ולצידו חלון קטן: הכתובת, קוד ההגדרה, ומתג שפותח את האולפן גם לטאבלטים ולמחשבים אחרים ברשת. סגירת החלון לא עוצרת את האולפן. יציאה מהיישום עוצרת אותו, ובזמן הקלטה הוא שואל קודם.
 

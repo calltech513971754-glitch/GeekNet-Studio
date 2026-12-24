@@ -1,6 +1,6 @@
 # Security
 
-As of 24 December 2026, version 0.3.0. What was tried here was tried by programs and by the author, not by somebody independent.
+As of 25 December 2026, version 0.3.1. What was tried here was tried by programs and by the author, not by somebody independent.
 
 ## Who could want what
 
@@ -10,7 +10,7 @@ A studio's computer stands in a network with other people's computers and phones
 
 | | |
 | --- | --- |
-| First administrator | Needs a code that only the computer's own screen shows |
+| First administrator | Needs a code that only the computer's own screen shows. On a Mac that is the window of the application, which also gives it to the browser there, after a #, the part of an address that no browser sends |
 | Password | At least 10 characters, kept with scrypt (N 32768, r 8, p 1) and a salt of its own |
 | Second step | A code from an authenticator app, for everybody. A code works once. Eight recovery codes |
 | Guessing | Five wrong tries lock the name for a minute. The answer does not tell whether a name exists |
@@ -23,7 +23,7 @@ A studio's computer stands in a network with other people's computers and phones
 
 | | |
 | --- | --- |
-| In the network | HTTPS with a certificate that the computer made itself, so the browser warns the first time. It can be closed to the network |
+| In the network | HTTPS with a certificate that the computer made itself, so the browser warns the first time. It can be closed to the network, on a Mac also while it runs: whoever is connected from another computer is out at once |
 | Pages of other sites | The Origin has to be the studio's own, also for the WebSocket. Only JSON and raw files are accepted, which a form cannot send |
 | Names that lead here (DNS rebinding) | Only the computer's own addresses and names are answered |
 | Scripts and frames | A content policy allows only what the studio itself sends. Nothing is loaded from elsewhere |

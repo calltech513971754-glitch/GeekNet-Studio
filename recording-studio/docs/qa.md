@@ -1,6 +1,6 @@
 # QA report
 
-As of 24 December 2026, version 0.3.0.
+As of 25 December 2026, version 0.3.1.
 
 **No real sound card, microphone, KORG, tablet or QNAP has been tried yet, and no person has opened the application on a Mac.** Everything below ran on computers of GitHub and on a developer's computer without sound. The sound cards were these three:
 
@@ -42,6 +42,7 @@ As of 24 December 2026, version 0.3.0.
 | `tests/test_*.py` | Linux, and a Mac before its application is released | 73 tests of the whole program through its own address, as people and strangers use it. Those with a file server need Samba, so a Mac runs 65 of them |
 | `python3 licenses.py --check` | Linux | The list of licences against what is built in |
 | `tests/soundcard.py` | A small virtual computer with Ubuntu's kernel | The cable at two rates and buffers; measuring; a computer that stands still for 0.4 seconds; the card's own levels; the card pulled out and put back; three cards with other samples, one of them with 18 inputs; a keyboard and a KORG at its MIDI plugs |
+| `tests/application.py` | A Mac of GitHub, before the application is released | Another program opens it as a person does, reads its window and presses its buttons: the first setup with the code from the window, the question of macOS for the microphones answered with no and with yes, the network switched on and off while somebody is signed in, the window closed and opened, quitting while recording, a studio that runs already, Hebrew and Arabic |
 | `tests/installation.py` | A computer of GitHub | Installing as a service, updating, going back, falling and starting again, and the plug-ins and the copies to a file server inside the service |
 | `iso/try.py --recording` | Two empty virtual computers, one with UEFI and one with BIOS | Installing both studios from the disc without a network, recording 30 seconds, a plug-in on the voice, and a power cut while recording |
 | By hand in a browser | Chromium, at 1440, 768 and 360 wide, with a mouse and with a finger | Dragging, cutting, looping, tuning, sounds, instruments, plug-ins, users, KORG, keys, library, a project to its file and back, setting up the copies and bringing one back, a lost connection |
@@ -79,6 +80,9 @@ As of 24 December 2026, version 0.3.0.
 - A song that was changed while it played could go on one buffer too early.
 - When the music broke off while recording, because the computer did not read it in time, only the singer knew.
 - An installation without the internet stopped, also when nothing was missing.
+- Opened with a double click on a Mac, the application showed its setup code nowhere, so nobody could get past the first page. The tests had read the code from the terminal that started it.
+- A page on a tablet that had its line for the meters and the keys open would have kept it after the network was switched off.
+- A sound card that another program held was reported with a code instead of words.
 
 ## What only a real device can tell
 

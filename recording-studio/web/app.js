@@ -238,12 +238,14 @@ function signIn(message = "") {
   ], t("next"), async (data) => codeStep(await ask("login", { name: data.get("name").trim(), password: data.get("password") })), message);
 }
 
-// The application on a Mac opens this page with the setup code after the #. It is taken out of the address at once.
-const setupCode = location.hash.startsWith("#setup=") ? location.hash.slice(7) : "";
-if (setupCode) history.replaceState(null, "", "/");
-
-/** The first administrator. The code is on the computer's own screen. */
+let setupCode = "";
+/** The first administrator. The code is on the computer's own screen. The application on a Mac opens this page with it
+    after the #, and it is taken out of the address at once. */
 function firstSetup() {
+  if (location.hash.startsWith("#setup=")) {
+    setupCode = location.hash.slice(7);
+    history.replaceState(null, "", "/");
+  }
   step(t("setup"), [
     h("p", {}, t("setup_help")),
     field(t("setup_code"), h("input", { name: "code", value: setupCode, className: "ltr", autocomplete: "off", required: true, maxLength: 14 })),

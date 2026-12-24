@@ -58,6 +58,48 @@ jobs:
           compression-level: 0
           retention-days: 2
       - run: sh mac/bundle.sh GeekNet-Recording-Mac.zip
+      - name: How long it takes to open
+        continue-on-error: true
+        run: |
+          cat > /tmp/opening.py <<'END'
+          import subprocess, sys, time
+          from pathlib import Path
+          sys.path.insert(0, "tests")
+          import application as a
+          app = a.Application(Path("GeekNet-Recording-Mac.zip").resolve(), Path("/tmp/opening"))
+          print(a.run("sh", "-c", "uptime; ps -Ao pcpu,comm -r | head -12").stdout)
+          for turn in range(5):
+              began = time.monotonic()
+              app.open()
+              seen, sampled = {"open": time.monotonic() - began}, 0
+              while time.monotonic() - began < 100 and "address" not in seen:
+                  parts, pids = [], app.running()
+                  now = time.monotonic() - began
+                  try:
+                      parts = a.look()
+                  except (OSError, subprocess.TimeoutExpired) as error:
+                      seen.setdefault("no look", str(error)[-90:])
+                  for name, there in (("process", pids), ("health", a.health()), ("window", parts), ("address", any(part.value == a.HERE for part in parts))):
+                      if there:
+                          seen.setdefault(name, round(time.monotonic() - began, 1))
+                  if now > 10 * (sampled + 1) ** 2 and pids:
+                      sampled += 1
+                      for pid in pids[:2]:
+                          print(a.run("ps", "-o", "pid,stat,etime,time,args", "-p", pid).stdout)
+                          print("\n".join(a.run("sudo", "sample", pid, "1").stdout.split("\n")[:130]))
+                  time.sleep(0.3)
+              print("OPENED", turn, seen, flush=True)
+              a.quit_it()
+              end = time.monotonic() + 30
+              while app.running() and time.monotonic() < end:
+                  time.sleep(0.3)
+              print("ENDED", round(time.monotonic() - end + 30, 1), app.running(), flush=True)
+              [a.run("kill", "-9", one) for one in app.running()]
+          print(a.run("sh", "-c", "uptime; ps -Ao pcpu,comm -r | head -12").stdout)
+          print(a.run("sh", "-c", 'sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "select service, client, auth_value from access"').stdout)
+          import shutil; shutil.rmtree(a.DATA, ignore_errors=True)
+          END
+          python3 -u -B /tmp/opening.py
       - name: The application, as a person opens it
         run: python3 -u -B tests/application.py GeekNet-Recording-Mac.zip "$RUNNER_TEMP/window"
       - name: What else there is to see

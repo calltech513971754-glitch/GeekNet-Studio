@@ -174,11 +174,14 @@ class Application:
         until(lambda: not self.running(), "the end of all its processes")
         assert not health()
 
-    def picture(self, name, window=False):
-        """Of the screen, or only of the window, as large as it is."""
+    def picture(self, name, window=False, front=True):
+        """Of the screen, or only of the window, as large as it is. The browser comes before it, so it is called again."""
         self.count += 1
         file, only = self.folder / f"{self.count:02}-{name}.jpg", []
         if window:
+            if front:
+                self.open()
+                time.sleep(2)
             left, top, wide, high = map(int, script(f'tell application "System Events" to tell (first {APPLICATION}) to get {{position, size}} of window 1').split(", "))
             only = ["-R", f"{left - 20},{top - 20},{wide + 40},{high + 40}"]
         run("screencapture", "-x", *only, "-t", "jpg", file)
@@ -231,7 +234,7 @@ def microphones(application):
 def network(application):
     """Switched on and off in the window, while somebody works."""
     client = application.client
-    assert switch().value == "0"
+    assert until(switch, "the window").value == "0"
     press(switch())
     until(lambda: health(SAFE), "an answer with encryption")
     far = until(lambda: [text for text in texts() if re.fullmatch(r"https://[0-9.]+:8490", text)], "an address for others")[0]
@@ -276,7 +279,7 @@ def recording(application):
     question = lambda: [button for button in buttons() if button.title.startswith("Stop")]
     quit_it()
     until(question, "a question")
-    application.picture("question", window=True)
+    application.picture("question", window=True, front=False)
     press(next(button for button in buttons() if button.title.startswith("Go on")))
     until(lambda: len(buttons()) == 1, "the question answered")
     assert client.state()["now"].get("recording")
@@ -304,7 +307,7 @@ def twice(application):
     until(health, "a studio in a terminal")
     application.open()
     until(lambda: [text for text in texts() if "already" in text], "that it runs already")
-    application.picture("already", window=True)
+    application.picture("already", window=True, front=False)
     press(next(button for button in buttons() if button.title == "OK"))
     until(lambda: not run("pgrep", "-f", f"{application.program}$").stdout, "the end of the second one")
     assert health()
@@ -323,7 +326,6 @@ def languages(application):
         application.picture(f"{language}-code", window=True)
         press(switch())
         until(lambda: health(SAFE) and [text for text in texts() if text.startswith("https://") and text != SAFE], "an answer with encryption")
-        application.open()
         application.picture(f"{language}-network", window=True)
         quit_it()
         application.gone()

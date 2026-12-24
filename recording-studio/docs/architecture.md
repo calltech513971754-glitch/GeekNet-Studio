@@ -28,6 +28,8 @@ flowchart LR
 
 The studio process keeps the projects and answers the browser. The engine process does nothing but sound. If the engine falls, the studio starts it again, and what was recorded until then is found through a journal, `recording.json`, that is written before every recording. If the studio process ends, the engine sees that its input has closed, finishes the recording and ends too.
 
+**On a Mac** the studio process is an application as well. Opened with a double click it has no terminal, so what has to be said and done at that computer is in a small window: the address, the setup code, the switch that opens the studio to the network, and why nothing is heard when macOS blocks the microphones. Everything else stays in the browser, as elsewhere. The window looks at the studio four times a second and never holds it up. Quitting ends the studio in the same way as a service is ended, after asking when something is being recorded.
+
 ## Inside the engine
 
 The sound card calls two functions in threads of its own: one brings what the microphones heard, one asks for what the headphones play. They never wait, allocate memory or touch a disk. Rings without locks connect them with the rest:
