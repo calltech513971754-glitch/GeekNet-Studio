@@ -46,7 +46,9 @@ jobs:
             tar -C / -xzf "$RUNNER_TEMP/built/built.tar.gz"
             rm -r "$RUNNER_TEMP/built"
           fi
-      - run: cargo build --locked && mkdir -p target/release && cp target/debug/geeknet-recording target/release/
+      - run: |
+          cargo build --locked --config 'profile.dev.package."*".opt-level=1' --config 'profile.dev.opt-level=0'
+          mkdir -p target/release && cp target/debug/geeknet-recording target/release/
       - name: Keep what was built
         continue-on-error: true
         run: tar -czf "$RUNNER_TEMP/built.tar.gz" "$HOME/.cargo/registry" "$PWD/target/debug" && ls -l "$RUNNER_TEMP/built.tar.gz"
@@ -68,11 +70,14 @@ jobs:
           import application as a
           app = a.Application(Path("GeekNet-Recording-Mac.zip").resolve(), Path("/tmp/opening"))
           print(a.run("sh", "-c", "uptime; ps -Ao pcpu,comm -r | head -12").stdout)
-          for turn in range(5):
+          icon = subprocess.Popen(["osascript", "-l", "JavaScript", "-e", """
+              ObjC.import("AppKit"); const began = Date.now(); $.NSWorkspace.sharedWorkspace.iconForFile("/System/Applications/Calculator.app");
+              "ICON of macOS for another program: " + (Date.now() - began) / 1000 + " s" """])
+          for turn in range(3):
               began = time.monotonic()
               app.open()
               seen, sampled = {"open": time.monotonic() - began}, 0
-              while time.monotonic() - began < 100 and "address" not in seen:
+              while time.monotonic() - began < 90 and "address" not in seen:
                   parts, pids = [], app.running()
                   now = time.monotonic() - began
                   try:
@@ -88,7 +93,7 @@ jobs:
                           print(a.run("ps", "-o", "pid,stat,etime,time,args", "-p", pid).stdout)
                           print("\n".join(a.run("sudo", "sample", pid, "1").stdout.split("\n")[:130]))
                   time.sleep(0.3)
-              print("OPENED", turn, seen, flush=True)
+              print("OPENED", turn, seen, time.strftime("%T"), "the icon still waits" if icon.poll() is None else "", flush=True)
               a.quit_it()
               end = time.monotonic() + 30
               while app.running() and time.monotonic() < end:
@@ -102,6 +107,9 @@ jobs:
           python3 -u -B /tmp/opening.py
       - name: The application, as a person opens it
         run: python3 -u -B tests/application.py GeekNet-Recording-Mac.zip "$RUNNER_TEMP/window"
+      - name: What macOS says about the microphones
+        if: ${{ !cancelled() }}
+        run: log show --style compact --last 25m --predicate 'subsystem == "com.apple.TCC" AND eventMessage CONTAINS "studio.geeknet.recording"' | cut -c1-420 | tail -80
       - name: What else there is to see
         if: ${{ !cancelled() }}
         run: |

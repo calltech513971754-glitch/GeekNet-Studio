@@ -7,7 +7,7 @@ use crate::{ALREADY, Door, Front};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObjectProtocol, ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -307,6 +307,12 @@ fn open(door: &Door) {
     visit(&page);
 }
 
+/// The picture comes out of the program. macOS can take minutes to give the one that it keeps for this application, and
+/// the window would wait for it.
+fn icon() -> Option<Retained<NSImage>> {
+    NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(include_bytes!("../web/icon.png")))
+}
+
 fn visit(address: &str) {
     if let Some(address) = NSURL::URLWithString(&NSString::from_str(address)) {
         NSWorkspace::sharedWorkspace().openURL(&address);
@@ -332,6 +338,8 @@ impl Host {
         #[allow(deprecated)] // the new way is only there since macOS 14
         NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
         let alert = NSAlert::new(mtm);
+        // SAFETY: it takes any picture.
+        unsafe { alert.setIcon(icon().as_deref()) };
         alert.setMessageText(&NSString::from_str(what));
         alert.setInformativeText(&NSString::from_str(more));
         for button in buttons {
@@ -464,7 +472,7 @@ impl Host {
             all.addArrangedSubview(view);
             last = Some(view.into());
         };
-        if let Some(icon) = NSApplication::sharedApplication(mtm).applicationIconImage() {
+        if let Some(icon) = icon() {
             let icon = NSImageView::imageViewWithImage(&icon, mtm);
             for side in [icon.widthAnchor(), icon.heightAnchor()] {
                 side.constraintEqualToConstant(64.0).setActive(true);

@@ -71,6 +71,7 @@ tell application "System Events" to tell (first %s)
     click item %d of allParts
 end tell
 """
+WINDOWS = 'tell application "System Events" to get name of every process whose (count of windows) > 0'
 
 Part = namedtuple("Part", "whose window number role subrole title value enabled")
 
@@ -345,9 +346,9 @@ def main():
             failed.append(part.__name__)
             traceback.print_exc()
             application.picture(f"{part.__name__}-failed")
-            for whose in (APPLICATION, QUESTIONS):
+            for see in (look, lambda: look(QUESTIONS), lambda: [script(WINDOWS)]):
                 try:
-                    print(*look(whose), sep="\n", flush=True)
+                    print(*see(), sep="\n", flush=True)
                 except (OSError, subprocess.TimeoutExpired) as error:
                     print(error, flush=True)
             if part is first:
