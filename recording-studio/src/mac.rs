@@ -1,0 +1,486 @@
+//! The studio as an application of a Mac. Its pages are in a browser, as on every other computer. What it has of its own
+//! is a small window: where the studio is, the code for the first administrator, whether others on the network may open
+//! it, and a menu to end it.
+
+use crate::studio::lock;
+use crate::{ALREADY, Door, Front};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use std::cell::{OnceCell, RefCell};
+use std::error::Error;
+use std::net::{IpAddr, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+struct Words {
+    begins: &'static str,
+    runs: &'static str,
+    here: &'static str,
+    code: &'static str,
+    open: &'static str,
+    others: &'static str,
+    there: &'static str,
+    stays: &'static str,
+    records: &'static str,
+    records_more: &'static str,
+    go_on: &'static str,
+    stop: &'static str,
+    failed: &'static str,
+    already: &'static str,
+    hide: &'static str,
+    quit: &'static str,
+    edit: &'static str,
+    copy: &'static str,
+    window: &'static str,
+    show: &'static str,
+    close: &'static str,
+}
+
+const HEBREW: Words = Words {
+    begins: "האולפן עולה…",
+    runs: "האולפן פועל",
+    here: "עובדים בו בדפדפן, בכתובת הזאת:",
+    code: "קוד ההגדרה, ליצירת המנהל הראשון:",
+    open: "פתיחת האולפן",
+    others: "לפתוח אותו גם למחשבים ולטאבלטים אחרים ברשת",
+    there: "מטאבלט או ממחשב אחר:",
+    stays: "סגירת החלון לא עוצרת את האולפן. עוצרים אותו ביציאה מהיישום.",
+    records: "האולפן מקליט עכשיו",
+    records_more: "יציאה עוצרת את ההקלטה. מה שהוקלט עד עכשיו נשמר.",
+    go_on: "להמשיך להקליט",
+    stop: "לעצור ולצאת",
+    failed: "האולפן לא עלה",
+    already: "האולפן כבר פועל במחשב הזה.",
+    hide: "הסתרה",
+    quit: "יציאה",
+    edit: "עריכה",
+    copy: "העתקה",
+    window: "חלון",
+    show: "חלון האולפן",
+    close: "סגירת החלון",
+};
+
+const ARABIC: Words = Words {
+    begins: "الاستوديو يبدأ…",
+    runs: "الاستوديو يعمل",
+    here: "تعملون فيه في المتصفح، على هذا العنوان:",
+    code: "رمز الإعداد، لإنشاء المدير الأول:",
+    open: "فتح الاستوديو",
+    others: "فتحه أيضًا للحواسيب والأجهزة اللوحية الأخرى في الشبكة",
+    there: "من جهاز لوحي أو حاسوب آخر:",
+    stays: "إغلاق النافذة لا يوقف الاستوديو. يتوقف عند إنهاء التطبيق.",
+    records: "الاستوديو يسجل الآن",
+    records_more: "الخروج يوقف التسجيل. ما سُجل حتى الآن محفوظ.",
+    go_on: "متابعة التسجيل",
+    stop: "إيقاف وخروج",
+    failed: "لم يبدأ الاستوديو",
+    already: "الاستوديو يعمل بالفعل على هذا الحاسوب.",
+    hide: "إخفاء",
+    quit: "إنهاء",
+    edit: "تحرير",
+    copy: "نسخ",
+    window: "نافذة",
+    show: "نافذة الاستوديو",
+    close: "إغلاق النافذة",
+};
+
+const ENGLISH: Words = Words {
+    begins: "The studio is starting…",
+    runs: "The studio is running",
+    here: "You work in it in a browser, at this address:",
+    code: "Setup code, for the first administrator:",
+    open: "Open the studio",
+    others: "Let other computers and tablets on this network open it",
+    there: "From a tablet or another computer:",
+    stays: "Closing this window does not stop the studio. Quitting the application does.",
+    records: "The studio is recording",
+    records_more: "Quitting stops the recording. What was recorded until now is kept.",
+    go_on: "Go on recording",
+    stop: "Stop and quit",
+    failed: "The studio did not start",
+    already: "The studio is running on this computer already.",
+    hide: "Hide",
+    quit: "Quit",
+    edit: "Edit",
+    copy: "Copy",
+    window: "Window",
+    show: "Studio window",
+    close: "Close window",
+};
+
+/// The language that macOS chose for this application, out of those that Info.plist names.
+fn words() -> (&'static Words, bool) {
+    let chosen = NSBundle::mainBundle().preferredLocalizations().firstObject().map(|name| name.to_string()).unwrap_or_default();
+    match chosen.get(..2) {
+        Some("he" | "iw") => (&HEBREW, true),
+        Some("ar") => (&ARABIC, true),
+        _ => (&ENGLISH, false),
+    }
+}
+
+/// Whether this program lies in an application, and not somewhere for the command line.
+pub fn is_application() -> bool {
+    std::env::current_exe().is_ok_and(|program| program.parent().is_some_and(|folder| folder.ends_with("Contents/MacOS")))
+}
+
+/// Where others on the network find this Mac. To look for the way to an address, nothing has to be sent.
+fn address() -> Option<IpAddr> {
+    let way = UdpSocket::bind("0.0.0.0:0").ok()?;
+    way.connect("192.0.2.1:9").ok()?;
+    way.local_addr().ok().map(|address| address.ip()).filter(|address| !address.is_loopback() && !address.is_unspecified())
+}
+
+/// What the window shows, from top to bottom.
+struct Face {
+    window: Retained<NSWindow>,
+    all: Retained<NSStackView>,
+    state: Retained<NSTextField>,
+    here: Retained<NSTextField>,
+    address: Retained<NSTextField>,
+    code_is: Retained<NSTextField>,
+    code: Retained<NSTextField>,
+    open: Retained<NSButton>,
+    others: Retained<NSButton>,
+    there: Retained<NSTextField>,
+    far: Retained<NSTextField>,
+}
+
+struct Inside {
+    front: Arc<Front>,
+    folder: PathBuf,
+    ended: Arc<Mutex<Option<Result<(), String>>>>,
+    words: &'static Words,
+    rtl: bool,
+    face: OnceCell<Face>,
+    shown: RefCell<Option<Door>>,
+}
+
+define_class!(
+    // SAFETY: anything may inherit from NSObject, and this does nothing when it goes.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "GeekNetHost"]
+    #[ivars = Inside]
+    struct Host;
+
+    unsafe impl NSObjectProtocol for Host {}
+
+    unsafe impl NSApplicationDelegate for Host {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn launched(&self, _: &NSNotification) {
+            self.show();
+        }
+
+        /// It was opened again, or somebody clicked on it in the Dock.
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn reopened(&self, _: &NSApplication, _: bool) -> bool {
+            self.show();
+            false
+        }
+
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn leaves(&self, _: &NSApplication) -> NSApplicationTerminateReply {
+            if self.may_leave() { NSApplicationTerminateReply::TerminateNow } else { NSApplicationTerminateReply::TerminateCancel }
+        }
+    }
+
+    impl Host {
+        #[unsafe(method(openStudio:))]
+        fn open_studio(&self, _: Option<&AnyObject>) {
+            if let Some(door) = self.ivars().front.door() {
+                open(&door);
+            }
+        }
+
+        #[unsafe(method(showWindow:))]
+        fn show_window(&self, _: Option<&AnyObject>) {
+            self.show();
+        }
+
+        #[unsafe(method(switchNetwork:))]
+        fn switch_network(&self, sender: &NSButton) {
+            let (inside, on) = (self.ivars(), sender.state() == NSControlStateValueOn);
+            match crate::change(&inside.folder, |net| net.network = on) {
+                Ok(()) => {
+                    sender.setEnabled(false); // until it answers there
+                    inside.front.again.notify_one();
+                }
+                Err(error) => {
+                    sender.setState(if on { NSControlStateValueOff } else { NSControlStateValueOn });
+                    self.say(inside.words.failed, &error.to_string(), &[]);
+                }
+            }
+        }
+
+        /// Several times in a second: what does the studio say?
+        #[unsafe(method(look:))]
+        fn look(&self, _: &NSTimer) {
+            let ended = lock_plain(&self.ivars().ended).take();
+            match ended {
+                Some(Ok(())) => std::process::exit(0), // somebody else asked it to stop
+                Some(Err(error)) => {
+                    let words = self.ivars().words;
+                    let (what, more) = if error == ALREADY { (words.already, "") } else { (words.failed, error.as_str()) };
+                    self.say(what, more, &[]);
+                    std::process::exit(1);
+                }
+                None => self.refresh(),
+            }
+        }
+    }
+);
+
+fn lock_plain<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+/// The browser gets the setup code too, after a #, which is a part of the address that no browser sends anywhere.
+fn open(door: &Door) {
+    let page = match door.code() {
+        Some(code) => format!("{}/#setup={code}", door.here()),
+        None => door.here(),
+    };
+    if let Some(page) = NSURL::URLWithString(&NSString::from_str(&page)) {
+        NSWorkspace::sharedWorkspace().openURL(&page);
+    }
+}
+
+impl Host {
+    fn new(mtm: MainThreadMarker, inside: Inside) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(inside);
+        // SAFETY: NSObject has this init.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn show(&self) {
+        let face = self.ivars().face.get_or_init(|| self.face());
+        face.window.makeKeyAndOrderFront(None);
+        self.refresh();
+    }
+
+    /// Asks something, or only says it. Gives back which button was chosen, from 0.
+    fn say(&self, what: &str, more: &str, buttons: &[&str]) -> usize {
+        let mtm = self.mtm();
+        #[allow(deprecated)] // the new way is only there since macOS 14
+        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(&NSString::from_str(what));
+        alert.setInformativeText(&NSString::from_str(more));
+        for button in buttons {
+            alert.addButtonWithTitle(&NSString::from_str(button));
+        }
+        (alert.runModal() - NSAlertFirstButtonReturn).max(0) as usize
+    }
+
+    /// Before the application ends, the studio does: it stops a recording and keeps everything.
+    fn may_leave(&self) -> bool {
+        let inside = self.ivars();
+        let words = inside.words;
+        let records = inside.front.studio.get().is_some_and(|studio| lock(studio).condition().1);
+        if records && self.say(words.records, words.records_more, &[words.go_on, words.stop]) == 0 {
+            return false;
+        }
+        if let Some(face) = inside.face.get() {
+            face.window.orderOut(None);
+        }
+        // SAFETY: the studio waits for this signal, as it does everywhere else.
+        unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+        let began = Instant::now();
+        while lock_plain(&inside.ended).is_none() && began.elapsed() < Duration::from_secs(15) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+
+    /// Shows what is known by now, and opens the page when the studio is somewhere new.
+    fn refresh(&self) {
+        let inside = self.ivars();
+        let (Some(face), Some(door)) = (inside.face.get(), inside.front.door()) else { return };
+        if inside.shown.borrow().as_ref() == Some(&door) {
+            return;
+        }
+        let before = inside.shown.replace(Some(door.clone()));
+        let set = |label: &NSTextField, text: Option<String>| {
+            label.setHidden(text.is_none());
+            label.setStringValue(&NSString::from_str(&text.unwrap_or_default()));
+        };
+        let far = door.network.then(address).flatten().map(|address| format!("https://{address}:{}", door.port));
+        set(&face.state, Some(inside.words.runs.into()));
+        set(&face.address, Some(door.here()));
+        set(&face.code, door.code());
+        set(&face.far, far.clone());
+        face.here.setHidden(false);
+        face.code_is.setHidden(door.code.is_none());
+        face.there.setHidden(far.is_none());
+        face.others.setState(if door.network { NSControlStateValueOn } else { NSControlStateValueOff });
+        face.others.setEnabled(true);
+        face.open.setEnabled(true);
+        self.fit(face);
+        if before.is_none_or(|before| before.here() != door.here()) {
+            open(&door);
+        }
+    }
+
+    /// Makes the window as large as what is in it.
+    fn fit(&self, face: &Face) {
+        face.all.layoutSubtreeIfNeeded();
+        face.window.setContentSize(face.all.fittingSize());
+    }
+
+    fn face(&self) -> Face {
+        let (mtm, words, rtl) = (self.mtm(), self.ivars().words, self.ivars().rtl);
+        let text = |text: &str, font: Retained<NSFont>| {
+            let label = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
+            label.setFont(Some(&font));
+            label.setAlignment(NSTextAlignment::Center);
+            label.setPreferredMaxLayoutWidth(WIDTH);
+            label
+        };
+        let words_of = |line: &str, font: Retained<NSFont>| {
+            let label = text(line, font);
+            label.setBaseWritingDirection(if rtl { NSWritingDirection::RightToLeft } else { NSWritingDirection::LeftToRight });
+            label.setSelectable(false);
+            label
+        };
+        let plain = || NSFont::systemFontOfSize(NSFont::systemFontSize());
+        let small = || NSFont::systemFontOfSize(NSFont::smallSystemFontSize());
+        let state = words_of(words.begins, NSFont::boldSystemFontOfSize(17.0));
+        let (here, address) = (words_of(words.here, plain()), text("", plain()));
+        let (code_is, code) = (words_of(words.code, plain()), text("", NSFont::boldSystemFontOfSize(22.0)));
+        let (there, far) = (words_of(words.there, plain()), text("", plain()));
+        let stays = words_of(words.stays, small());
+        stays.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        // SAFETY: both are methods of this class, which take whoever sends them.
+        let (open, others) = unsafe {
+            (
+                NSButton::buttonWithTitle_target_action(&NSString::from_str(words.open), Some(self), Some(sel!(openStudio:)), mtm),
+                NSButton::checkboxWithTitle_target_action(&NSString::from_str(words.others), Some(self), Some(sel!(switchNetwork:)), mtm),
+            )
+        };
+        open.setKeyEquivalent(&NSString::from_str("\r"));
+        open.setControlSize(NSControlSize::Large);
+        [&open, &others].iter().for_each(|button| button.setEnabled(false));
+        [&here, &address, &code_is, &code, &there, &far].iter().for_each(|label| label.setHidden(true));
+
+        let all = NSStackView::new(mtm);
+        all.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+        all.setAlignment(NSLayoutAttribute::CenterX);
+        all.setSpacing(4.0);
+        all.setEdgeInsets(NSEdgeInsets { top: 20.0, left: 24.0, bottom: 20.0, right: 24.0 });
+        if rtl {
+            all.setUserInterfaceLayoutDirection(NSUserInterfaceLayoutDirection::RightToLeft);
+            others.setUserInterfaceLayoutDirection(NSUserInterfaceLayoutDirection::RightToLeft);
+        }
+        let mut last: Option<Retained<NSView>> = None;
+        let mut add = |view: &NSView, room: f64| {
+            if let Some(last) = &last {
+                all.setCustomSpacing_afterView(room, last);
+            }
+            all.addArrangedSubview(view);
+            last = Some(view.into());
+        };
+        if let Some(icon) = NSApplication::sharedApplication(mtm).applicationIconImage() {
+            let icon = NSImageView::imageViewWithImage(&icon, mtm);
+            for side in [icon.widthAnchor(), icon.heightAnchor()] {
+                side.constraintEqualToConstant(64.0).setActive(true);
+            }
+            add(&icon, 0.0);
+        }
+        add(&state, 8.0);
+        add(&here, 12.0);
+        add(&address, 2.0);
+        add(&code_is, 16.0);
+        add(&code, 2.0);
+        add(&open, 16.0);
+        add(&others, 20.0);
+        add(&there, 8.0);
+        add(&far, 2.0);
+        add(&stays, 16.0);
+        all.widthAnchor().constraintEqualToConstant(WIDTH + 48.0).setActive(true);
+
+        let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable;
+        let size = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH + 48.0, 300.0));
+        // SAFETY: it is not released when it is closed, because this keeps it.
+        let window = unsafe {
+            let window = NSWindow::initWithContentRect_styleMask_backing_defer(NSWindow::alloc(mtm), size, style, NSBackingStoreType::Buffered, false);
+            window.setReleasedWhenClosed(false);
+            window
+        };
+        window.setTitle(&NSString::from_str("GeekNet Recording"));
+        window.setContentView(Some(&all));
+        let face = Face { window, all, state, here, address, code_is, code, open, others, there, far };
+        self.fit(&face);
+        face.window.center();
+        face
+    }
+
+    fn menu(&self) -> Retained<NSMenu> {
+        let (mtm, words) = (self.mtm(), self.ivars().words);
+        let bar = NSMenu::new(mtm);
+        let part = |title: &str, items: &[Option<(&str, Sel, &str, bool)>]| {
+            let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
+            for item in items {
+                let Some((name, action, key, own)) = item else {
+                    menu.addItem(&NSMenuItem::separatorItem(mtm));
+                    continue;
+                };
+                // SAFETY: each is a method of this class or of the application, which take whoever sends them.
+                unsafe {
+                    let item = menu.addItemWithTitle_action_keyEquivalent(&NSString::from_str(name), Some(*action), &NSString::from_str(key));
+                    if *own {
+                        item.setTarget(Some(self));
+                    }
+                }
+            }
+            let holder = NSMenuItem::new(mtm);
+            holder.setSubmenu(Some(&menu));
+            bar.addItem(&holder);
+        };
+        part("GeekNet Recording", &[
+            Some((words.open, sel!(openStudio:), "o", true)),
+            None,
+            Some((words.hide, sel!(hide:), "h", false)),
+            None,
+            Some((words.quit, sel!(terminate:), "q", false)),
+        ]);
+        part(words.edit, &[Some((words.copy, sel!(copy:), "c", false))]);
+        part(words.window, &[Some((words.show, sel!(showWindow:), "0", true)), Some((words.close, sel!(performClose:), "w", false))]);
+        bar
+    }
+}
+
+/// How wide the lines in the window are at most.
+const WIDTH: f64 = 340.0;
+
+/// Runs the studio beside the window, until one of them ends.
+pub fn application(folder: PathBuf) -> Result<(), Box<dyn Error>> {
+    let mtm = MainThreadMarker::new().ok_or("This is not the first thread.")?;
+    let (front, ended) = (Arc::new(Front::default()), Arc::new(Mutex::new(None)));
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    let (words, rtl) = words();
+    let host = Host::new(mtm, Inside { front: front.clone(), folder: folder.clone(), ended: ended.clone(), words, rtl, face: OnceCell::new(), shown: RefCell::new(None) });
+    app.setDelegate(Some(ProtocolObject::from_ref(&*host)));
+    app.setMainMenu(Some(&host.menu()));
+    std::thread::spawn(move || {
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&folder, &front)));
+        *lock_plain(&ended) = Some(done.unwrap_or_else(|_| Err("Something in the studio broke.".into())));
+    });
+    // Without this macOS slows down what has no window in front, and the studio is seen in a browser.
+    let _awake = NSProcessInfo::processInfo().beginActivityWithOptions_reason(NSActivityOptions::UserInitiatedAllowingIdleSystemSleep, &NSString::from_str("The studio works for a browser"));
+    // SAFETY: the method is one of this class, and the class stays as long as the application.
+    unsafe {
+        let timer = NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(0.25, &host, sel!(look:), None, true);
+        NSRunLoop::currentRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+    }
+    app.run();
+    Ok(())
+}
+
+fn work(folder: &Path, front: &Arc<Front>) -> Result<(), String> {
+    crate::run(folder, false, front).map_err(|error| error.to_string())
+}

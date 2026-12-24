@@ -29,6 +29,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
@@ -51,7 +52,7 @@ pub struct App {
     pub sample: Mutex<Option<Arc<Opened>>>, // the sound that was shaped last
     pub users: Users,
     pub activity: Activity,
-    pub tls: bool,
+    pub tls: AtomicBool,
     /// While there is no user yet: shown on the computer's own screen, so whoever has it stands there.
     pub setup: Mutex<Option<String>>,
     pub setup_done: Box<dyn Fn() + Send + Sync>,
@@ -161,7 +162,7 @@ async fn guard(State(app): State<Arc<App>>, request: Request, then: Then) -> Res
         return Failed(StatusCode::MISDIRECTED_REQUEST, "bad_host").into_response();
     }
     let origin = headers.get(header::ORIGIN).map(|origin| origin.to_str().unwrap_or("?").to_string());
-    let here = format!("{}://{host}", if app.tls { "https" } else { "http" });
+    let here = format!("{}://{host}", if app.tls.load(Relaxed) { "https" } else { "http" });
     let changes = request.method() != Method::GET && request.method() != Method::HEAD;
     let socket = headers.contains_key(header::UPGRADE);
     if origin.as_ref().is_some_and(|origin| *origin != here) || socket && origin.is_none() {
@@ -278,7 +279,7 @@ struct Code {
 }
 
 async fn code(State(app): State<Arc<App>>, from: Where, body: Bytes) -> Reply {
-    let (asked, from, tls) = (read::<Code>(&body)?, address(&from), app.tls);
+    let (asked, from, tls) = (read::<Code>(&body)?, address(&from), app.tls.load(Relaxed));
     let (token, recovery) = work(move || {
         let (name, token, recovery) = app.users.code_step(&from, &asked.ticket, &asked.code)?;
         app.activity.add(&name, &from, "signed_in", Value::Null);

@@ -1,0 +1,4 @@
+/* What macOS says when it asks whether the studio may do something. */
+"NSMicrophoneUsageDescription" = "האולפן מקליט את המיקרופונים והכלים שבוחרים בו.";
+"NSNetworkVolumesUsageDescription" = "כשמפעילים את הגיבוי, האולפן כותב לשם עותקים מוצפנים של הפרויקטים.";
+"NSRemovableVolumesUsageDescription" = "כשמפעילים את הגיבוי, האולפן כותב לשם עותקים מוצפנים של הפרויקטים.";

@@ -21,6 +21,8 @@ mod korg;
 mod library;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod mac;
 mod midi;
 mod model;
 mod pack;
@@ -57,6 +59,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -107,9 +110,11 @@ fn main() {
             chain::check(kind, Path::new(path), skip.parse().unwrap_or(0));
             Ok(())
         }
-        ["run"] => run(&folder, false),
+        ["run"] => run(&folder, false, &Default::default()),
         // Opened with a double click.
-        [] | ["run", "--open"] => run(&folder, true),
+        #[cfg(target_os = "macos")]
+        [] if mac::is_application() => mac::application(folder),
+        [] | ["run", "--open"] => run(&folder, true, &Default::default()),
         ["user", name] => user(&folder, name),
         ["remove-user", name] => Users::load(&folder).map_err(Into::into).and_then(|users| users.remove(name).map_err(explain)),
         ["network", state @ ("on" | "off")] => change(&folder, |net| net.network = *state == "on"),
@@ -153,12 +158,15 @@ fn data_folder() -> PathBuf {
     named.map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("GeekNet Recording"))
 }
 
+fn known(folder: &Path) -> std::io::Result<Net> {
+    Ok(disk::read_json(&folder.join("server.json"))?.unwrap_or_default())
+}
+
 fn change(folder: &Path, change: impl FnOnce(&mut Net)) -> Result<(), Box<dyn Error>> {
     disk::private_folder(folder)?;
-    let file = folder.join("server.json");
-    let mut net: Net = disk::read_json(&file)?.unwrap_or_default();
+    let mut net = known(folder)?;
     change(&mut net);
-    disk::write_json(&file, &net)?;
+    disk::write_json(&folder.join("server.json"), &net)?;
     println!("Saved. It counts from the next start of the studio.");
     Ok(())
 }
@@ -207,15 +215,53 @@ fn certificate(folder: &Path, names: &[String]) -> Result<(PathBuf, PathBuf), Bo
     Ok((certificate, key))
 }
 
+/// Where the studio is, and the code for the first administrator until there is one.
+#[derive(Clone, Debug, PartialEq)]
+struct Door {
+    network: bool,
+    port: u16,
+    code: Option<String>,
+}
+
+impl Door {
+    fn here(&self) -> String {
+        format!("{}://localhost:{}", if self.network { "https" } else { "http" }, self.port)
+    }
+
+    /// The code as it is easy to read.
+    fn code(&self) -> Option<String> {
+        self.code.as_ref().map(|code| format!("{}-{}", &code[..4], &code[4..]))
+    }
+}
+
+/// What whoever sits at this computer sees of a running studio, and can do to it from there.
+#[derive(Default)]
+struct Front {
+    door: Mutex<Option<Door>>,
+    again: tokio::sync::Notify, // the network was switched on or off
+    studio: std::sync::OnceLock<studio::Shared>,
+}
+
+impl Front {
+    fn door(&self) -> Option<Door> {
+        self.door.lock().unwrap_or_else(|broken| broken.into_inner()).clone()
+    }
+
+    fn show(&self, door: Door) {
+        show_on_console(&door);
+        *self.door.lock().unwrap_or_else(|broken| broken.into_inner()) = Some(door);
+    }
+}
+
 /// What the computer's own screen says above the login line. The login screen fills in \4.
-fn show_on_console(network: bool, port: u16, code: Option<&str>) {
+fn show_on_console(door: &Door) {
     let Some(folder) = std::env::var_os("RUNTIME_DIRECTORY") else { return };
     let mut text = String::from("\nGeekNet Recording Studio\n");
-    if network {
-        text += &format!("Open in a browser on this network:  https://\\4:{port}\n");
+    if door.network {
+        text += &format!("Open in a browser on this network:  https://\\4:{}\n", door.port);
     }
-    if let Some(code) = code {
-        text += &format!("Setup code:  {}-{}\n", &code[..4], &code[4..]);
+    if let Some(code) = door.code() {
+        text += &format!("Setup code:  {code}\n");
     }
     let path = PathBuf::from(folder).join("console.issue");
     if std::fs::write(&path, text + "\n").is_ok() {
@@ -236,10 +282,10 @@ fn listen(net: &Net) -> std::io::Result<std::net::TcpListener> {
     }
 }
 
-fn run(folder: &Path, open: bool) -> Result<(), Box<dyn Error>> {
+fn run(folder: &Path, open: bool, front: &Arc<Front>) -> Result<(), Box<dyn Error>> {
     disk::private_folder(folder)?;
     let _alone = alone(folder)?;
-    let net: Net = disk::read_json(&folder.join("server.json"))?.unwrap_or_default();
+    let net = known(folder)?;
     let host = sysinfo::System::host_name().unwrap_or_default();
     let names: Vec<String> = [host.clone(), format!("{host}.local"), "localhost".into()].into_iter().filter(|name| !name.is_empty() && !name.starts_with('.')).collect();
     let users = Users::load(folder)?;
@@ -248,14 +294,15 @@ fn run(folder: &Path, open: bool) -> Result<(), Box<dyn Error>> {
     let korg = korg::Korg::load(&folder.join("korg"))?;
     let library = library::Library::load(&folder.join("library"))?;
     let listener = listen(&net)?;
-    let port = listener.local_addr()?.port();
-    listener.set_nonblocking(true)?;
-    let here = format!("{}://localhost:{port}", if net.network { "https" } else { "http" });
-    show_on_console(net.network, port, code.as_deref());
+    let door = Door { network: net.network, port: listener.local_addr()?.port(), code: code.clone() };
+    let here = door.here();
     println!("GeekNet Recording Studio {VERSION}: {here}");
-    if let Some(code) = &code {
-        println!("Setup code: {}-{}", &code[..4], &code[4..]);
+    if let Some(code) = door.code() {
+        println!("Setup code: {code}");
     }
+    front.show(door);
+    let _ = front.studio.set(studio.clone());
+    let done = front.clone();
     let app = Arc::new(App {
         studio: studio.clone(),
         users,
@@ -264,42 +311,64 @@ fn run(folder: &Path, open: bool) -> Result<(), Box<dyn Error>> {
         voices: Default::default(),
         sample: Default::default(),
         activity: activity::Activity::new(folder),
-        tls: net.network,
+        tls: net.network.into(),
         setup: Mutex::new(code),
-        setup_done: Box::new(move || show_on_console(net.network, port, None)),
-        names: names.clone(),
+        setup_done: Box::new(move || done.door().into_iter().for_each(|door| done.show(Door { code: None, ..door }))),
+        names,
     });
     server::furnish(&app);
     run_engine(&studio, std::env::current_exe()?);
     run_shelf(&studio, std::env::current_exe()?);
     run_copies(&studio);
     look_after(&studio, folder);
-    let tls = if net.network { Some(certificate(folder, &names)?) } else { None };
     if open {
         #[cfg(target_os = "macos")]
         let _ = Command::new("open").arg(&here).spawn();
         #[cfg(not(target_os = "macos"))]
         let _ = Command::new("xdg-open").arg(&here).spawn();
     }
-    tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build()?.block_on(serve(app, listener, tls))?;
+    let ended = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build()?.block_on(answer(app, listener, folder, front));
     Studio::close(&studio);
-    Ok(())
+    ended
 }
 
 /// Two studios on one folder would write over each other.
 fn alone(folder: &Path) -> Result<std::fs::File, Box<dyn Error>> {
     let file = std::fs::File::create(folder.join("running"))?;
-    file.try_lock().map_err(|_| "The studio is running already.")?;
+    file.try_lock().map_err(|_| ALREADY)?;
     Ok(file)
 }
 
-async fn serve(app: Arc<App>, listener: std::net::TcpListener, tls: Option<(PathBuf, PathBuf)>) -> Result<(), Box<dyn Error>> {
-    let handle = axum_server::Handle::new();
-    let stopping = handle.clone();
-    tokio::spawn(async move {
-        asked_to_stop().await;
-        stopping.graceful_shutdown(Some(Duration::from_secs(1)));
-    });
+const ALREADY: &str = "The studio is running already.";
+
+/// Answers until the studio is asked to stop. When the network is switched on or off meanwhile, it goes on answering
+/// there. Nothing else of the studio notices, and a recording runs on.
+async fn answer(app: Arc<App>, mut listener: std::net::TcpListener, folder: &Path, front: &Front) -> Result<(), Box<dyn Error>> {
+    let mut stop = std::pin::pin!(asked_to_stop());
+    loop {
+        listener.set_nonblocking(true)?;
+        let port = listener.local_addr()?.port();
+        let tls = if app.tls.load(Relaxed) { Some(certificate(folder, &app.names)?) } else { None };
+        let handle = axum_server::Handle::new();
+        let mut serving = std::pin::pin!(serve(app.clone(), listener, tls, handle.clone()));
+        let again = tokio::select! {
+            done = &mut serving => return done,
+            _ = &mut stop => false,
+            _ = front.again.notified() => true,
+        };
+        handle.graceful_shutdown(Some(Duration::from_secs(1)));
+        serving.await?;
+        if !again {
+            return Ok(());
+        }
+        let net = Net { port: Some(port), ..known(folder)? };
+        listener = listen(&net)?;
+        app.tls.store(net.network, Relaxed);
+        front.door().into_iter().for_each(|door| front.show(Door { network: net.network, ..door }));
+    }
+}
+
+async fn serve(app: Arc<App>, listener: std::net::TcpListener, tls: Option<(PathBuf, PathBuf)>, handle: axum_server::Handle<SocketAddr>) -> Result<(), Box<dyn Error>> {
     let service = router(app).into_make_service_with_connect_info::<SocketAddr>();
     // Whoever connects and says nothing does not keep a place.
     let patience = Duration::from_secs(20);

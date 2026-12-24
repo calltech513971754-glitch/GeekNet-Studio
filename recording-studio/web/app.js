@@ -223,7 +223,7 @@ function step(title, content, label, submit, message = "") {
   const element = form([h("h1", {}, title), content], label, submit);
   element.querySelector(".error").textContent = message;
   app.replaceChildren(h("main", { className: "sign-in" }, logo(), element));
-  element.querySelector("input")?.focus();
+  [...element.querySelectorAll("input")].find((input) => !input.value)?.focus();
 }
 
 function signIn(message = "") {
@@ -238,11 +238,15 @@ function signIn(message = "") {
   ], t("next"), async (data) => codeStep(await ask("login", { name: data.get("name").trim(), password: data.get("password") })), message);
 }
 
+// The application on a Mac opens this page with the setup code after the #. It is taken out of the address at once.
+const setupCode = location.hash.startsWith("#setup=") ? location.hash.slice(7) : "";
+if (setupCode) history.replaceState(null, "", "/");
+
 /** The first administrator. The code is on the computer's own screen. */
 function firstSetup() {
   step(t("setup"), [
     h("p", {}, t("setup_help")),
-    field(t("setup_code"), h("input", { name: "code", className: "ltr", autocomplete: "off", required: true, maxLength: 14 })),
+    field(t("setup_code"), h("input", { name: "code", value: setupCode, className: "ltr", autocomplete: "off", required: true, maxLength: 14 })),
     field(t("user"), h("input", { name: "name", className: "ltr", autocomplete: "username", required: true, maxLength: 32 }), t("error_bad_user")),
     field(t("password"), h("input", { name: "password", type: "password", className: "ltr", autocomplete: "new-password", required: true }), t("error_short_password")),
     field(t("language"), languagePicker(firstSetup)),

@@ -3,7 +3,8 @@
 #
 #     sh mac/bundle.sh OUTPUT.zip
 #
-# It is signed only with itself, because there is no paid Apple account. So macOS asks once: right click, Open.
+# It is signed only with itself, because there is no paid Apple account. So macOS asks once: System Settings, Privacy &
+# Security, Open Anyway.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 output=$1
@@ -13,6 +14,7 @@ version=$("$here/target/release/geeknet-recording" version)
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$work/icon.iconset"
 cp "$here/target/release/geeknet-recording" "$app/Contents/MacOS/"
 sed "s/VERSION/$version/" "$here/mac/Info.plist" > "$app/Contents/Info.plist"
+cp -R "$here"/mac/*.lproj "$app/Contents/Resources/"
 for size in 16 32 128 256; do
     sips -z $size $size "$here/web/icon.png" --out "$work/icon.iconset/icon_${size}x${size}.png" >/dev/null
     sips -z $((size * 2)) $((size * 2)) "$here/web/icon.png" --out "$work/icon.iconset/icon_${size}x${size}@2x.png" >/dev/null
