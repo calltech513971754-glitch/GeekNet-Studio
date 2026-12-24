@@ -127,7 +127,7 @@ impl Front {
         let mut front = Front { id: plug.id, desk: None, error: None, mono: false, serial: plug.serial, turned: None, bad: false, looked: Instant::now() };
         let mut link = Link { sound: None, turns: Vec::with_capacity(64), bad: false, on: plug.on, mix: if plug.on { 1.0 } else { 0.0 }, dry: Delay::new(0) };
         let made = if plug.out { Err(("plug_out", String::new())) } else { Library::open(plug.kind, &plug.path).and_then(|library| library.make(&plug.code, fit.rate, fit.offline)) };
-        let Made { mut desk, mut sound, sides } = match made {
+        let Made { mut desk, sound, sides } = match made {
             Ok(made) => made,
             Err(error) => {
                 front.error = Some(error);
@@ -140,11 +140,8 @@ impl Front {
             // How it is at the beginning is kept too, so that the first change can be undone.
             None => front.turned = Some(Instant::now()),
         }
-        // Many know their delay only after they have worked for a moment.
-        sound.run(&mut [[0.0; MOST]; 2], MOST, Place { at: None, tempo: fit.tempo, beats: fit.beats }, &[]);
         front.mono = sides.inputs == 1 || sides.outputs == 1;
         (front.desk, link.sound) = (Some(desk), Some(sound));
-        front.look_after(&mut link);
         (front, link)
     }
 
@@ -175,6 +172,28 @@ impl Front {
     }
 }
 
+/// Many know how late they are only after they have worked for a moment, and say so later still. So they all work on
+/// silence, until none of them has changed its delay for a while. An export cannot correct itself later: it waits longer.
+fn settle(fronts: &mut [Front], links: &mut [Link], fit: &Fit, works: impl Fn(usize)) {
+    let (quiet, most) = if fit.offline { (150, 2000) } else { (60, 500) };
+    let (began, mut since) = (Instant::now(), Instant::now());
+    while since.elapsed() < Duration::from_millis(quiet) && began.elapsed() < Duration::from_millis(most) {
+        run_loop();
+        for (number, (front, link)) in fronts.iter_mut().zip(links.iter_mut()).enumerate() {
+            works(number + 1); // so that it is known which one fell
+            let before = front.delay();
+            if let Some(sound) = &mut link.sound {
+                sound.run(&mut [[0.0; MOST]; 2], MOST, Place { at: None, tempo: fit.tempo, beats: fit.beats }, &[]);
+            }
+            front.look_after(link);
+            if front.delay() != before {
+                since = Instant::now();
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// What the program does that is called with "plugs". It ends when nobody speaks to it any more.
 pub fn main() {
     let (mut out, wake) = own_files();
@@ -197,17 +216,22 @@ pub fn main() {
     };
     let (mut fronts, mut links) = (vec![], vec![]);
     for (number, plug) in fit.plugs.iter().take(MOST_PLUGS).enumerate() {
-        wire.set_works(number + 1); // so that it is known which one fell
-        let (mut front, mut link) = Front::new(plug, &fit);
-        let before: usize = fronts.iter().map(Front::delay).sum();
+        wire.set_works(number + 1);
+        let (front, link) = Front::new(plug, &fit);
+        fronts.push(front);
+        links.push(link);
+    }
+    settle(&mut fronts, &mut links, &fit, |number| wire.set_works(number));
+    let mut before = 0;
+    for (number, (front, link)) in fronts.iter_mut().zip(&mut links).enumerate() {
+        wire.set_works(number + 1);
         if before + front.delay() > LONGEST * fit.rate as usize {
-            front.leave_out(&mut link, "plug_too_late");
+            front.leave_out(link, "plug_too_late");
         }
+        before += front.delay();
         if let Some(desk) = &mut front.desk {
             say(json!({"is": "plug_knobs", "plug": front.id, "knobs": desk.knobs()}));
         }
-        fronts.push(front);
-        links.push(link);
     }
     wire.set_works(0);
     let mut delay: usize = fronts.iter().map(Front::delay).sum();
@@ -227,14 +251,14 @@ pub fn main() {
                     && value.is_finite()
                     && let Front { desk: Some(desk), turned, serial: last, .. } = &mut fronts[at]
                 {
-                    desk.turned(knob, value);
+                    let exact = desk.turned(knob, value);
                     let turns = &mut lock(&chain).links[at].turns;
                     turns.retain(|(other, _)| *other != knob);
                     if turns.len() < 60 {
-                        turns.push((knob, value));
+                        turns.push((knob, exact));
                     }
                     (*turned, *last) = (Some(Instant::now()), serial);
-                    say(json!({"is": "plug_turned", "plug": plug, "knob": knob, "value": value, "text": desk.text(knob, value)}));
+                    say(json!({"is": "plug_turned", "plug": plug, "knob": knob, "value": value, "text": desk.text(knob, exact)}));
                 }
             }
             Ok(Say::Load { plug, state, serial }) => {

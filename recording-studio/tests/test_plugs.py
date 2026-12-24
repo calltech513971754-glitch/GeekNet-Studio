@@ -42,7 +42,7 @@ class Plugs(unittest.TestCase):
         install(cls.studio.plugs)
         (cls.studio.plugs / "text.clap").write_text("this is not a program")
         cls.client.do("look_for_plugs")
-        cls.client.until(lambda state: state["whole"]["shelf"]["working"] == 2, 30, "the plug-ins")
+        cls.client.until(lambda state: state["whole"]["shelf"]["working"] == 3, 30, "the plug-ins")
 
     @classmethod
     def tearDownClass(cls):
@@ -99,7 +99,7 @@ class Plugs(unittest.TestCase):
     def test_what_is_installed_is_found(self):
         found = self.client.get("plugs")
         plugs = {plug["code"]: plug for plug in found["plugs"]}
-        self.assertEqual(sorted(plugs), ["geeknet.test.falls", CODE, "geeknet.test.mono"])
+        self.assertEqual(sorted(plugs), ["geeknet.test.falls", CODE, "geeknet.test.late", "geeknet.test.mono"])
         gain = plugs[CODE]
         self.assertEqual((gain["kind"], gain["maker"], gain["mono"], gain["delay"], gain["keeps"], gain["error"]), ("clap", "GeekNet tests", False, 0, True, None))
         self.assertTrue(plugs["geeknet.test.mono"]["mono"])
@@ -109,10 +109,10 @@ class Plugs(unittest.TestCase):
         install(self.studio.plugs, "second")
         self.client.do("look_for_plugs")
         self.client.until(lambda state: state["looking"] is None and len(json.loads((self.studio.data / "plugs.json").read_text())["modules"]) == 3, 30, "the second file")
-        self.assertEqual(len(self.client.get("plugs")["plugs"]), 4)      # the same ones once, and the bad one of each file
+        self.assertEqual(len(self.client.get("plugs")["plugs"]), 5)      # the same ones once, and the bad one of each file
         shutil.rmtree(self.studio.plugs / "second.clap") if sys.platform == "darwin" else (self.studio.plugs / "second.clap").unlink()
         self.client.do("look_for_plugs")
-        self.client.until(lambda state: state["looking"] is None and len(self.client.get("plugs")["plugs"]) == 3, 30, "that it is gone")
+        self.client.until(lambda state: state["looking"] is None and len(self.client.get("plugs")["plugs"]) == 4, 30, "that it is gone")
 
     def test_its_settings_belong_to_the_song(self):
         self.song()
@@ -261,7 +261,7 @@ class Plugs(unittest.TestCase):
         self.song()
         plug = self.add()
         musician = self.studio.person("musician")
-        self.assertEqual(len(musician.get(f"plugs/{plug}")["knobs"]), 5)
+        self.assertEqual(len(musician.get(f"plugs/{plug}")["knobs"]), 6)
         for ask in (lambda: musician.get("plugs"), lambda: musician.do("turn", plug=plug, knob=GAIN, value=-3), lambda: musician.do("remove_plug", plug=plug), lambda: musician.do("look_for_plugs")):
             with self.assertRaises(Refused) as refused:
                 ask()

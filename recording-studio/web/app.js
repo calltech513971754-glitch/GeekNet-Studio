@@ -11,6 +11,8 @@ let computer = null;
 let exporting = [];
 let recording = false;
 let packing = null;         // how much of a project's file is made or opened
+let looking = null;         // how far the search for plug-ins is
+let turned = [];            // knobs of plug-ins that somebody turned in the last second, in the plug-ins' own words
 let page = "projects";
 let parts = [];             // {pick, last, draw}: a part is drawn again only when its own data changes
 let followers = [];         // what moves with every message from the studio
@@ -293,7 +295,7 @@ let loading = null;
 async function load() {
   loading ??= (async () => {
     const state = await ask(`state?seen=${whole?.version ?? 0}`);
-    [computer, exporting, recording, now, packing] = [state.computer, state.exports, state.recording, state.now, state.packing];
+    [computer, exporting, recording, now, packing, looking] = [state.computer, state.exports, state.recording, state.now, state.packing, state.looking];
     if (state.whole) whole = { ...state.whole, version: state.version };
   })().finally(() => { loading = null; });
   return loading;
@@ -305,7 +307,7 @@ function listen() {
   const socket = live = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/live`);
   socket.onmessage = async (event) => {
     const said = JSON.parse(event.data);
-    [now, recording] = [said.now, said.recording];
+    [now, recording, turned] = [said.now, said.recording, said.turned ?? []];
     if (whole && said.version !== whole.version && !loading) {
       const before = whole.current?.id;
       try { await load(); } catch { return; }
@@ -405,7 +407,7 @@ const pageHead = (title, ...more) => h("header", { className: "page-head" }, h("
 // ---------------------------------------------------------------- what the studio has to say
 
 let dismissed = 0;
-const BAD_NOTES = ["card_lost", "refused", "samples_lost", "card_gaps", "recording_stopped", "disk", "damaged", "card_rate", "engine_failed", "engine_fell", "disk_full", "sounds_missing"];
+const BAD_NOTES = ["card_lost", "refused", "samples_lost", "card_gaps", "recording_stopped", "disk", "damaged", "card_rate", "engine_failed", "engine_fell", "disk_full", "sounds_missing", "plug_fell", "plug_out"];
 function noteText({ code, more }) {
   if (code === "refused" || code === "recording_stopped") return t(`note_${code}`, problem(more));
   if (code === "measured") return t("note_measured", `${more.latency?.toFixed?.(1) ?? "?"} ms`);

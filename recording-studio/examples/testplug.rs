@@ -1,5 +1,6 @@
 //! Plug-ins for the tests of the studio, of the CLAP kind. They do what no plug-in should do, whenever a test wants it:
-//! one changes its delay, falls, hangs or gives back nonsense when a knob is turned, and one falls as soon as it is made.
+//! one changes its delay, falls, hangs or gives back nonsense when a knob is turned, one falls as soon as it is made, and
+//! one has its delay only after it has worked for a moment, and tells nobody.
 //! Nothing of this is a part of the studio.
 #![cfg(unix)]
 
@@ -19,17 +20,23 @@ use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
 
 /// Name, least, most and usual value. The ones with whole numbers have steps.
-const KNOBS: [(&str, f64, f64, f64, bool); 5] =
-    [("Gain", -60.0, 12.0, 0.0, false), ("Delay", 0.0, 9600.0, 0.0, true), ("Trouble", 0.0, 4.0, 0.0, true), ("Follow", 0.0, 1.0, 0.0, true), ("Twice", -60.0, 12.0, 0.0, false)];
+const KNOBS: [(&str, f64, f64, f64, bool); 6] =
+    [("Gain", -60.0, 12.0, 0.0, false), ("Delay", 0.0, 9600.0, 0.0, true), ("Trouble", 0.0, 4.0, 0.0, true), ("Follow", 0.0, 1.0, 0.0, true), ("Twice", -60.0, 12.0, 0.0, false), ("Shape", 0.0, 1.0, 0.0, true)];
+/// So many shapes lie between 0 and 1, as in some real ones, although each should have a whole number.
+const SHAPES: f32 = 23.0;
+fn shape(value: f64) -> f32 {
+    (value as f32 * (SHAPES - 1.0)).trunc()
+}
 const TROUBLES: [&str; 5] = ["None", "Falls", "Hangs", "Nonsense", "Falls later"];
 
 struct Gain {
     host: *const clap_host,
     channels: usize,
-    values: [f64; 5],
+    values: [f64; 6],
     line: Vec<Vec<f32>>,
     at: usize,
     worked: usize, // frames, since it was made
+    late: bool,    // its delay comes while it works
 }
 
 unsafe fn gain<'a>(plugin: *const clap_plugin) -> &'a mut Gain {
@@ -39,7 +46,7 @@ unsafe fn gain<'a>(plugin: *const clap_plugin) -> &'a mut Gain {
 impl Gain {
     fn set(&mut self, id: u32, value: f64) {
         let Some(place) = self.values.get_mut(id as usize) else { return };
-        *place = value;
+        *place = if id == 5 { (shape(value) / (SHAPES - 1.0)) as f64 } else { value };
         if id == 1 {
             // The delay changes only when it is started again.
             unsafe { (*self.host).request_restart.expect("every host has it")(self.host) };
@@ -77,7 +84,7 @@ unsafe extern "C" fn destroy(plugin: *const clap_plugin) {
 
 unsafe extern "C" fn activate(plugin: *const clap_plugin, _: f64, _: u32, _: u32) -> bool {
     let gain = unsafe { gain(plugin) };
-    (gain.line, gain.at) = (vec![vec![0.0; gain.values[1] as usize]; gain.channels], 0);
+    (gain.line, gain.at) = (vec![vec![0.0; if gain.late { 0 } else { gain.values[1] as usize }]; gain.channels], 0);
     true
 }
 
@@ -91,6 +98,9 @@ unsafe extern "C" fn process(plugin: *const clap_plugin, process: *const clap_pr
         let (gain, process) = (gain(plugin), &*process);
         gain.hear(process.in_events);
         gain.worked += process.frames_count as usize;
+        if gain.late && gain.worked >= 1500 && gain.line[0].len() != gain.values[1] as usize {
+            (gain.line, gain.at) = (vec![vec![0.0; gain.values[1] as usize]; gain.channels], 0);
+        }
         match gain.values[2] as u32 {
             1 => std::process::abort(),
             4 if gain.worked > 24000 => std::process::abort(),
@@ -165,6 +175,7 @@ unsafe extern "C" fn as_text(_: *const clap_plugin, id: u32, value: f64, out: *m
         0 | 4 => format!("{value:.1} dB"),
         1 => format!("{value:.0} samples"),
         2 => TROUBLES[value as usize % 5].into(),
+        5 => format!("Shape {}", shape(value)),
         _ => if value >= 1.0 { "On" } else { "Off" }.into(),
     };
     write(&text, out, most as usize);
@@ -182,7 +193,7 @@ unsafe extern "C" fn save(plugin: *const clap_plugin, stream: *const clap_ostrea
     bytes.iter().all(|byte| unsafe { (*stream).write.expect("it can be written")(stream, byte as *const u8 as *const c_void, 1) } == 1)
 }
 unsafe extern "C" fn load(plugin: *const clap_plugin, stream: *const clap_istream) -> bool {
-    let mut bytes = [0u8; 40];
+    let mut bytes = [0u8; 8 * KNOBS.len()];
     for byte in &mut bytes {
         if unsafe { (*stream).read.expect("it can be read")(stream, byte as *mut u8 as *mut c_void, 1) } != 1 {
             return false;
@@ -228,8 +239,8 @@ const fn about(id: &'static CStr, name: &'static CStr) -> clap_plugin_descriptor
     clap_plugin_descriptor { clap_version: CLAP_VERSION, id: id.as_ptr(), name: name.as_ptr(), vendor: c"GeekNet tests".as_ptr(), url: none, manual_url: none, support_url: none, version: c"1.0".as_ptr(), description: none, features: &raw const FEATURES.0 as *const *const c_char }
 }
 static FEATURES: Shared<[*const c_char; 3]> = Shared([c"audio-effect".as_ptr(), c"utility".as_ptr(), null()]);
-static ABOUT: Shared<[clap_plugin_descriptor; 3]> =
-    Shared([about(c"geeknet.test.gain", c"Test gain"), about(c"geeknet.test.falls", c"Test that falls"), about(c"geeknet.test.mono", c"Test with one side")]);
+static ABOUT: Shared<[clap_plugin_descriptor; 4]> =
+    Shared([about(c"geeknet.test.gain", c"Test gain"), about(c"geeknet.test.falls", c"Test that falls"), about(c"geeknet.test.mono", c"Test with one side"), about(c"geeknet.test.late", c"Test that is late")]);
 
 unsafe extern "C" fn how_many(_: *const clap_plugin_factory) -> u32 {
     ABOUT.0.len() as u32
@@ -242,7 +253,7 @@ unsafe extern "C" fn create(_: *const clap_plugin_factory, host: *const clap_hos
     if at == 1 {
         std::process::abort();
     }
-    let data = Box::new(Gain { host, channels: if at == 2 { 1 } else { 2 }, values: KNOBS.map(|knob| knob.3), line: vec![vec![]; 2], at: 0, worked: 0 });
+    let data = Box::new(Gain { host, channels: if at == 2 { 1 } else { 2 }, values: KNOBS.map(|knob| knob.3), line: vec![vec![]; 2], at: 0, worked: 0, late: at == 3 });
     Box::into_raw(Box::new(clap_plugin {
         desc: &raw const ABOUT.0[at],
         plugin_data: Box::into_raw(data) as *mut c_void,

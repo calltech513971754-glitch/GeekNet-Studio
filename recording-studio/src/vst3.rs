@@ -5,8 +5,8 @@
 //! one. The studio carries between them what they have to tell each other.
 
 use crate::disk::hex;
-use crate::foreign::{Block, Desk, MOST, Made, Module, Place, Port, Sound, Trouble, Wants, text_in, trouble, words};
-use crate::plug::{About, Knob, Sides};
+use crate::foreign::{Block, Desk, MOST, Made, Module, Place, Port, Sides, Sound, Trouble, Wants, text_in, trouble, words};
+use crate::plug::{About, Knob};
 use ::vst3::Steinberg::Vst::IAttributeList_::AttrID;
 use ::vst3::Steinberg::Vst::BusDirections_::{kInput, kOutput};
 use ::vst3::Steinberg::Vst::MediaTypes_::{kAudio, kEvent};
@@ -515,7 +515,7 @@ impl Library {
             }
             let port = |direction| (0..count(direction)).map(|index| Port::new(channels(direction, index))).collect::<Vec<_>>();
             let (inputs, outputs) = (port(kInput), port(kOutput));
-            let mut desk = Vst3Desk { component, processor: processor.clone(), controller, handler, delay: 0, apart, units: HashMap::new() };
+            let mut desk = Vst3Desk { component, processor: processor.clone(), controller, handler, delay: 0, told: false, vain: false, apart, units: HashMap::new() };
             desk.activate()?;
             let changes = [Changes::new(), Changes::new()].map(ComWrapper::new);
             let mut sound = Vst3Sound { processor, mode, rate, started: false, time: 0, inputs, outputs, buses: Default::default(), changes, events: ComWrapper::new(Events), context: Box::new(UnsafeCell::new(std::mem::zeroed())) };
@@ -536,19 +536,23 @@ struct Vst3Desk {
     controller: Option<ComPtr<IEditController>>,
     handler: ComWrapper<Handler>,
     delay: usize,
+    told: bool, // it says that its delay changed
+    vain: bool, // it had the new delay before it was started again for that
     apart: bool,
     units: HashMap<u32, String>,
 }
 
 impl Vst3Desk {
     fn activate(&mut self) -> Result<(), Trouble> {
-        unsafe {
-            if !fine(self.component.setActive(1)) {
-                return trouble("plug_not_started");
-            }
-            self.delay = self.processor.getLatencySamples() as usize;
+        if !fine(unsafe { self.component.setActive(1) }) {
+            return trouble("plug_not_started");
         }
+        self.delay = self.latency();
         Ok(())
+    }
+
+    fn latency(&self) -> usize {
+        unsafe { self.processor.getLatencySamples() as usize }
     }
 
     fn plain(&self, id: u32, value: f64) -> String {
@@ -617,10 +621,11 @@ impl Desk for Vst3Desk {
         with_unit(self.plain(knob, value), self.units.get(&knob).map_or("", String::as_str))
     }
 
-    fn turned(&mut self, knob: u32, value: f64) {
+    fn turned(&mut self, knob: u32, value: f64) -> f64 {
         if let Some(controller) = &self.controller {
             unsafe { controller.setParamNormalized(knob, value) };
         }
+        value
     }
 
     /// How long the first part is, the first part, and then the other.
@@ -645,14 +650,21 @@ impl Desk for Vst3Desk {
 
     fn tick(&mut self) -> Wants {
         let flags = self.handler.flags.swap(0, Relaxed);
-        // Many say that their delay changed whenever a knob is turned.
-        let delay = flags & kLatencyChanged as i32 != 0 && unsafe { self.processor.getLatencySamples() } as usize != self.delay;
-        Wants { again: delay || flags & (kReloadComponent | kIoChanged) as i32 != 0, fresh: flags != 0 }
+        self.told = flags & kLatencyChanged as i32 != 0;
+        // The rule is that it says so, is started again, and has the new delay from then on. Many have it at once, say so
+        // some time later, and also say so whenever a knob is turned. For those the sound does not stop every time.
+        self.delay = self.latency();
+        Wants { again: self.told && !self.vain || flags & (kReloadComponent | kIoChanged) as i32 != 0, fresh: flags != 0 }
     }
 
     fn restart(&mut self) -> Result<(), Trouble> {
+        let before = self.latency();
         unsafe { self.component.setActive(0) };
-        self.activate()
+        self.activate()?;
+        if self.told {
+            self.vain = self.delay == before;
+        }
+        Ok(())
     }
 }
 

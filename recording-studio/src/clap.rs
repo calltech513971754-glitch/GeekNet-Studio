@@ -3,8 +3,8 @@
 //! CLAP knows two threads. The settings are only touched by the main one. The sound is worked on by one other at a
 //! time, and whoever stops and starts it counts as that one meanwhile.
 
-use crate::foreign::{Block, Desk, MOST, Made, Module, Place, Port, Sound, Trouble, Wants, text_at, text_in, trouble};
-use crate::plug::{About, Knob, Sides};
+use crate::foreign::{Block, Desk, MOST, Made, Module, Place, Port, Sides, Sound, Trouble, Wants, text_at, text_in, trouble};
+use crate::plug::{About, Knob};
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;
@@ -23,6 +23,7 @@ use clap_sys::process::{CLAP_PROCESS_ERROR, clap_process};
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::{CLAP_VERSION, clap_version_is_compatible};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
 use std::ptr::null;
@@ -190,7 +191,7 @@ impl Library {
         if offline && !render.is_null() {
             call!(render, set, plugin, CLAP_RENDER_OFFLINE);
         }
-        let mut desk = ClapDesk { plugin, asked, rate, params: part(CLAP_EXT_PARAMS) as _, state: part(CLAP_EXT_STATE) as _, latency: part(CLAP_EXT_LATENCY) as _, delay: 0 };
+        let mut desk = ClapDesk { plugin, asked, rate, params: part(CLAP_EXT_PARAMS) as _, state: part(CLAP_EXT_STATE) as _, latency: part(CLAP_EXT_LATENCY) as _, delay: 0, squeezed: HashMap::new() };
         desk.activate()?;
         asked.again.store(false, Relaxed);
         let port = |ports: &(Vec<u32>, usize)| ports.0.iter().map(|channels| Port::new(*channels as usize)).collect::<Vec<_>>();
@@ -225,6 +226,14 @@ fn ports(plugin: *const clap_plugin, table: *const clap_plugin_audio_ports, inpu
 
 // ---------------------------------------------------------------- its settings
 
+/// The choices of a knob that lie between two whole numbers, and how far above its place each of them is surely meant:
+/// whoever rounds down must not come out one too low.
+struct Squeezed {
+    choices: Vec<String>,
+    above: f64,
+    most: f64,
+}
+
 struct ClapDesk {
     plugin: *const clap_plugin,
     asked: &'static Asked,
@@ -233,15 +242,42 @@ struct ClapDesk {
     state: *const clap_plugin_state,
     latency: *const clap_plugin_latency,
     delay: usize,
+    squeezed: HashMap<u32, Squeezed>,
 }
 
 impl ClapDesk {
+    /// CLAP has a whole number for each choice. Some plug-ins squeeze all of them between 0 and 1 instead, and only what
+    /// they write about the places between tells how many there are. None: it is a switch.
+    fn squeezed(&self, info: &clap_param_info) -> Option<Squeezed> {
+        let (least, most) = (info.min_value, info.max_value);
+        let text = |part: f64| self.text(info.id, (least + (most - least) * part).min(most));
+        if [text(0.0), text(1.0)].contains(&text(0.5)) {
+            return None;
+        }
+        let mut choices: Vec<String> = (0..=256).map(|step| text(step as f64 / 256.0)).collect();
+        choices.dedup();
+        let (steps, above) = ((choices.len() - 1) as f64, 0.01 / (choices.len() - 1) as f64);
+        if choices.len() > 64 || choices.iter().enumerate().any(|(step, choice)| text(step as f64 / steps + above) != *choice) {
+            choices.clear(); // too many to choose from, and it can be turned like any other
+        }
+        Some(Squeezed { choices, above: above * (most - least), most })
+    }
+
+    /// The value for which the plug-in takes the choice that is meant.
+    fn surely(&self, knob: u32, value: f64) -> f64 {
+        self.squeezed.get(&knob).filter(|squeezed| !squeezed.choices.is_empty()).map_or(value, |squeezed| (value + squeezed.above).min(squeezed.most))
+    }
+
     fn activate(&mut self) -> Result<(), Trouble> {
         if call!(self.plugin, activate, self.plugin, self.rate as f64, 1, MOST as u32) != Some(true) {
             return trouble("plug_not_started");
         }
-        self.delay = if self.latency.is_null() { 0 } else { call!(self.latency, get, self.plugin).unwrap_or(0) as usize };
+        self.delay = self.latency();
         Ok(())
+    }
+
+    fn latency(&self) -> usize {
+        if self.latency.is_null() { 0 } else { call!(self.latency, get, self.plugin).unwrap_or(0) as usize }
     }
 }
 
@@ -263,7 +299,18 @@ impl Desk for ClapDesk {
                 if !there || info.flags & CLAP_PARAM_IS_HIDDEN != 0 || !(info.min_value..=info.max_value).contains(&info.default_value) {
                     return None;
                 }
-                let steps = if info.flags & (CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_ENUM) != 0 { (info.max_value - info.min_value).round().clamp(0.0, 1e6) as u32 } else { 0 };
+                let mut steps = if info.flags & (CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_ENUM) != 0 { (info.max_value - info.min_value).round().clamp(0.0, 1e6) as u32 } else { 0 };
+                if steps == 1 && !self.squeezed.contains_key(&info.id) && let Some(squeezed) = self.squeezed(&info) {
+                    self.squeezed.insert(info.id, squeezed);
+                }
+                let choices = match self.squeezed.get(&info.id) {
+                    Some(squeezed) => {
+                        steps = squeezed.choices.len().saturating_sub(1) as u32;
+                        squeezed.choices.clone()
+                    }
+                    None if (1..64).contains(&steps) => (0..=steps).map(|step| self.text(info.id, info.min_value + step as f64)).collect(),
+                    None => vec![],
+                };
                 let mut value = 0.0;
                 if call!(self.params, get_value, self.plugin, info.id, &mut value) != Some(true) || !value.is_finite() {
                     return None;
@@ -276,9 +323,9 @@ impl Desk for ClapDesk {
                     most: info.max_value,
                     usual: info.default_value,
                     value,
-                    text: self.text(info.id, value),
+                    text: self.text(info.id, self.surely(info.id, value)),
                     steps,
-                    choices: if (1..64).contains(&steps) { (0..=steps).map(|step| self.text(info.id, info.min_value + step as f64)).collect() } else { vec![] },
+                    choices,
                     shows: info.flags & CLAP_PARAM_IS_READONLY != 0,
                 })
             })
@@ -291,7 +338,9 @@ impl Desk for ClapDesk {
         if there { text_in(&text) } else { format!("{value:.2}") }
     }
 
-    fn turned(&mut self, _: u32, _: f64) {}
+    fn turned(&mut self, knob: u32, value: f64) -> f64 {
+        self.surely(knob, value)
+    }
 
     fn save(&mut self) -> Option<Vec<u8>> {
         unsafe extern "C" fn write(stream: *const clap_ostream, data: *const c_void, size: u64) -> i64 {
@@ -327,6 +376,8 @@ impl Desk for ClapDesk {
         if self.asked.call.swap(false, Relaxed) {
             call!(self.plugin, on_main_thread, self.plugin);
         }
+        // The rule is that it changes only while the plug-in is started. Some have a new one while they work.
+        self.delay = self.latency();
         Wants { again: self.asked.again.swap(false, Relaxed), fresh: self.asked.fresh.swap(false, Relaxed) }
     }
 

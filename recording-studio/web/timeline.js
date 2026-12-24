@@ -461,12 +461,12 @@ function desk() {
   const tabs = { strip: "tab_strip", clip: "tab_clip", takes: "tab_takes", ...(is("engineer") ? { tune: "tab_tune" } : {}), mixer: "tab_mixer", master: "tab_master" };
   return h("div", { className: "desk" },
     part("div", "tabs", () => [panel, chosenTrack()?.name], () => [Object.entries(tabs).map(([name, words]) =>
-      button(t(words), () => { panel = name; refresh(); if (name === "tune") nearTune(); }, "", { "aria-pressed": String(panel === name) })),
+      button(t(words), () => { [panel, openPlug] = [name, null]; refresh(); if (name === "tune") nearTune(); }, "", { "aria-pressed": String(panel === name) })),
       chosenTrack() && ["strip", "takes", "clip", "tune"].includes(panel) && h("span", { className: "muted" }, h("bdi", {}, chosenTrack().name))]),
-    part("div", "", () => [panel, panel === "mixer" ? mixerShows() : panel === "master" ? "" : [chosenTrack()?.id, chosenTrack()?.side],
+    part("div", "", () => [panel, plugHere()?.id, panel === "mixer" ? mixerShows() : panel === "master" ? "" : [chosenTrack()?.id, chosenTrack()?.side],
       panel === "clip" && [chosenClip(), whole.desk.around, project().tracks.map((track) => track.name)], panel === "takes" && [chosenTrack()?.takes, chosenTrack()?.clips, whole.desk.around],
       panel === "tune" && Boolean(chosenTrack()?.clips.length), panel === "strip" && [chosenTrack()?.inputs, chosenTrack()?.name, whole.presets], recording, me.role],
-    () => ({ strip: stripPanel, clip: clipPanel, takes: takesPanel, tune: tunePanel, mixer: mixerPanel, master: masterPanel })[panel]()));
+    () => plugHere() ? plugPanel(plugHere()) : ({ strip: stripPanel, clip: clipPanel, takes: takesPanel, tune: tunePanel, mixer: mixerPanel, master: masterPanel })[panel]()));
 }
 
 /** A slider that follows the studio, except while a hand is on it. */
@@ -573,6 +573,7 @@ function stripPanel() {
       knob(t("press"), get("press"), set("press"), { min: 0, max: 1, step: 0.01, text: percent, rest: 0 }), knob(t("ess"), get("ess"), set("ess"), { min: 0, max: 1, step: 0.01, text: percent, rest: 0 }),
       knob(t("gate"), get("gate"), set("gate"), { min: -80, max: 0, step: 1, text: (value) => value <= -80 ? t("off") : decibels(value, -99), rest: -80 }),
       h("h3", {}, t("part_space")), knob(t("room"), get("room"), set("room"), { min: 0, max: 1, step: 0.01, text: percent, rest: 0 }), knob(t("echo"), get("echo"), set("echo"), { min: 0, max: 1, step: 0.01, text: percent, rest: 0 })),
+    plugSection(id),
     h("section", {}, h("h3", {}, t("part_compare")), h("p", { className: "muted" }, t("compare_help")),
       h("div", { className: "actions" }, button(track.side ? t("side_b") : t("side_a"), () => act("side", { track: id }), "small", { symbol: "compare", disabled: !is("engineer") }), mark(t("bypass"), "bypass")),
       is("engineer") && [h("h3", {}, t("presets")), preset, h("div", { className: "actions" },
@@ -689,7 +690,8 @@ function masterPanel() {
       knob(t("ceiling"), get("ceiling"), set("ceiling"), { min: -12, max: 0, step: 0.1, text: (value) => decibels(value, -99), rest: -1 })),
     h("section", {}, h("h3", {}, t("equalizer")), curve(() => ({ tones: project()?.master.tones ?? [0, 0, 0, 0, 0], cut: false })), equalizer(get("tones"), set("tones"))),
     h("section", {}, h("h3", {}, t("part_space")), h("p", { className: "muted" }, t("space_help")), knob(t("room_seconds"), get("room_seconds"), set("room_seconds"), { min: 0.3, max: 6, step: 0.1, text: (value) => t("seconds", value.toFixed(1)), rest: 1.8 }),
-      knob(t("echo_beats"), get("echo_beats"), set("echo_beats"), { min: 0.125, max: 2, step: 0.125, text: (value) => t("beats_count", value), rest: 0.75 }), knob(t("echo_back"), get("echo_back"), set("echo_back"), { min: 0, max: 0.85, step: 0.01, text: percent, rest: 0.35 })));
+      knob(t("echo_beats"), get("echo_beats"), set("echo_beats"), { min: 0.125, max: 2, step: 0.125, text: (value) => t("beats_count", value), rest: 0.75 }), knob(t("echo_back"), get("echo_back"), set("echo_back"), { min: 0, max: 0.85, step: 0.01, text: percent, rest: 0.35 })),
+    plugSection(null));
 }
 
 // ---------------------------------------------------------------- export
@@ -715,7 +717,7 @@ async function exportDialog() {
   const progress = () => {
     const last = exporting.at(-1);
     state.replaceChildren(...!last ? [] : last.state === "working" ? [h("div", { className: "toolbar" }, h("progress", { value: last.part, max: 1 }), ltr(`${Math.round(last.part * 100)}%`), button(t("export_cancel"), () => act("cancel_export"), "small"))]
-      : last.state === "failed" ? [h("p", { className: "error" }, problem(last.error))] : [h("p", {}, t("export_done"))]);
+      : last.state === "failed" ? [h("p", { className: "error" }, last.plug ? t("export_plug", findPlug(last.plug)?.name ?? "") : problem(last.error))] : [h("p", {}, t("export_done"))]);
     if (last?.state === "working") return setTimeout(async () => { if (!box.isConnected) return; try { await load(); progress(); } catch { /* the connection says so itself */ } }, 300);
     read();
   };
@@ -821,7 +823,7 @@ addEventListener("keydown", (event) => {
   if (event.code === "KeyZ" && command) { event.preventDefault(); undo(event.shiftKey); return; }
   if (event.code === "KeyY" && command) { event.preventDefault(); undo(true); return; }
   if (command || event.altKey) return;
-  if (event.code === "Space" && !event.target.closest?.("button, a, summary, input")) { event.preventDefault(); if (!event.repeat) playOrStop(); return; }
+  if (event.code === "Space" && !event.target.closest?.("button, a, summary, input:not([type=range])")) { event.preventDefault(); if (!event.repeat) playOrStop(); return; }
   if (event.code === "KeyT" && ["song", "mixer"].includes(page) && mayTalk()) { event.preventDefault(); if (!event.repeat) speak(event.code); return; }
   if (page !== "song" || event.target.closest?.("input[type=range]")) return;
   const step = beatFrames() * (event.shiftKey ? 1 : project().beats);

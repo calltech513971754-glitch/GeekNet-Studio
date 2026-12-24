@@ -536,7 +536,7 @@ pub mod tests {
         /// The same with settings that were kept before.
         #[allow(dead_code)]
         pub fn set(&self, id: u32, knobs: &[(u32, f64)]) -> Fitted {
-            let mut values = [0f64; 5];
+            let mut values = [0f64; 6];
             knobs.iter().for_each(|(knob, value)| values[*knob as usize] = *value);
             let state = self.0.join(format!("set{id}.plug"));
             std::fs::write(&state, values.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
@@ -558,6 +558,7 @@ pub mod tests {
     pub const DELAY: u32 = 1;
     pub const TROUBLE: u32 = 2;
     pub const FOLLOW: u32 = 3;
+    pub const SHAPE: u32 = 5;
 
     /// A card's thread that waits for the plug-ins, so that a test does not depend on how busy the computer is.
     struct Card {
@@ -662,8 +663,9 @@ pub mod tests {
         let mut card = Card::new("through", &["gain", "mono"]);
         let knobs = card.until("plug_knobs");
         let names: Vec<_> = knobs["knobs"].as_array().unwrap().iter().map(|knob| (knob["name"].as_str().unwrap(), knob["group"].as_str().unwrap(), knob["text"].as_str().unwrap(), knob["steps"].as_u64().unwrap())).collect();
-        assert_eq!(names, [("Gain", "Sound", "0.0 dB", 0), ("Delay", "Sound", "0 samples", 9600), ("Trouble", "Tests/More", "None", 4), ("Follow", "Tests/More", "Off", 1), ("Twice", "Tests/More", "0.0 dB", 0)]);
+        assert_eq!(names, [("Gain", "Sound", "0.0 dB", 0), ("Delay", "Sound", "0 samples", 9600), ("Trouble", "Tests/More", "None", 4), ("Follow", "Tests/More", "Off", 1), ("Twice", "Tests/More", "0.0 dB", 0), ("Shape", "Tests/More", "Shape 0", 22)]);
         assert_eq!(knobs["knobs"][2]["choices"], json!(["None", "Falls", "Hangs", "Nonsense", "Falls later"]));
+        assert_eq!((&knobs["knobs"][5]["choices"][13], knobs["knobs"][5]["choices"].as_array().unwrap().len()), (&json!("Shape 13"), 23));
         let ready = card.until("plug_ready");
         assert_eq!((&ready["delay"], &ready["plugs"][0]["mono"], &ready["plugs"][1]["mono"], &ready["plugs"][1]["error"]), (&json!(0), &json!(false), &json!(true), &Value::Null), "{ready}");
         assert_eq!(card.fetch(), TIME);
@@ -711,6 +713,22 @@ pub mod tests {
         assert!(now.len() == 1 && now[0]["plug"] == 1 && now[0]["load"].as_f64().unwrap() > 0.0 && now[0]["late"] == 0, "{now:?}");
     }
 
+    /// The place of the 14th of 23 shapes between 0 and 1 is a little too low in the numbers of the plug-in, which rounds down.
+    #[test]
+    fn a_choice_between_two_numbers_is_the_one_that_was_meant() {
+        let mut card = Card::new("choice", &["gain"]);
+        card.until("plug_ready");
+        assert_eq!(card.fetch(), TIME);
+        for step in [13, 22, 0] {
+            card.racks.turn(1, SHAPE, step as f64 / 22.0, 2);
+            assert_eq!(card.until("plug_turned")["text"], format!("Shape {step}"));
+            card.run(10, true, false);
+            let knobs = card.until("plug_knobs");
+            assert_eq!(knobs["knobs"][5]["text"], format!("Shape {step}"));
+            assert!((knobs["knobs"][5]["value"].as_f64().unwrap() - step as f64 / 22.0).abs() < 1e-6);
+        }
+    }
+
     #[test]
     fn a_plug_in_that_changes_its_delay_is_waited_for() {
         let mut card = Card::new("delay", &["gain"]);
@@ -744,6 +762,21 @@ pub mod tests {
             std::thread::sleep(Duration::from_millis(3));
         }
         assert_eq!((&said[0]["knobs"][1]["value"], &said[0]["knobs"][3]["value"], &said[1]["delay"]), (&json!(1000.0), &json!(1.0), &json!(1000)));
+    }
+
+    #[test]
+    fn a_new_delay_is_found_when_the_plug_in_tells_nobody() {
+        let mut card = Card::new("found", &["late"]);
+        card.until("plug_ready");
+        assert_eq!(card.fetch(), TIME);
+        card.racks.turn(1, DELAY, 1000.0, 2);
+        let end = Instant::now() + Duration::from_secs(5);
+        while !card.tick() && Instant::now() < end {
+            card.run(1, true, false);
+        }
+        assert_eq!(card.fetch(), TIME + 1000);
+        card.run(20, true, false);
+        card.expect(TIME + 1000, 1.0);
     }
 
     #[test]
@@ -841,8 +874,10 @@ pub mod tests {
     #[test]
     fn an_export_waits_for_every_piece() {
         let shelf = Shelf::new("export");
-        for delay in [0, 1000, 9600] {
-            let mut patient = Patient::new(shelf.fit(vec![shelf.set(1, &[(DELAY, delay as f64)]), shelf.set(2, &[(DELAY, delay as f64)]), shelf.plug(3, "gain")])).unwrap();
+        // The second one has its delay only after it has worked for a moment.
+        for (delay, code) in [(0, "gain"), (1000, "gain"), (9600, "gain"), (1000, "late")] {
+            let second = Fitted { code: format!("geeknet.test.{code}"), ..shelf.set(2, &[(DELAY, delay as f64)]) };
+            let mut patient = Patient::new(shelf.fit(vec![shelf.set(1, &[(DELAY, delay as f64)]), second, shelf.plug(3, "gain")])).unwrap();
             patient.begin().unwrap();
             let sound = |at: usize| (at as f32 * 0.01).sin();
             let (mut given, mut came) = (0, 0);

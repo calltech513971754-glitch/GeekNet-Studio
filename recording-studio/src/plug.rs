@@ -43,13 +43,6 @@ pub struct Knob {
     pub shows: bool,   // it only shows something and cannot be turned
 }
 
-/// How many channels its main input and output have.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Sides {
-    pub inputs: u32,
-    pub outputs: u32,
-}
-
 /// One plug-in of a track, as the engine is told.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fitted {

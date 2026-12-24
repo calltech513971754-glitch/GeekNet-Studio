@@ -1,7 +1,7 @@
 //! Plug-ins of other makers, as the process sees them that runs them. The studio itself never loads one: a plug-in
 //! is a program of a stranger, and when it falls it takes its process with it, but not a recording.
 
-use crate::plug::{About, Kind, Knob, Sides};
+use crate::plug::{About, Kind, Knob};
 use std::ffi::{CStr, c_void};
 use std::path::Path;
 
@@ -37,8 +37,8 @@ pub trait Desk {
     fn knobs(&mut self) -> Vec<Knob>;
     /// How it writes such a value.
     fn text(&self, knob: u32, value: f64) -> String;
-    /// Somebody turned a knob. The other half gets it too, with the sound.
-    fn turned(&mut self, knob: u32, value: f64);
+    /// Somebody turned a knob. Gives back the value that the other half gets for it, with the sound.
+    fn turned(&mut self, knob: u32, value: f64) -> f64;
     /// All of its settings, in its own form.
     fn save(&mut self) -> Option<Vec<u8>>;
     fn load(&mut self, state: &[u8]) -> bool;
@@ -56,6 +56,13 @@ pub trait Sound: Send {
     fn turn(&mut self, turns: &[(u32, f64)]);
     fn stop(&mut self);
     fn start(&mut self) -> bool;
+}
+
+/// How many channels its main input and output have.
+#[derive(Clone, Copy)]
+pub struct Sides {
+    pub inputs: u32,
+    pub outputs: u32,
 }
 
 impl Sides {

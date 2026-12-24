@@ -254,6 +254,27 @@ input.bank { width: 5rem; }
 .desk:has(.mixer) { display: flex; flex-direction: column; height: 46vh; }
 .desk:has(.mixer) > :last-child { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .desk .mixer { flex: 1; }
+/* The plug-ins of a track, and the knobs of one of them. Their names are longer than the studio's own, so they stand above. */
+.plugs .part { gap: 8px; }
+.plugs .list > li { flex-wrap: wrap; gap: 0 2px; padding: 3px 6px 3px 12px; }
+.plugs .list input { margin-inline-end: 8px; }
+.plugs .list .what { flex: 1 1 8rem; min-height: 2.8rem; padding: 2px 0; }
+.plugs .list button.what { justify-content: start; justify-items: start; align-content: center; border: 0; background: none; font-weight: 500; text-align: start; }
+.plugs .list button.what:hover b { text-decoration: underline; text-underline-offset: 3px; }
+.plugs .list div.what { align-content: center; }
+.plugs .list .wide { padding-bottom: 6px; }
+.plug .bar { display: flex; flex-wrap: wrap; gap: 8px 16px; padding: 8px 20px; border-bottom: 1px solid var(--hairline); }
+.plug .bar > .toolbar:first-child { flex: 1 1 34rem; min-width: 0; }
+.plug .bar > .toolbar:empty { display: none; }
+/* The parts of a plug-in stand right above the knobs that they show. */
+.plug .bar > .toolbar:has([role=group], label.toolbar) { flex-basis: 100%; }
+.plug .who { min-width: 0; margin-inline: 6px 10px; }
+.plug .toolbar select { width: auto; max-width: 15rem; min-height: 2rem; padding-block: .2rem; }
+.plug .toolbar input[type=search] { flex: 0 1 13rem; min-height: 2rem; padding-block: .2rem; }
+.knobs { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px 32px; padding: 12px 20px 18px; align-items: end; }
+.knobs .knob { grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; }
+.knobs .knob :is(input, select) { grid-column: 1 / -1; grid-row: 2; }
+.knobs .knob select { min-height: 2rem; padding-block: .2rem; }
 /* The notes of a voice, on the same time as the tracks above them. What is set for all of them stands under the names of the tracks. */
 .desk:has(.tune) { display: flex; flex-direction: column; height: min(60vh, 100dvh - 18.5rem); max-height: none; overflow: hidden; }
 .desk:has(.tune) > :last-child { flex: 1; min-height: 0; }
@@ -419,6 +440,7 @@ form { display: grid; gap: 14px; }
 .map .origin::after { content: ""; position: absolute; left: 50%; bottom: 1.9rem; width: 8px; height: 8px; margin-left: -4px; border-radius: 50%; background: #7a3cff; pointer-events: none; }
 .map .black.origin::after { bottom: 8px; background: #c3a5ff; }
 .find input { flex: 1 1 14rem; width: auto; }
+.find > select { flex: 0 1 auto; width: auto; max-width: 100%; }
 .pick .list { max-height: min(24rem, 44vh); overflow-y: auto; }
 .pick .list > li { flex-wrap: nowrap; padding: 2px 14px; }
 .pick label { flex: 1; min-width: 0; }
@@ -480,6 +502,7 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
   .lane-head .switches .monitor { display: none; }
   .desk { max-height: 52vh; }
   .desk:has(.tune) { height: auto; overflow: visible; }
+  .desk:has(.plug) { min-height: calc(100vh - 12.5rem); max-height: none; overflow: visible; }
   .tune { grid-template-columns: minmax(0, 1fr); }
   .tune .roll { order: -1; height: 28rem; border-bottom: 1px solid var(--border); }
   .tune .about { flex-wrap: wrap; align-content: center; height: 9rem; }
