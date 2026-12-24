@@ -77,6 +77,8 @@ pub struct Faults {
     pub gaps: AtomicU32,        // times the card said that it could not keep up
     pub new_gap: [AtomicBool; 2], // of the input and of the output, until it is dealt with
     pub alive: AtomicU64,       // counts the calls of both sides
+    #[cfg(test)]
+    pub throws: AtomicBool,     // the test card throws away the next buffer that it is given
 }
 
 /// Which channels of a card are opened: as many inputs as there are, up to so many; or the fewest outputs that are
@@ -347,6 +349,11 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
             faults.alive.fetch_add(1, Relaxed);
             out.fill(0.0);
             out_of(&mut out, time(frame + TEST_OUT));
+            #[cfg(test)]
+            if faults.throws.swap(false, Relaxed) {
+                faults.new_gap[1].store(true, Relaxed);
+                out_of(&mut out, time(frame + TEST_OUT));
+            }
             for index in 0..size {
                 air.push_back([out[index * outs], if outs > 2 { out[index * outs + 2] } else { 0.0 }]);
                 let [heard, singer] = air.pop_front().unwrap_or_default();

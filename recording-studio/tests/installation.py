@@ -79,6 +79,15 @@ def main():
     person.do("track", track=voice, name="קול", inputs=[0], armed=True, monitor=False)
     assert "Setup code" not in Path("/run/geeknet-recording/console.issue").read_text()
 
+    # The effects that are installed with it work as the service too, which may do less than a person's own programs.
+    person.until(lambda state: state["looking"] is None and state["whole"]["shelf"]["working"], 60, "plug-ins")
+    plugs = person.get("plugs")["plugs"]
+    print(len(plugs), "plug-ins")
+    assert len(plugs) > 150 and not [plug for plug in plugs if plug["error"]], plugs
+    room = next(plug for plug in plugs if plug["name"] == "Dragonfly Hall Reverb")
+    room = person.do("add_plug", track=voice, kind=room["kind"], code=room["code"])["id"]
+    person.until(lambda state: state["whole"]["plugs"][str(room)]["state"] == "ready", 20, "a plug-in that works")
+
     # Nothing is changed under a recording.
     person.do("record", **{"from": 0})
     person.until(lambda state: state["now"].get("position", 0) > 48000, 15, "a recording")

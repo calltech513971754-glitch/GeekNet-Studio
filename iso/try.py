@@ -145,6 +145,15 @@ def recording_studio(folder, computer, patience):
         person.do("add_track", name="קול")
         voice = person.project()["tracks"][0]["id"]
         person.do("track", track=voice, name="קול", inputs=[0], armed=True, monitor=False)
+        # The effects from the disc: all of them work, and one is on the track while it records.
+        person.until(lambda state: state["looking"] is None and state["whole"]["shelf"]["working"], 60 * patience, "plug-ins")
+        plugs = person.get("plugs")["plugs"]
+        print("plug-ins:", len(plugs), "not working:", [(plug["name"], plug["error"]) for plug in plugs if plug["error"]], flush=True)
+        if len(plugs) < 150 or any(plug["error"] for plug in plugs):
+            computer.give_up("the plug-ins of the disc do not all work")
+        room = next(plug for plug in plugs if plug["name"] == "Dragonfly Hall Reverb")
+        room = person.do("add_plug", track=voice, kind=room["kind"], code=room["code"])["id"]
+        person.until(lambda state: state["whole"]["plugs"][str(room)]["state"] == "ready", 30 * patience, "a plug-in that works")
         # The sound card of a virtual computer stands still when the computer that it runs on is busy, and the studio
         # says so. One recording without such a gap is enough to know that the way through the system is right.
         for attempt in range(1, 4):

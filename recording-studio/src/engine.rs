@@ -400,12 +400,15 @@ impl Catch {
 
 type Stamp = (u64, u64); // a frame and its time in nanoseconds
 
-/// Counts the frames of one side of the card, also those that the card itself lost, judged by its clock.
+/// Counts the frames of one side of the card, also those that the card itself lost, judged by its clock. So a frame and
+/// its number always belong to the same moment.
 struct Clock {
     rate: f64,
+    gives: bool, // the card gets these frames, and does not bring them
     index: u64,
     next: u64,
     late: f64,  // frames since the clock jumped
+    early: u8,  // for so many calls these frames belong to a time that others were made for already
     jumped: u8, // for so many more calls the jump is watched
     said: u8,   // and for so many the card's word counts that it lost something
 }
@@ -415,17 +418,18 @@ struct Clock {
 const WATCHED: u8 = 16;
 
 impl Clock {
-    fn new(rate: f64) -> Self {
-        Self { rate, index: 0, next: 0, late: 0.0, jumped: 0, said: 0 }
+    fn new(rate: f64, gives: bool) -> Self {
+        Self { rate, gives, index: 0, next: 0, late: 0.0, early: 0, jumped: 0, said: 0 }
     }
 
-    /// How many frames are missing before these. They are counted here.
-    fn missed(&mut self, time: u64, frames: usize, gap: bool) -> u64 {
+    /// How many frames are missing before these. Below zero: nobody ever heard so many of those that the card was given
+    /// before, because it ran empty while they were made, and these come in their place. They are counted here.
+    fn missed(&mut self, time: u64, frames: usize, gap: bool) -> i64 {
         let late = if self.next > 0 { (time as f64 - self.next as f64) * self.rate / 1e9 } else { 0.0 };
         self.next = time + (frames as f64 * 1e9 / self.rate) as u64;
         self.said = if gap { WATCHED } else { self.said.saturating_sub(1) };
-        let jump = late > frames as f64 / 4.0 && late < self.rate * 10.0;
-        if jump {
+        let least = frames as f64 / 4.0;
+        if late.abs() > least && late.abs() < self.rate * 10.0 {
             self.late = if self.jumped > 0 { self.late } else { 0.0 };
             self.jumped = WATCHED;
         }
@@ -434,11 +438,12 @@ impl Clock {
         }
         self.late += late;
         self.jumped -= 1;
-        // The small rest is counted once, when the card runs evenly again.
-        let least = if self.jumped == WATCHED / 2 { 16.0 } else { frames as f64 / 4.0 };
-        let missed = if self.said > 0 && self.late > least { self.late.round() as u64 } else { 0 };
+        // The small rest is counted once, when the card runs evenly again. A clock that only trembles goes back at once.
+        let (least, calls) = if self.jumped == WATCHED / 2 { (16.0, 1) } else { (least, 4) };
+        self.early = if self.gives && self.late < -least { self.early.saturating_add(1) } else { 0 };
+        let missed = if self.said > 0 && (self.late > least || self.early >= calls) { self.late.round() as i64 } else { 0 };
         self.late -= missed as f64;
-        self.index += missed;
+        self.index = self.index.saturating_add_signed(missed);
         missed
     }
 }
@@ -479,7 +484,7 @@ impl Listen {
         }
         if let Some(catch) = &mut self.catch {
             if catch.frames + catch.pending > 0 {
-                catch.pending += missed;
+                catch.pending += missed.max(0) as u64;
             }
             let (inputs, channels) = (std::mem::take(&mut catch.inputs), self.channels);
             let width = inputs.len();
@@ -517,6 +522,7 @@ struct Speak {
     scene: Box<Scene>,
     next: Option<Box<Scene>>,
     elapsed: i64,
+    waits: usize, // for so many frames nothing is heard, and the music does not go on
     fade: f32,
     stopping: bool,
     falls: bool, // the music goes down, because it begins anew in a moment
@@ -542,15 +548,18 @@ impl Speak {
         let began = Instant::now();
         let frames = data.len() / self.channels;
         let gap = self.faults.new_gap[1].swap(false, Relaxed);
-        let missed = self.clock.missed(time, frames, gap);
-        self.shared.skipped.fetch_add(missed, Relaxed);
+        // The singer did not stand still. What could not be heard is skipped, and when the card threw something away the
+        // music waits until its time has come. So the song stays with the voice.
+        let missed = self.clock.missed(time, frames, gap) - self.waits as i64;
+        self.waits = missed.min(0).unsigned_abs() as usize;
+        let missed = missed.max(0) as usize;
+        self.shared.skipped.fetch_add(missed as u64, Relaxed);
         if missed > 0 && self.scene.playing {
-            // The singer did not stand still. What could not be heard is skipped, and the song stays with the voice.
             self.elapsed += missed as i64;
-            self.scene.owed.iter_mut().for_each(|owed| *owed += missed as usize);
+            self.scene.owed.iter_mut().for_each(|owed| *owed += missed);
         }
         if let Some(catch) = &mut self.catch && catch.frames + catch.pending > 0 {
-            catch.pending += missed;
+            catch.pending += missed as u64;
         }
         let _ = self.stamps.push((self.clock.index, time));
         while let Ok(told) = self.told.pop() {
@@ -558,7 +567,12 @@ impl Speak {
         }
         self.hear(frames);
         self.shared.most.fetch_max(frames as u32, Relaxed);
-        let mut done = 0;
+        let mut done = self.waits.min(frames);
+        self.waits -= done;
+        data[..done * self.channels].fill(0.0);
+        if done > 0 {
+            self.fade = 0.0; // and rises again
+        }
         while done < frames {
             let now = self.clock.index + done as u64;
             let mut count = (frames - done).min(BLOCK);
@@ -627,7 +641,7 @@ impl Speak {
                     throw(&mut self.trash, Trash::Catch(old));
                 }
                 if let Some(catch) = &self.catch {
-                    catch.first.store(self.clock.index, Release);
+                    catch.first.store(self.clock.index + self.waits as u64, Release);
                 }
             }
             Tell::Scene(scene) => {
@@ -1456,11 +1470,10 @@ impl Engine {
         let opened = card::open(&wish, faults.clone(), self.faster, move |inputs, outputs| {
             let ins = inputs as usize;
             let (to_monitor, monitor) = RingBuffer::new((ins * 8192 * 4).max(1));
-            let clock = || Clock::new(rate);
-            let mut listen = Listen { channels: ins.max(1), clock: clock(), faults: calls.0.clone(), shared: calls.1.clone(), stamps: in_stamps, monitor: to_monitor, given: 0, asked, trash: in_trash, catch: None };
+            let mut listen = Listen { channels: ins.max(1), clock: Clock::new(rate, false), faults: calls.0.clone(), shared: calls.1.clone(), stamps: in_stamps, monitor: to_monitor, given: 0, asked, trash: in_trash, catch: None };
             let mut speak = Speak {
                 channels: outputs as usize,
-                clock: clock(),
+                clock: Clock::new(rate, true),
                 faults: calls.0,
                 shared: calls.1,
                 stamps: out_stamps,
@@ -1474,6 +1487,7 @@ impl Engine {
                 scene,
                 next: None,
                 elapsed: 0,
+                waits: 0,
                 fade: 0.0,
                 stopping: false,
                 falls: false,
@@ -1887,6 +1901,7 @@ impl Engine {
             self.tried = Instant::now();
             if self.open_card(wish, extra).is_ok() {
                 self.wanted = None;
+                self.ask(Ask::Cards); // it is there again
             }
         }
         if self.recording.is_none() && self.looked.elapsed() > Duration::from_secs(1) {
@@ -2182,6 +2197,32 @@ mod tests {
         }
     }
 
+    /// The card runs empty while its sound is made, and throws that away. The music that comes after it is heard at its
+    /// time all the same, so the voice lies where it was sung.
+    #[test]
+    fn music_that_the_card_threw_away_does_not_move_what_follows() {
+        for buffer in [128, 1024] {
+            let mut bench = Bench::new(&format!("thrown{buffer}"), 1.0, 48000, buffer);
+            let (line, sound) = bench.music(48000, 5);
+            bench.engine.ask(Ask::Song(Song { tracks: vec![line], master: Master { limit: false, ..Master::default() }, ..Song::default() }));
+            let reels = vec![Reel { track: 7, path: bench.path("take.wav"), inputs: vec![0] }];
+            bench.engine.ask(Ask::Play { from: 0, counted: -1_000_000_000, around: None, until: None, reels });
+            let ahead = bench.until("rolling", 3.0)["ahead"][0].as_i64().unwrap();
+            for place in [48000, 72000, 74000] {
+                bench.run_to(place);
+                bench.engine.device.as_ref().unwrap().faults.throws.store(true, Relaxed);
+            }
+            bench.run_to(3 * 48000);
+            bench.engine.ask(Ask::Stop);
+            assert_eq!(bench.until("recorded", 3.0)["lost"], 0);
+            let take = whole(&bench.path("take.wav"));
+            let wrong: Vec<_> = (4800..3 * 48000 - 9600).filter(|place| (take[(place - ahead) as usize] - sound(*place)).abs() > 1e-5).collect();
+            // Each time a buffer was lost, a few more were too early until the clock could be believed, and it rose again.
+            assert!(wrong.len() > 3 * buffer as usize && wrong.len() < 3 * 7 * buffer as usize + 3 * BLOCK, "{buffer}: {}", wrong.len());
+            assert!(wrong[0] >= 48000 && *wrong.last().unwrap() < 74000 + 12 * buffer as i64, "{buffer}: {wrong:?}");
+        }
+    }
+
     #[test]
     fn a_loop_goes_round_without_a_seam() {
         let mut bench = Bench::new("loop", 2.0, 48000, 256);
@@ -2308,25 +2349,35 @@ mod tests {
 
     #[test]
     fn frames_that_the_card_lost_are_counted_by_its_clock() {
-        let time = |frame: u64| 1_000_000_000 + frame * 1_000_000 / 48;
         // What is missing before each call of 480 frames, and when the card says that it lost something.
-        let count = |late: &[(usize, u64)], said: &[usize]| {
-            let (mut clock, mut place, mut missed) = (Clock::new(48000.0), 0, vec![]);
+        let count = |gives: bool, late: &[(usize, i64)], said: &[usize]| {
+            let (mut clock, mut place, mut missed) = (Clock::new(48000.0, gives), 48000, vec![]);
             for call in 0..40 {
-                place += late.iter().filter(|(when, _)| *when == call).map(|(_, frames)| frames).sum::<u64>();
-                missed.push(clock.missed(time(place), 480, said.contains(&call)));
+                place += late.iter().filter(|(when, _)| *when == call).map(|(_, frames)| frames).sum::<i64>();
+                missed.push(clock.missed(place as u64 * 1_000_000 / 48, 480, said.contains(&call)));
+                clock.index += 480;
                 place += 480;
             }
-            assert_eq!(clock.index, missed.iter().sum::<u64>());
-            missed.iter().enumerate().filter(|(_, frames)| **frames > 0).map(|(call, frames)| (call, *frames)).collect::<Vec<_>>()
+            assert_eq!(clock.index as i64, 40 * 480 + missed.iter().sum::<i64>());
+            missed.iter().enumerate().filter(|(_, frames)| **frames != 0).map(|(call, frames)| (call, *frames)).collect::<Vec<_>>()
         };
-        assert_eq!(count(&[], &[5]), []); // it said so, but nothing is missing
-        assert_eq!(count(&[(5, 300)], &[]), []); // late, but it did not say that anything is lost
-        assert_eq!(count(&[(5, 1440)], &[5]), [(5, 1440)]);
-        assert_eq!(count(&[(5, 1440)], &[3]), [(5, 1440)]);
-        assert_eq!(count(&[(5, 1440)], &[9]), [(9, 1440)]);
-        assert_eq!(count(&[(5, 1440), (7, 60)], &[5]), [(5, 1440), (12, 60)]); // it took a while to begin again
-        assert_eq!(count(&[(5, 1440), (20, 960), (30, 500)], &[5, 20]), [(5, 1440), (20, 960), (30, 500)]);
+        for gives in [false, true] {
+            assert_eq!(count(gives, &[], &[5]), []); // it said so, but nothing is missing
+            assert_eq!(count(gives, &[(5, 300)], &[]), []); // late, but it did not say that anything is lost
+            assert_eq!(count(gives, &[(5, 1440)], &[5]), [(5, 1440)]);
+            assert_eq!(count(gives, &[(5, 1440)], &[3]), [(5, 1440)]);
+            assert_eq!(count(gives, &[(5, 1440)], &[9]), [(9, 1440)]);
+            assert_eq!(count(gives, &[(5, 1440), (7, 60)], &[5]), [(5, 1440), (12, 60)]); // it took a while to begin again
+            assert_eq!(count(gives, &[(5, 1440), (20, 960), (30, 500)], &[5, 20]), [(5, 1440), (20, 960), (30, 500)]);
+            assert_eq!(count(gives, &[(5, -300), (6, 300)], &[5]), []); // the clock only trembled
+        }
+        // What was given is lost when the card runs empty before it has it. A microphone does not know such a thing.
+        assert_eq!(count(true, &[(5, -480)], &[5]), [(8, -480)]);
+        assert_eq!(count(true, &[(5, -400), (6, 60)], &[5]), [(8, -340)]);
+        assert_eq!(count(true, &[(5, 700), (6, -300)], &[5]), [(5, 700), (9, -300)]);
+        assert_eq!(count(true, &[(5, -100)], &[5]), []); // too little to know
+        assert_eq!(count(true, &[(5, -480)], &[]), []);
+        assert_eq!(count(false, &[(5, -480)], &[5]), []);
     }
 
     #[test]

@@ -219,29 +219,24 @@ def is_pulled_out(client, computer):
     choose(client, "alsa:hw:CARD=Dummy,DEV=0", "alsa:hw:CARD=Dummy,DEV=0", 256)
     choose(client, BUILT_IN, BUILT_IN, 1024)
     song(client, "pulled out")
-    began, trace = time.monotonic(), []
     client.do("record", **{"from": 0})
-    client.until(lambda state: state["now"]["recording"], 20, "the recording")
-    while not trace or trace[-1][1] < RATE * 2 and trace[-1][0] < 20:
-        now = client.state()["now"]
-        trace.append((round(time.monotonic() - began, 3), now.get("position", 0), now.get("skipped"), now.get("gaps"), now.get("late")))
-        time.sleep(0.05)
+    place = client.until(lambda state: state["now"]["recording"] and state["now"].get("position", 0) > RATE * 2 and state["now"], 20, "two seconds")
     address = computer.shell("basename $(readlink -f /sys/class/sound/card0/device)")
     assert re.fullmatch(r"[\da-f:.]+", address), address
     computer.shell(f"echo 1 > /sys/bus/pci/devices/{address}/remove")
     client.until(lambda state: not state["whole"]["card"] and "card_lost" in codes(client), 20, "the loss of the card")
     client.until(lambda state: client.project()["tracks"][1]["takes"], 20, "the take")
-    kept, notes = length(client), [(note["code"], note.get("more")) for note in client.whole()["notes"]]
-    print("pulled out:", kept, client.project()["tracks"][1]["takes"], notes, flush=True)
-    if kept < 1.95:
-        print("the way there:", trace, computer.shell("dmesg | grep -iE 'snd|hda|sound|pcm|clock' | tail -20"), flush=True)
+    # The card of the virtual computer throws away up to a buffer whenever it runs empty, which happens often. The music
+    # waits for it, so the song is never ahead of the recording.
+    kept, gaps, song_at = length(client), place["gaps"], place["position"] / RATE
+    assert kept > song_at - 0.15, f"{kept:.2f} seconds were kept of {song_at:.2f}, with {gaps} gaps"
     client.until(lambda state: BUILT_IN not in [card["id"] for card in state["whole"]["cards"]], 20, "a list without it")
     computer.shell("echo 1 > /sys/bus/pci/rescan")
-    client.until(lambda state: state["whole"]["card"], 30, "the card again")
+    client.until(lambda state: state["whole"]["card"] and BUILT_IN in [card["id"] for card in state["whole"]["cards"]], 30, "the card again")
     client.do("play", **{"from": 0})
     client.until(lambda state: state["now"]["position"] > RATE, 20, "music again")
     client.do("stop")
-    return f"{kept:.2f} seconds were kept"
+    return f"{kept:.2f} seconds were kept, and the song was at {song_at:.2f}, after {gaps} gaps"
 
 
 def main():
