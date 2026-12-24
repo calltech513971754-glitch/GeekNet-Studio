@@ -221,8 +221,8 @@ pub fn set(id: &str, wanted: &Setting) -> Result<(), &'static str> {
 // ---------------------------------------------------------------- before everything else
 
 /// From now on, this thread comes before everything that is not sound.
-pub fn come_first() {
-    let wanted = libc::sched_param { sched_priority: 70 };
+pub fn come_first(priority: i32) {
+    let wanted = libc::sched_param { sched_priority: priority };
     // SAFETY: it asks for this thread alone, and a refusal changes nothing.
     if unsafe { libc::pthread_setschedparam(libc::pthread_self(), libc::SCHED_FIFO, &wanted) } != 0 {
         eprintln!("The sound does not come before other work on this computer: no permission.");

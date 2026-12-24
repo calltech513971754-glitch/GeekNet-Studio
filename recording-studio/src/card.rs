@@ -261,7 +261,7 @@ fn moment(called: cpal::StreamInstant, there: cpal::StreamInstant) -> u64 {
 fn first(called: &mut bool) {
     if !std::mem::replace(called, true) {
         #[cfg(target_os = "linux")]
-        crate::linux::come_first();
+        crate::linux::come_first(70);
     }
 }
 

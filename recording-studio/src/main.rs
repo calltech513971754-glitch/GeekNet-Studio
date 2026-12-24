@@ -4,6 +4,8 @@
 mod activity;
 mod band;
 mod card;
+#[cfg(unix)]
+mod clap;
 mod disk;
 mod dsp;
 mod engine;
@@ -18,6 +20,10 @@ mod midi;
 mod model;
 mod pack;
 mod pages;
+#[cfg(unix)]
+mod plug;
+#[cfg(unix)]
+mod rack;
 mod sample;
 mod server;
 mod smf;
@@ -25,6 +31,8 @@ mod studio;
 mod tape;
 mod tune;
 mod users;
+#[cfg(unix)]
+mod vst3;
 mod wav;
 
 use crate::server::{App, VERSION, router};
@@ -74,6 +82,17 @@ fn main() {
     let done = match words.as_slice() {
         ["engine"] => {
             engine::main();
+            Ok(())
+        }
+        #[cfg(unix)]
+        ["plugs"] => {
+            rack::main();
+            Ok(())
+        }
+        #[cfg(unix)]
+        ["try-plugs", kind, path, skip] => {
+            let kind = if *kind == "clap" { plug::Kind::Clap } else { plug::Kind::Vst3 };
+            rack::check(kind, Path::new(path), skip.parse().unwrap_or(0));
             Ok(())
         }
         ["run"] => run(&folder, false),
