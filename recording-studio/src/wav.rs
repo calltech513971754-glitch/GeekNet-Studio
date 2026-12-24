@@ -127,6 +127,25 @@ impl Reader {
     }
 }
 
+/// The lowest and the highest point of every hundredth of a second, as bytes, to draw a recording.
+pub fn shape(path: &Path, from: u64, length: u64) -> io::Result<Vec<u8>> {
+    let mut reader = Reader::open(path)?;
+    let step = (reader.rate / 100) as usize;
+    let count = length.min(reader.frames.saturating_sub(from)).div_ceil(step as u64);
+    let mut result = Vec::with_capacity(count as usize * 2);
+    // Many steps at a time: a long recording is read in a moment.
+    let (mut left, mut right) = (vec![0.0; step * 64], vec![0.0; step * 64]);
+    for part in (0..count).step_by(64) {
+        reader.read(from + part * step as u64, &mut left, &mut right)?;
+        for index in 0..(count - part).min(64) as usize {
+            let sides = [&left, &right].map(|side| &side[index * step..(index + 1) * step]);
+            let (low, high) = sides.iter().flat_map(|side| side.iter()).fold((0f32, 0f32), |(low, high), sample| (low.min(*sample), high.max(*sample)));
+            result.extend([low, high].map(|value| (value * 127.0).round().clamp(-127.0, 127.0) as i8 as u8));
+        }
+    }
+    Ok(result)
+}
+
 /// Brings the header of a recording that was cut off up to date. Gives back its frames.
 pub fn repair(path: &Path) -> io::Result<u64> {
     let found = Reader::open(path)?;

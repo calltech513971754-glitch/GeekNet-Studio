@@ -8,9 +8,11 @@
 //! it goes on while the place in the song goes back. Whatever is recorded is placed by the times the sound card
 //! gives, so that a voice lands where the singer heard the music, not where the computer got the sound.
 
+use crate::band::{self, Band, Part, Play, Style};
 use crate::card::{self, Faults, Open, Wish};
 use crate::dsp::{BLOCK, Mixer, QUIET, amplitude};
-use crate::model::{MAX_TRACKS, Master, Strip};
+use crate::midi::{self, Beat, Wires};
+use crate::model::{MAX_TRACKS, Master, OWN, Strip};
 use crate::tape::{Piece, Tape};
 use crate::wav::{Writer, repair};
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -60,6 +62,12 @@ pub struct Reel {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Ask {
+    /// The sounds, the scale and the band.
+    Keys(Keys),
+    Touch { touch: Touch },
+    /// Which MIDI devices are used.
+    Wires(midi::Wish),
+    Send { bytes: Vec<u8> },
     Cards,
     Open { input: Option<String>, output: String, rate: u32, buffer: u32, #[serde(default)] extra: i64 },
     Close,
@@ -74,6 +82,123 @@ pub enum Ask {
     Measure { input: u16 },
     /// Pulls the plug of the test card.
     Unplug,
+}
+
+/// How the keys and the band are set.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Keys {
+    pub sound: usize,
+    pub scale: String,
+    pub root: u8,
+    pub tuning: [f32; 12], // cents for each of the twelve keys
+    pub transpose: i8,
+    pub split: Option<u8>, // the keys below it choose the chord
+    pub volume: f32,
+    pub band_volume: f32,
+    pub style: Style,
+    pub tempo: f32,
+    pub with_song: bool, // the band begins when the song does
+    pub part: Part,      // and with this part
+}
+
+impl Default for Keys {
+    fn default() -> Self {
+        let style = band::styles().swap_remove(0);
+        Keys { sound: 0, scale: "piano".into(), root: 2, tuning: [0.0; 12], transpose: 0, split: Some(60), volume: 0.0, band_volume: -3.0, tempo: style.tempo, style, with_song: false, part: Part::One }
+    }
+}
+
+impl Keys {
+    pub fn valid(&self) -> bool {
+        self.sound < band::SOUNDS.len()
+            && self.scale.len() <= 20
+            && self.root < 12
+            && self.tuning.iter().all(|cents| (-100.0..=100.0).contains(cents))
+            && (-24..=24).contains(&self.transpose)
+            && self.split.is_none_or(|split| split < 128)
+            && [self.volume, self.band_volume].iter().all(|volume| (-60.0..=6.0).contains(volume))
+            && (30.0..=300.0).contains(&self.tempo)
+            && self.style.valid()
+    }
+
+    /// What has to be told to a band that was set like `before`.
+    fn plays(&self, before: Option<&Keys>) -> Vec<Tell> {
+        let mut plays = vec![];
+        let new = |same: fn(&Keys, &Keys) -> bool| before.is_none_or(|before| !same(self, before));
+        if new(|a, b| a.sound == b.sound) {
+            plays.push(Tell::Play(Play::Sound(self.sound)));
+        }
+        if new(|a, b| a.tuning == b.tuning) {
+            plays.push(Tell::Play(Play::Tuning(self.tuning)));
+        }
+        if new(|a, b| a.transpose == b.transpose) {
+            // A key that is held would not find its end any more.
+            plays.extend([Tell::Play(Play::Quiet), Tell::Play(Play::Transpose(self.transpose))]);
+        }
+        if new(|a, b| a.split == b.split) {
+            plays.push(Tell::Play(Play::Split(self.split)));
+        }
+        if new(|a, b| a.style == b.style) {
+            plays.push(Tell::Play(Play::Style(Box::new(self.style.clone()))));
+        }
+        if new(|a, b| a.tempo == b.tempo) {
+            plays.push(Tell::Play(Play::Tempo(self.tempo)));
+        }
+        if new(|a, b| (a.volume, a.band_volume, a.part) == (b.volume, b.band_volume, b.part)) {
+            plays.push(Tell::Levels([amplitude(self.volume), amplitude(self.band_volume)], self.part));
+        }
+        plays
+    }
+}
+
+/// What a hand does, on the screen or on a keyboard that is plugged in.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(tag = "play", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Touch {
+    On { key: u8, strength: f32 },
+    Off { key: u8 },
+    Pedal { down: bool },
+    Bend { cents: f32 },
+    Quiet,
+    Start { part: Part },
+    Part { part: Part },
+    Stop,
+    Wait { on: bool },
+    Chord { root: u8, kind: u8 },
+}
+
+impl Touch {
+    fn play(self) -> Play {
+        match self {
+            Touch::On { key, strength } => Play::On(key.min(127), if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.7 }),
+            Touch::Off { key } => Play::Off(key.min(127)),
+            Touch::Pedal { down } => Play::Pedal(down),
+            Touch::Bend { cents } => Play::Bend(if cents.is_finite() { cents.clamp(-1200.0, 1200.0) } else { 0.0 }),
+            Touch::Quiet => Play::Quiet,
+            Touch::Start { part } => Play::Start(part),
+            Touch::Part { part } => Play::Part(part),
+            Touch::Stop => Play::Stop,
+            Touch::Wait { on } => Play::Wait(on),
+            Touch::Chord { root, kind } => Play::Chord(root, kind),
+        }
+    }
+
+    /// What a keyboard says. channel: only this one, 1 to 16.
+    fn from_midi(bytes: &[u8], channel: Option<u8>) -> Option<Touch> {
+        let (first, one, two) = (*bytes.first()?, *bytes.get(1)?, bytes.get(2).copied().unwrap_or(0));
+        if first >= 0xF0 || channel.is_some_and(|channel| first & 0x0F != channel - 1) {
+            return None;
+        }
+        Some(match (first & 0xF0, one, two) {
+            (0x90, key, 1..) => Touch::On { key, strength: (two as f32 / 127.0).powf(1.3) },
+            (0x80, key, _) | (0x90, key, 0) => Touch::Off { key },
+            (0xB0, 64, value) => Touch::Pedal { down: value >= 64 },
+            (0xB0, 120 | 123, _) => Touch::Quiet,
+            (0xE0, low, high) => Touch::Bend { cents: ((high as i32 * 128 + low as i32) - 8192) as f32 / 8192.0 * 200.0 },
+            _ => return None,
+        })
+    }
 }
 
 /// How the time that passed becomes a place in the song.
@@ -116,6 +241,8 @@ struct Shared {
     reduction: AtomicU32,
     load: AtomicU32,
     late: AtomicU32, // blocks that the disk did not bring in time
+    band: AtomicU32, // whether it plays, its part and its chord
+    beat: AtomicU64,
     probe: AtomicU64,
 }
 
@@ -142,9 +269,13 @@ struct Scene {
     playing: bool,
     tempo: f64,
     beats: i64,
+    band: bool, // it begins and ends together with the song
 }
 
 enum Tell {
+    Play(Play),
+    Levels([f32; 2], Part),
+    Catch(Option<Box<Catch>>),
     Scene(Box<Scene>),
     Stop,
     Strip(usize, Strip),
@@ -154,6 +285,7 @@ enum Tell {
 }
 
 enum Trash {
+    Style(#[allow(dead_code)] Box<Style>),
     Scene(#[allow(dead_code)] Box<Scene>),
     Probe(#[allow(dead_code)] Box<[f32]>),
     Catch(#[allow(dead_code)] Box<Catch>),
@@ -167,6 +299,22 @@ struct Catch {
     frames: u64,
     pending: u64,
     first: Arc<AtomicU64>, // the frame of the input that is first in the files
+}
+
+impl Catch {
+    /// Takes the samples of so many frames, or counts them as missing when there is no room.
+    fn push(&mut self, frames: usize, samples: impl Iterator<Item = f32>) {
+        let count = frames * self.inputs.len();
+        if self.pending > 0 && self.ring.slots() >= count && self.gaps.push((self.frames, self.pending)).is_ok() {
+            self.pending = 0;
+        }
+        if self.pending == 0 && let Ok(chunk) = self.ring.write_chunk_uninit(count) {
+            chunk.fill_from_iter(samples);
+            self.frames += frames as u64;
+        } else {
+            self.pending += frames as u64; // the disk is more than ten seconds behind
+        }
+    }
 }
 
 type Stamp = (u64, u64); // a frame and its time in nanoseconds
@@ -224,16 +372,14 @@ impl Listen {
             if catch.frames > 0 || catch.pending > 0 {
                 catch.pending += missed;
             }
-            let count = frames * catch.inputs.len();
-            if catch.pending > 0 && catch.ring.slots() >= count && catch.gaps.push((catch.frames, catch.pending)).is_ok() {
-                catch.pending = 0;
+            let (inputs, channels) = (std::mem::take(&mut catch.inputs), self.channels);
+            let width = inputs.len();
+            catch.inputs = inputs;
+            let mut places = [0usize; MAX_INPUTS];
+            for (place, input) in places.iter_mut().zip(&catch.inputs) {
+                *place = *input as usize;
             }
-            if catch.pending == 0 && let Ok(chunk) = catch.ring.write_chunk_uninit(count) {
-                chunk.fill_from_iter(data.chunks_exact(self.channels).flat_map(|frame| catch.inputs.iter().map(|input| frame[*input as usize])));
-                catch.frames += frames as u64;
-            } else {
-                catch.pending += frames as u64; // the disk is more than ten seconds behind
-            }
+            catch.push(frames, data.chunks_exact(channels).flat_map(|frame| places[..width].iter().map(|place| frame[*place])));
         }
         self.clock.index += frames as u64;
     }
@@ -265,6 +411,12 @@ struct Speak {
     click: (bool, f32),
     ringing: Option<(usize, bool)>,
     probe: Option<(Box<[f32]>, usize)>,
+    band: Band,
+    synth: [[f32; BLOCK]; 4], // the keys and the band, both sides, before the mixer
+    levels: [f32; 2],
+    wanted: [f32; 2],
+    part: Part,
+    catch: Option<Box<Catch>>,
 }
 
 impl Speak {
@@ -290,6 +442,10 @@ impl Speak {
                     count = count.min((when - now) as usize);
                 }
             }
+            if self.scene.playing {
+                // Not over the place where a loop goes back.
+                count = count.min(self.scene.route.place(self.elapsed).1.max(1) as usize);
+            }
             let mix = self.block(done, count, now);
             for index in 0..count {
                 let frame = &mut data[(done + index) * self.channels..][..self.channels];
@@ -305,12 +461,29 @@ impl Speak {
         self.clock.index += frames as u64;
         self.shared.out_index.store(self.clock.index, Release);
         self.shared.playing.store(self.scene.playing, Release);
+        let (root, kind) = self.band.chord().map_or((15, 0), |(root, kind)| (root as u32, kind as u32));
+        self.shared.band.store(self.band.playing as u32 | (self.band.part as u32) << 1 | root << 4 | kind << 8, Relaxed);
+        self.shared.beat.store(self.band.beat().to_bits(), Relaxed);
         let part = began.elapsed().as_secs_f64() / (frames as f64 / self.clock.rate);
         raise(&self.shared.load, part as f32);
     }
 
     fn obey(&mut self, told: Tell) {
         match told {
+            Tell::Play(play) => {
+                if let Some(old) = self.band.obey(play) {
+                    throw(&mut self.trash, Trash::Style(old));
+                }
+            }
+            Tell::Levels(levels, part) => (self.wanted, self.part) = (levels, part),
+            Tell::Catch(catch) => {
+                if let Some(old) = std::mem::replace(&mut self.catch, catch) {
+                    throw(&mut self.trash, Trash::Catch(old));
+                }
+                if let Some(catch) = &self.catch {
+                    catch.first.store(self.clock.index, Release);
+                }
+            }
             Tell::Scene(scene) => {
                 if let Some(old) = self.next.replace(scene) {
                     throw(&mut self.trash, Trash::Scene(old));
@@ -362,6 +535,9 @@ impl Speak {
         self.elapsed = late as i64;
         self.fade = if self.scene.playing && next.playing { 1.0 } else { 0.0 };
         self.stopping = false;
+        if next.playing && next.band && !(self.scene.playing && self.scene.band) {
+            self.band.obey(Play::Start(self.part));
+        }
         let old = std::mem::replace(&mut self.scene, next);
         throw(&mut self.trash, Trash::Scene(old));
     }
@@ -391,8 +567,36 @@ impl Speak {
         }
     }
 
+    /// The keys and the band. What they play is recorded as it is heard here, so it needs no correction.
+    fn perform(&mut self, count: usize) {
+        let pace = self.scene.tempo / 60.0 / self.clock.rate;
+        let song = self.scene.playing.then(|| (self.scene.route.place(self.elapsed).0 as f64 * pace, pace));
+        for side in &mut self.synth {
+            side[..count].fill(0.0);
+        }
+        let [a, b, c, d] = &mut self.synth;
+        self.band.run([&mut a[..count], &mut b[..count]], [&mut c[..count], &mut d[..count]], song);
+        for (number, side) in self.synth.iter_mut().enumerate() {
+            let (level, wanted) = (self.levels[number / 2], self.wanted[number / 2]);
+            for (index, sample) in side[..count].iter_mut().enumerate() {
+                *sample *= level + (wanted - level) * (index + 1) as f32 / count as f32;
+            }
+        }
+        self.levels = self.wanted;
+        if let Some(catch) = &mut self.catch {
+            let (synth, width) = (&self.synth, catch.inputs.len().min(4));
+            let mut places = [0usize; 4];
+            for (place, input) in places.iter_mut().zip(&catch.inputs) {
+                *place = (*input - OWN) as usize;
+            }
+            catch.push(count, (0..count).flat_map(|index| places[..width].iter().map(move |place| synth[*place][index])));
+        }
+    }
+
     fn block(&mut self, done: usize, count: usize, now: u64) -> crate::dsp::Stereo {
-        let Speak { scene, shared, heard, ins, .. } = self;
+        self.perform(count);
+        let Speak { scene, shared, heard, ins, synth, .. } = self;
+        let mut straight = [true; 2]; // whether the keys and the band go past the tracks
         let mut mix = QUIET;
         scene.mixer.begin(&mut mix);
         let target = if self.stopping { 0.0 } else { 1.0 };
@@ -418,7 +622,14 @@ impl Speak {
                     late = true;
                 }
             }
-            if let Some((left, right)) = scene.monitors[track] && *ins > left.max(right) as usize && (done + count) * *ins <= heard.len() {
+            if let Some((left, right)) = scene.monitors[track] && left >= OWN && right >= OWN {
+                let (left, right) = ((left - OWN) as usize, (right - OWN) as usize);
+                straight[left / 2] = false;
+                for index in 0..count {
+                    block[0][index] += synth[left][index];
+                    block[1][index] += synth[right][index];
+                }
+            } else if let Some((left, right)) = scene.monitors[track] && *ins > left.max(right) as usize && (done + count) * *ins <= heard.len() {
                 for index in 0..count {
                     let frame = &heard[(done + index) * *ins..][..*ins];
                     block[0][index] += frame[left as usize];
@@ -428,6 +639,11 @@ impl Speak {
             scene.mixer.add(track, &mut block, count, &mut mix);
             raise(&shared.peaks[track], scene.mixer.channels[track].peak);
             raise(&shared.squares[track], scene.mixer.channels[track].square);
+        }
+        for (number, side) in synth.iter().enumerate().filter(|(number, _)| straight[number / 2]) {
+            for (place, sample) in mix[number % 2][..count].iter_mut().zip(side) {
+                *place += sample;
+            }
         }
         scene.mixer.finish(&mut mix, count);
         raise(&shared.mix[0], scene.mixer.peaks[0]);
@@ -457,6 +673,9 @@ impl Speak {
             self.shared.position.store(self.scene.route.place(self.elapsed).0, Release);
             if self.stopping {
                 (self.scene.playing, self.stopping) = (false, false);
+                if self.scene.band {
+                    self.band.obey(Play::Stop);
+                }
             }
         }
         mix
@@ -606,16 +825,31 @@ fn write_behind(mut ring: Consumer<f32>, mut gaps: Consumer<(u64, u64)>, mut wri
 
 // ---------------------------------------------------------------- the engine
 
-struct Recording {
+/// Files that begin together: those of the microphones, or those of the keys and the band.
+struct Roll {
+    own: bool,         // played by the studio itself, not heard by the card
+    reels: Vec<usize>, // which of the ones that were asked for
     first: Arc<AtomicU64>,
-    began: Arc<AtomicU64>,
     writer: JoinHandle<Written>,
     trouble: Arc<AtomicBool>,
     shift: i64,
     ahead: i64, // the elapsed time of the first recorded frame
+}
+
+struct Recording {
+    rolls: Vec<Roll>,
+    count: usize,
+    began: Arc<AtomicU64>,
     told: bool,
     gaps: u32,
     asked: Instant,
+}
+
+impl Recording {
+    /// For each file that was asked for, in the same order.
+    fn aheads(&self) -> Vec<i64> {
+        (0..self.count).map(|reel| self.rolls.iter().find(|roll| roll.reels.contains(&reel)).map_or(0, |roll| roll.ahead)).collect()
+    }
 }
 
 struct Device {
@@ -648,6 +882,10 @@ pub struct Engine {
     until: Option<i64>,
     recording: Option<Recording>,
     said: Instant,
+    keys: Keys,
+    band: bool, // it goes with what is played now
+    wires: Option<Wires>,
+    beat: Arc<Beat>,
 }
 
 impl Engine {
@@ -670,11 +908,46 @@ impl Engine {
             until: None,
             recording: None,
             said: Instant::now(),
+            keys: Keys::default(),
+            band: false,
+            wires: None,
+            beat: Arc::default(),
+        }
+    }
+
+    /// What came in from a MIDI device.
+    fn midi(&mut self, from: &str, bytes: &[u8]) {
+        let Some(wires) = &self.wires else { return };
+        let (plays, korg, channel) = (wires.plays(from), wires.is_korg(from), wires.channel());
+        if plays && let Some(touch) = Touch::from_midi(bytes, channel) {
+            self.tell(Tell::Play(touch.play()));
+        }
+        // Notes of the KORG are its own; what it chooses and what it says about itself is shown.
+        if korg && !matches!(bytes[0] & 0xF0, 0x80 | 0x90 | 0xA0 | 0xD0 | 0xE0) {
+            (self.say)(json!({"is": "korg", "bytes": bytes}));
         }
     }
 
     pub fn ask(&mut self, ask: Ask) {
         let result = match ask {
+            Ask::Keys(keys) => {
+                for tell in keys.plays(Some(&self.keys)) {
+                    self.tell(tell);
+                }
+                self.keys = keys;
+                Ok(())
+            }
+            Ask::Touch { touch } => {
+                self.tell(Tell::Play(touch.play()));
+                Ok(())
+            }
+            Ask::Wires(wish) => {
+                if let Some(wires) = &mut self.wires {
+                    wires.wish(wish);
+                }
+                Ok(())
+            }
+            Ask::Send { bytes } => self.wires.as_ref().ok_or("no_korg").and_then(|wires| wires.send(&bytes)),
             Ask::Cards => {
                 let cards = card::list(self.test);
                 (self.say)(json!({"is": "cards", "cards": cards}));
@@ -751,6 +1024,8 @@ impl Engine {
             reduction: AtomicU32::new(0),
             load: AtomicU32::new(0),
             late: AtomicU32::new(0),
+            band: AtomicU32::new(15 << 4),
+            beat: AtomicU64::new(0),
             probe: AtomicU64::new(u64::MAX),
         });
         let faults = Arc::new(Faults::default());
@@ -762,6 +1037,7 @@ impl Engine {
         let (out_stamps, stamps_b) = RingBuffer::new(4096);
         let (scene, rate) = (Box::new(self.scene(wish.rate, vec![], false)), wish.rate as f64);
         let (calls, click) = ((faults.clone(), shared.clone()), self.click);
+        let (band, settings, part) = (Band::new(wish.rate), self.keys.plays(None), self.keys.part);
         let opened = card::open(&wish, faults.clone(), self.faster, move |inputs, outputs| {
             let ins = inputs as usize;
             let (to_monitor, monitor) = RingBuffer::new((ins * 8192 * 4).max(1));
@@ -787,7 +1063,14 @@ impl Engine {
                 click,
                 ringing: None,
                 probe: None,
+                band,
+                synth: [[0.0; BLOCK]; 4],
+                levels: [0.0; 2],
+                wanted: [0.0; 2],
+                part,
+                catch: None,
             };
+            settings.into_iter().for_each(|tell| speak.obey(tell));
             (Box::new(move |data, time| listen.run(data, time)), Box::new(move |data, time| speak.run(data, time)))
         })?;
         let (inputs, outputs) = (opened.inputs, opened.outputs);
@@ -818,6 +1101,7 @@ impl Engine {
             playing,
             tempo: self.song.tempo,
             beats: self.song.beats.max(1) as i64,
+            band: self.band && playing,
         }
     }
 
@@ -896,10 +1180,15 @@ impl Engine {
         }
         let device = self.device.as_ref().ok_or("no_card")?;
         let (rate, faster) = (device.wish.rate, self.faster);
-        if !reels.is_empty() && (device.inputs == 0 || reels.iter().any(|reel| reel.inputs.is_empty() || reel.inputs.len() > 2 || reel.inputs.iter().any(|input| *input >= device.inputs))) {
-            return Err("no_input");
+        let own = |reel: &Reel| reel.inputs.first().is_some_and(|input| *input >= OWN);
+        for reel in &reels {
+            let there = if own(reel) { OWN..OWN + 4 } else { 0..device.inputs };
+            if reel.inputs.is_empty() || reel.inputs.len() > 2 || reel.inputs.iter().any(|input| !there.contains(input)) {
+                return Err("no_input");
+            }
         }
         (self.route, self.counted, self.until) = (Route::new(from, around), counted, until);
+        self.band = self.keys.with_song || reels.iter().any(|reel| reel.inputs.iter().any(|input| *input >= OWN + 2));
         if reels.is_empty() {
             let scene = self.ready(rate, None, &[]);
             self.tell(Tell::Scene(Box::new(scene)));
@@ -907,37 +1196,40 @@ impl Engine {
         }
         let deadline = Instant::now() + Duration::from_secs(2);
         let shift = loop {
+            if reels.iter().all(own) {
+                break 0; // nothing goes through the air or the card
+            }
             match self.shift() {
                 Some(shift) => break shift,
                 None if Instant::now() > deadline => return Err("card_silent"),
                 None => std::thread::sleep(Duration::from_millis(5)),
             }
         };
-        let mut inputs: Vec<u16> = reels.iter().flat_map(|reel| reel.inputs.clone()).collect();
-        inputs.sort();
-        inputs.dedup();
-        let mut writers = vec![];
-        for reel in &reels {
-            let path = PathBuf::from(&reel.path);
-            let writer = Writer::create(&path, reel.inputs.len() as u16, rate).map_err(|error| if error.raw_os_error() == Some(28) { "disk_full" } else { "disk" })?;
-            writers.push((writer, path, reel.inputs.iter().filter_map(|input| inputs.binary_search(input).ok()).collect()));
+        let (mut rolls, mut catches) = (vec![], vec![]);
+        for which in [false, true] {
+            let chosen: Vec<usize> = (0..reels.len()).filter(|index| own(&reels[*index]) == which).collect();
+            if !chosen.is_empty() {
+                let (roll, catch) = roll(&reels, chosen, which, rate, rate as usize * 10 * faster.ceil().min(4.0) as usize)?;
+                rolls.push(roll);
+                catches.push(catch);
+            }
         }
-        let width = inputs.len();
-        let (ring, consumer) = RingBuffer::new(rate as usize * width * 10 * faster.ceil().min(4.0) as usize);
-        let (gaps, gaps_out) = RingBuffer::new(1024);
-        let (first, trouble) = (Arc::new(AtomicU64::new(u64::MAX)), Arc::new(AtomicBool::new(false)));
-        let catch = Box::new(Catch { inputs, ring, gaps, frames: 0, pending: 0, first: first.clone() });
-        let told = trouble.clone();
-        let writer = std::thread::spawn(move || write_behind(consumer, gaps_out, writers, width, told));
         // The tracks that are recorded are not heard from the tape meanwhile.
         let recorded: Vec<usize> = reels.iter().map(|reel| reel.track).collect();
         let scene = self.ready(rate, Some((counted.max(from), until.unwrap_or(i64::MAX))), &recorded);
         let (began, delay) = (scene.began.clone(), scene.mixer.delay() as i64);
+        rolls.iter_mut().filter(|roll| !roll.own).for_each(|roll| roll.shift = shift + delay);
         let device = self.device.as_mut().ok_or("no_card")?;
-        let _ = device.ask.push(Some(catch));
+        for (roll, catch) in rolls.iter().zip(catches) {
+            if roll.own {
+                let _ = device.tell.push(Tell::Catch(Some(catch)));
+            } else {
+                let _ = device.ask.push(Some(catch));
+            }
+        }
         let _ = device.tell.push(Tell::Scene(Box::new(scene)));
         let gaps = device.faults.gaps.load(Relaxed);
-        self.recording = Some(Recording { first, began, writer, trouble, shift: shift + delay, ahead: 0, told: false, gaps, asked: Instant::now() });
+        self.recording = Some(Recording { rolls, count: reels.len(), began, told: false, gaps, asked: Instant::now() });
         Ok(())
     }
 
@@ -949,38 +1241,52 @@ impl Engine {
         let Some(recording) = self.recording.take() else { return };
         let mut gaps = 0;
         if let Some(device) = &mut self.device {
-            if error.is_none() {
+            let heard = recording.rolls.iter().find(|roll| !roll.own);
+            if error.is_none() && let Some(roll) = heard {
                 // The last note is still on its way from the headphones to the microphone and back.
-                let way = recording.shift.max(0) as f64 / device.wish.rate as f64;
+                let way = roll.shift.max(0) as f64 / device.wish.rate as f64;
                 std::thread::sleep(Duration::from_secs_f64((way.min(1.0) + 0.05) / self.faster));
             }
             let _ = device.ask.push(None);
+            let _ = device.tell.push(Tell::Catch(None));
             gaps = device.faults.gaps.load(Relaxed) - recording.gaps;
             let deadline = Instant::now() + Duration::from_millis(500);
-            let mut open = true;
-            while open && Instant::now() < deadline {
-                while let Ok(trash) = device.trash[0].pop() {
-                    open &= !matches!(trash, Trash::Catch(_));
+            let mut open = recording.rolls.len();
+            while open > 0 && Instant::now() < deadline {
+                for trash in &mut device.trash {
+                    while let Ok(trash) = trash.pop() {
+                        open -= matches!(trash, Trash::Catch(_)) as usize;
+                    }
                 }
                 std::thread::sleep(Duration::from_millis(2));
             }
-            if open {
+            if open > 0 {
                 self.device = None; // the card stopped calling; closing it lets go of the recording
             }
         }
-        let written = recording.writer.join().unwrap_or(Written { error: Some("internal"), ..Written::default() });
-        (self.say)(json!({"is": "recorded", "frames": written.frames, "ahead": recording.ahead, "placed": recording.told, "lost": written.lost, "gaps": gaps, "error": written.error.or(error)}));
+        let (aheads, mut frames, mut lost, mut trouble) = (recording.aheads(), vec![0; recording.count], 0, None);
+        for roll in recording.rolls {
+            let written = roll.writer.join().unwrap_or(Written { error: Some("internal"), ..Written::default() });
+            roll.reels.iter().for_each(|reel| frames[*reel] = written.frames);
+            lost += written.lost;
+            trouble = trouble.or(written.error);
+        }
+        (self.say)(json!({"is": "recorded", "frames": frames, "ahead": aheads, "placed": recording.told, "lost": lost, "gaps": gaps, "error": trouble.or(error)}));
     }
 
-    /// As soon as both sides run, it is known where in the song the recording begins.
+    /// As soon as all sides run, it is known where in the song the recording begins.
     fn rolling(&mut self) {
         let Some(recording) = &mut self.recording else { return };
-        let (first, began) = (recording.first.load(Acquire), recording.began.load(Acquire));
-        if !recording.told && first != u64::MAX && began != u64::MAX {
-            (recording.told, recording.ahead) = (true, first as i64 - began as i64 - recording.shift);
-            let ahead = recording.ahead;
-            (self.say)(json!({"is": "rolling", "ahead": ahead}));
+        let began = recording.began.load(Acquire);
+        if recording.told || began == u64::MAX || recording.rolls.iter().any(|roll| roll.first.load(Acquire) == u64::MAX) {
+            return;
         }
+        for roll in &mut recording.rolls {
+            roll.ahead = roll.first.load(Acquire) as i64 - began as i64 - roll.shift;
+        }
+        recording.told = true;
+        let aheads = recording.aheads();
+        (self.say)(json!({"is": "rolling", "ahead": aheads}));
     }
 
     fn measure(&mut self, input: u16) -> Result<(), &'static str> {
@@ -1065,7 +1371,7 @@ impl Engine {
             }
         }
         if let Some(recording) = &self.recording {
-            if recording.trouble.load(Acquire) {
+            if recording.rolls.iter().any(|roll| roll.trouble.load(Acquire)) {
                 self.stop(None);
             } else if !recording.told && recording.asked.elapsed() > Duration::from_secs(3) {
                 self.stop(Some("card_silent"));
@@ -1074,7 +1380,15 @@ impl Engine {
         if let (Some(until), Some(device)) = (self.until, &self.device) && device.shared.playing.load(Acquire) && device.shared.position.load(Acquire) >= until {
             self.stop(None);
         }
-        if self.said.elapsed() >= Duration::from_millis(80) {
+        if let Some(event) = self.wires.as_mut().and_then(Wires::tick) {
+            (self.say)(event);
+        }
+        let (playing, position, rate) = self.device.as_ref().map_or((false, 0, 0), |device| (device.shared.playing.load(Acquire), device.shared.position.load(Acquire), device.wish.rate));
+        self.beat.position.store(position, Release);
+        self.beat.rate.store(rate as u64, Relaxed);
+        self.beat.frames.store((rate as f64 * 60_000.0 / self.song.tempo) as u64, Relaxed);
+        self.beat.playing.store(playing, Release);
+        if self.said.elapsed() >= Duration::from_millis(40) {
             self.said = Instant::now();
             self.now();
         }
@@ -1090,7 +1404,10 @@ impl Engine {
         let round = |value: f32| (value * 10000.0).round() / 10000.0;
         let tracks: Vec<[f32; 2]> = (0..self.song.tracks.len()).map(|index| [round(drop_to_zero(&shared.peaks[index])), round(drop_to_zero(&shared.squares[index]).sqrt())]).collect();
         let inputs: Vec<f32> = shared.inputs[..device.inputs.min(MAX_INPUTS as u16) as usize].iter().map(|place| round(drop_to_zero(place))).collect();
+        let band = shared.band.load(Relaxed);
+        let chord = if band >> 4 & 15 < 12 { json!([band >> 4 & 15, band >> 8 & 15]) } else { Value::Null };
         let now = json!({
+            "band": {"playing": band & 1 == 1, "part": PARTS[(band >> 1 & 7) as usize], "chord": chord, "beat": (f64::from_bits(shared.beat.load(Relaxed)) * 100.0).round() / 100.0},
             "is": "now",
             "card": true,
             "playing": shared.playing.load(Acquire),
@@ -1112,6 +1429,29 @@ impl Engine {
     fn position(&self) -> i64 {
         self.device.as_ref().map_or(0, |device| device.shared.position.load(Acquire))
     }
+}
+
+const PARTS: [Part; 8] = [Part::Intro, Part::One, Part::Two, Part::Three, Part::Four, Part::Fill, Part::Break, Part::Ending];
+
+/// Makes the files of a recording, and starts the thread that writes them. room: frames that may wait for the disk.
+fn roll(reels: &[Reel], chosen: Vec<usize>, own: bool, rate: u32, room: usize) -> Result<(Roll, Box<Catch>), &'static str> {
+    let mut inputs: Vec<u16> = chosen.iter().flat_map(|index| reels[*index].inputs.clone()).collect();
+    inputs.sort();
+    inputs.dedup();
+    let mut writers = vec![];
+    for reel in chosen.iter().map(|index| &reels[*index]) {
+        let path = PathBuf::from(&reel.path);
+        let writer = Writer::create(&path, reel.inputs.len() as u16, rate).map_err(|error| if error.raw_os_error() == Some(28) { "disk_full" } else { "disk" })?;
+        writers.push((writer, path, reel.inputs.iter().filter_map(|input| inputs.binary_search(input).ok()).collect()));
+    }
+    let width = inputs.len();
+    let (ring, consumer) = RingBuffer::new(room * width);
+    let (gaps, gaps_out) = RingBuffer::new(1024);
+    let (first, trouble) = (Arc::new(AtomicU64::new(u64::MAX)), Arc::new(AtomicBool::new(false)));
+    let catch = Box::new(Catch { inputs, ring, gaps, frames: 0, pending: 0, first: first.clone() });
+    let told = trouble.clone();
+    let writer = std::thread::spawn(move || write_behind(consumer, gaps_out, writers, width, told));
+    Ok((Roll { own, reels: chosen, first, writer, trouble, shift: 0, ahead: 0 }, catch))
 }
 
 /// Leaves a part of a track silent, for playing only.
@@ -1137,11 +1477,21 @@ fn carve(pieces: Vec<Piece>, from: i64, to: i64) -> Vec<Piece> {
 pub fn main() {
     let faster = std::env::var("GEEKNET_TEST_CARD").ok().and_then(|value| value.parse().ok()).unwrap_or(0.0);
     let (sender, orders) = mpsc::channel();
+    let (heard, notes) = mpsc::channel();
     let broken = Arc::new(AtomicBool::new(false));
+    let from_midi = sender.clone();
     std::thread::spawn(move || {
         for line in std::io::stdin().lines() {
-            let Ok(line) = line else { return };
-            if sender.send(line).is_err() {
+            let Ok(line) = line else { break };
+            if sender.send(Order::Line(line)).is_err() {
+                return;
+            }
+        }
+        let _ = sender.send(Order::End);
+    });
+    std::thread::spawn(move || {
+        for (from, bytes) in notes {
+            if from_midi.send(Order::Midi(from, bytes)).is_err() {
                 return;
             }
         }
@@ -1154,16 +1504,22 @@ pub fn main() {
             failed.store(true, Relaxed);
         }
     }));
+    engine.wires = Some(Wires::new(heard, engine.beat.clone()));
+    let mut ticked = Instant::now();
     loop {
-        match orders.recv_timeout(Duration::from_millis(15)) {
-            Ok(line) => match serde_json::from_str(&line) {
+        match orders.recv_timeout(Duration::from_millis(5)) {
+            Ok(Order::Line(line)) => match serde_json::from_str(&line) {
                 Ok(ask) => engine.ask(ask),
                 Err(_) => (engine.say)(json!({"is": "refused", "error": "internal"})),
             },
+            Ok(Order::Midi(from, bytes)) => engine.midi(&from, &bytes),
+            Ok(Order::End) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        engine.tick();
+        if ticked.elapsed() >= Duration::from_millis(5) {
+            ticked = Instant::now();
+            engine.tick();
+        }
         if broken.load(Relaxed) {
             break;
         }
@@ -1171,6 +1527,11 @@ pub fn main() {
     engine.close(None);
 }
 
+enum Order {
+    Line(String),
+    Midi(String, Vec<u8>),
+    End,
+}
 
 #[cfg(test)]
 mod tests {
@@ -1267,13 +1628,13 @@ mod tests {
             let reels = vec![Reel { track: 7, path: bench.path("take.wav"), inputs: vec![0] }];
             let from = -(rate as i64) / 2;
             bench.engine.ask(Ask::Play { from, counted: -1_000_000_000, around: None, until: None, reels });
-            let ahead = bench.until("rolling", 3.0)["ahead"].as_i64().unwrap();
+            let ahead = bench.until("rolling", 3.0)["ahead"][0].as_i64().unwrap();
             bench.run_to(rate as i64 * 2);
             bench.engine.ask(Ask::Stop);
             let done = bench.until("recorded", 3.0);
             assert_eq!((&done["error"], &done["lost"]), (&Value::Null, &json!(0)));
             let take = whole(&bench.path("take.wav"));
-            assert_eq!(take.len() as u64, done["frames"].as_u64().unwrap());
+            assert_eq!(take.len() as u64, done["frames"][0].as_u64().unwrap());
             for place in rate as i64 / 10..rate as i64 * 19 / 10 {
                 let recorded = take[(place - from - ahead) as usize];
                 assert!((recorded - sound(place)).abs() < 1e-5, "{rate}: {place}: {recorded} {}", sound(place));
@@ -1288,7 +1649,7 @@ mod tests {
         bench.engine.ask(Ask::Song(Song { tracks: vec![line], ..Song::default() }));
         let reels = vec![Reel { track: 5, path: bench.path("take.wav"), inputs: vec![0] }];
         bench.engine.ask(Ask::Play { from: 0, counted: 0, around: Some((24000, 48000)), until: None, reels });
-        let ahead = bench.until("rolling", 3.0)["ahead"].as_i64().unwrap();
+        let ahead = bench.until("rolling", 3.0)["ahead"][0].as_i64().unwrap();
         std::thread::sleep(Duration::from_millis(1300));
         bench.engine.ask(Ask::Stop);
         bench.until("recorded", 3.0);
@@ -1333,7 +1694,7 @@ mod tests {
         assert_eq!((&done["error"], &done["lost"]), (&Value::Null, &json!(0)));
         assert_eq!(load["late"], 0, "{load}");
         count(&bench.path("take0.wav"), frames);
-        println!("{minutes} minutes, 8 channels: {} frames each, none missing", done["frames"]);
+        println!("{minutes} minutes, 8 channels: {} frames each, none missing", done["frames"][0]);
     }
 
     #[test]
@@ -1436,5 +1797,52 @@ mod tests {
         let reels = vec![Reel { track: 0, path: "/dev/full".into(), inputs: vec![1] }];
         bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels });
         assert_eq!(bench.until("refused", 2.0)["error"], "disk");
+    }
+
+    /// The keys and the band are recorded where they were heard together with the tracks, and the band begins
+    /// with the song.
+    #[test]
+    fn keys_and_band_are_recorded_in_their_place() {
+        for limit in [false, true] {
+            let mut bench = Bench::new(&format!("band{limit}"), 2.0, 48000, 256);
+            let keys = Keys { style: band::styles().into_iter().find(|style| style.id == "maqsum").unwrap(), ..Keys::default() };
+            bench.engine.ask(Ask::Keys(keys));
+            let tracks = vec![Line { inputs: vec![OWN + 2, OWN + 3], monitor: true, ..Line::default() }, Line::default()];
+            bench.engine.ask(Ask::Song(Song { tracks, tempo: 100.0, master: Master { limit, ..Master::default() }, ..Song::default() }));
+            let reels = vec![
+                Reel { track: 0, path: bench.path("band.wav"), inputs: vec![OWN + 2, OWN + 3] },
+                Reel { track: 1, path: bench.path("heard.wav"), inputs: vec![0] },
+                Reel { track: 2, path: bench.path("keys.wav"), inputs: vec![OWN, OWN + 1] },
+            ];
+            bench.engine.ask(Ask::Play { from: -24000, counted: 0, around: None, until: None, reels });
+            let rolling = bench.until("rolling", 3.0);
+            let ahead: Vec<i64> = serde_json::from_value(rolling["ahead"].clone()).unwrap();
+            bench.run_to(20000);
+            assert_eq!(bench.until("now", 1.0)["band"]["playing"], true);
+            bench.engine.ask(Ask::Touch { touch: Touch::On { key: 69, strength: 0.8 } });
+            bench.run_to(96000);
+            bench.engine.ask(Ask::Stop);
+            let done = bench.until("recorded", 3.0);
+            assert_eq!((&done["error"], &done["lost"]), (&Value::Null, &json!(0)));
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(bench.until("now", 1.0)["band"]["playing"], false);
+            // The first dum is at the beginning of the song, to the sample.
+            let (band, heard, keys) = (whole(&bench.path("band.wav")), whole(&bench.path("heard.wav")), whole(&bench.path("keys.wav")));
+            let begins = |sound: &[f32], ahead: i64| sound.iter().position(|sample| sample.abs() > 1e-3).unwrap() as i64 + ahead - 24000;
+            assert!((0..6).contains(&begins(&band, ahead[0])), "{}", begins(&band, ahead[0]));
+            // What the microphone of the test card heard of it is at the same place.
+            assert!((begins(&heard, ahead[1]) - begins(&band, ahead[0])).abs() < 4, "{} {}", begins(&heard, ahead[1]), begins(&band, ahead[0]));
+            assert!((19000..40000).contains(&begins(&keys, ahead[2])), "{}", begins(&keys, ahead[2]));
+        }
+    }
+
+    #[test]
+    fn a_keyboard_is_understood() {
+        assert!(matches!(Touch::from_midi(&[0x90, 60, 127], None), Some(Touch::On { key: 60, strength }) if strength == 1.0));
+        assert!(matches!(Touch::from_midi(&[0x91, 60, 0], None), Some(Touch::Off { key: 60 })));
+        assert!(Touch::from_midi(&[0x91, 60, 90], Some(1)).is_none());
+        assert!(matches!(Touch::from_midi(&[0xB0, 64, 127], Some(1)), Some(Touch::Pedal { down: true })));
+        assert!(matches!(Touch::from_midi(&[0xE0, 0, 64], None), Some(Touch::Bend { cents }) if cents == 0.0));
+        assert!(Touch::from_midi(&[0xF0, 0x42], None).is_none() && Touch::from_midi(&[0x90], None).is_none() && Touch::from_midi(&[], None).is_none());
     }
 }

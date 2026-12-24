@@ -1,0 +1,25 @@
+#!/bin/sh
+# The commands of the recording studio, as its own user. Writing as root into a folder that the service controls
+# would let a hijacked service redirect the write to any file.
+set -eu
+program=/opt/geeknet-recording/current/geeknet-recording
+case "${1:-help}" in
+    user | remove-user | network | port) ;;
+    *) exec "$program" "$@" ;;
+esac
+if [ "$(id -u)" -ne 0 ]; then
+    echo "sudo geeknet-recording $*" >&2
+    exit 1
+fi
+port=$(sed -n 's/.*"port": *\([0-9][0-9]*\).*/\1/p' /var/lib/geeknet-recording/server.json 2>/dev/null || true)
+runuser -u geeknet-recording -- env STATE_DIRECTORY=/var/lib/geeknet-recording "$program" "$@"
+case "$1" in
+    network | port)
+        # Never under a recording.
+        if curl -sk --max-time 3 "https://127.0.0.1:${port:-8490}/api/health" "http://127.0.0.1:${port:-8490}/api/health" 2>/dev/null | grep -q '"recording":true'; then
+            echo "A recording is running. It counts from the next start."
+        else
+            systemctl try-restart geeknet-recording.service
+        fi
+        ;;
+esac

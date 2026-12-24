@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 pub const MAX_TRACKS: usize = 48;
+/// Inputs from here on are not of the sound card: the keys, left and right, and then the band.
+pub const OWN: u16 = 100;
 pub const BANDS: [f32; 5] = [100.0, 300.0, 1000.0, 3500.0, 10000.0];
 
 /// The treatment of one track. Nothing here changes a recording; it is applied while playing and exporting.
@@ -199,6 +201,7 @@ impl Project {
                 track.strip.valid()
                     && track.other.valid()
                     && track.inputs.len() <= 2
+                    && (track.inputs.iter().all(|input| *input < OWN) || [vec![OWN, OWN + 1], vec![OWN + 2, OWN + 3]].contains(&track.inputs))
                     && track.takes.iter().all(|take| safe_file(&take.file) && take.from >= 0 && take.length >= 0 && take.at.abs() < 1 << 40)
                     && track.clips.iter().all(|clip| {
                         clip.at >= 0 && clip.from >= 0 && clip.length > 0 && clip.fade_in >= 0 && clip.fade_out >= 0

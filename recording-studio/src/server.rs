@@ -1,0 +1,680 @@
+//! The pages and what they ask for. They only control the studio: no recorded sound passes through here on its
+//! way to the disk.
+
+use crate::activity::Activity;
+use crate::disk;
+use crate::korg::{self, Korg, Plan};
+use crate::studio::{self, Act, Shared, lock};
+use crate::users::{Next, Role, User, Users, same};
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as Part, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next as Then};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use futures_util::StreamExt;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+type Failed = (StatusCode, &'static str);
+type Reply = Result<Response, Failed>;
+
+const COOKIE: &str = "recording-session";
+const MAX_BODY: usize = 256 << 10;
+const MAX_FILE: u64 = 4 << 30;
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub struct App {
+    pub studio: Shared,
+    pub korg: Mutex<Korg>,
+    pub users: Users,
+    pub activity: Activity,
+    pub tls: bool,
+    /// While there is no user yet: shown on the computer's own screen, so whoever has it stands there.
+    pub setup: Mutex<Option<String>>,
+    pub setup_done: Box<dyn Fn() + Send + Sync>,
+    pub names: Vec<String>, // how this computer may be called in a browser
+}
+
+pub fn router(app: Arc<App>) -> Router {
+    let mut router = Router::new()
+        .route("/api/setup", get(setup_needed).post(setup))
+        .route("/api/login", post(login))
+        .route("/api/code", post(code))
+        .route("/api/logout", post(logout))
+        .route("/api/me", get(me))
+        .route("/api/password", post(password))
+        .route("/api/state", get(state))
+        .route("/api/live", get(live))
+        .route("/api/do", post(act))
+        .route("/api/projects", get(projects))
+        .route("/api/exports", get(exports))
+        .route("/api/exports/{file}", get(export))
+        .route("/api/wave", get(wave))
+        .route("/api/users", get(users).post(change_user))
+        .route("/api/activity", get(activity))
+        .route("/api/health", get(health))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .route("/api/korg", get(korg_list).post(korg_do))
+        .route("/api/korg/{id}", get(korg_set))
+        .route("/api/korg/{id}/zip", get(korg_zip))
+        .route("/api/rhythm", post(rhythm))
+        .route("/api/import", post(import).layer(DefaultBodyLimit::disable()))
+        .route("/api/korg-file", post(korg_file).layer(DefaultBodyLimit::disable()))
+        .route("/api/korg-zip", post(korg_unzip).layer(DefaultBodyLimit::disable()));
+    for (path, kind, data) in crate::pages::PAGES {
+        router = router.route(path, get(move || async move { ([(header::CONTENT_TYPE, *kind)], Bytes::from_static(data)) }));
+    }
+    router.fallback(|| async { refuse((StatusCode::NOT_FOUND, "not_found")) }).layer(middleware::from_fn_with_state(app.clone(), guard)).with_state(app)
+}
+
+fn refuse((status, code): Failed) -> Response {
+    (status, axum::Json(json!({"error": code}))).into_response()
+}
+
+fn reply(value: impl serde::Serialize) -> Reply {
+    Ok(axum::Json(value).into_response())
+}
+
+fn wrong(code: &'static str) -> Failed {
+    let status = match code {
+        "not_allowed" => StatusCode::FORBIDDEN,
+        "signed_out" => StatusCode::UNAUTHORIZED,
+        "not_found" => StatusCode::NOT_FOUND,
+        "wait" => StatusCode::TOO_MANY_REQUESTS,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    (status, code)
+}
+
+/// Runs what may wait for a disk or count on a password outside the threads that serve everybody.
+async fn work<T: Send + 'static>(job: impl FnOnce() -> Result<T, &'static str> + Send + 'static) -> Result<T, Failed> {
+    tokio::task::spawn_blocking(job).await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "internal"))?.map_err(wrong)
+}
+
+// ---------------------------------------------------------------- who may ask
+
+/// A page of another site can make a browser send requests here. It cannot make it lie about where they come from.
+async fn guard(State(app): State<Arc<App>>, request: Request, then: Then) -> Response {
+    let headers = request.headers();
+    let host = headers.get(header::HOST).and_then(|host| host.to_str().ok()).unwrap_or("").to_string();
+    if !known_host(&host, &app.names) {
+        return refuse((StatusCode::MISDIRECTED_REQUEST, "bad_host"));
+    }
+    let origin = headers.get(header::ORIGIN).map(|origin| origin.to_str().unwrap_or("?").to_string());
+    let here = format!("{}://{host}", if app.tls { "https" } else { "http" });
+    let changes = request.method() != Method::GET && request.method() != Method::HEAD;
+    let socket = headers.contains_key(header::UPGRADE);
+    if origin.as_ref().is_some_and(|origin| *origin != here) || socket && origin.is_none() {
+        return refuse((StatusCode::FORBIDDEN, "bad_request"));
+    }
+    // A form of another site can send text, but neither of these.
+    let kind = headers.get(header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok()).unwrap_or("");
+    if changes && !["application/json", "application/octet-stream"].contains(&kind.split(';').next().unwrap_or("").trim()) {
+        return refuse((StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_request"));
+    }
+    let mut response = then.run(request).await;
+    let set = [
+        ("cache-control", "no-store"),
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        ("referrer-policy", "no-referrer"),
+        ("cross-origin-resource-policy", "same-origin"),
+        ("content-security-policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"),
+    ];
+    for (name, value) in set {
+        response.headers_mut().insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+/// An address made of numbers, or one of this computer's names. A site that points its own name at this computer
+/// is refused.
+fn known_host(host: &str, names: &[String]) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => host.rsplit_once(':').map_or(host, |(name, _)| name),
+    };
+    name.parse::<IpAddr>().is_ok() || names.iter().any(|known| known.eq_ignore_ascii_case(name))
+}
+
+fn token(headers: &HeaderMap) -> Option<&str> {
+    headers.get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok()).flat_map(|value| value.split(';')).find_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+}
+
+fn signed_in(app: &App, headers: &HeaderMap, least: Role) -> Result<User, Failed> {
+    let user = token(headers).and_then(|token| app.users.user(token)).ok_or(wrong("signed_out"))?;
+    if user.role >= least { Ok(user) } else { Err(wrong("not_allowed")) }
+}
+
+fn read<T: DeserializeOwned>(body: &Bytes) -> Result<T, Failed> {
+    serde_json::from_slice(body).map_err(|_| wrong("bad_request"))
+}
+
+type Where = ConnectInfo<SocketAddr>;
+
+fn address(from: &Where) -> String {
+    from.0.ip().to_canonical().to_string()
+}
+
+async fn setup_needed(State(app): State<Arc<App>>) -> Reply {
+    let needed = app.setup.lock().is_ok_and(|setup| setup.is_some());
+    reply(json!({"needed": needed}))
+}
+
+#[derive(Deserialize)]
+struct Setup {
+    code: String,
+    name: String,
+    password: String,
+}
+
+async fn setup(State(app): State<Arc<App>>, from: Where, body: Bytes) -> Reply {
+    let (asked, from) = (read::<Setup>(&body)?, address(&from));
+    work(move || {
+        app.users.attempt(&[&from])?;
+        let mut setup = app.setup.lock().map_err(|_| "internal")?;
+        let given = asked.code.trim().to_uppercase().replace('-', "");
+        if !setup.as_ref().is_some_and(|code| same(code, &given)) || !app.users.none() {
+            return Err("bad_setup_code");
+        }
+        app.users.succeeded(&[&from]);
+        app.users.add(&asked.name, &asked.password, Role::Admin)?;
+        *setup = None;
+        app.activity.add(&asked.name, &from, "user_added", json!(asked.name));
+        (app.setup_done)();
+        Ok(())
+    })
+    .await?;
+    reply(json!({}))
+}
+
+#[derive(Deserialize)]
+struct Login {
+    name: String,
+    password: String,
+}
+
+async fn login(State(app): State<Arc<App>>, from: Where, body: Bytes) -> Reply {
+    let (asked, from) = (read::<Login>(&body)?, address(&from));
+    let next: Next = work(move || {
+        app.users.password_step(&from, &asked.name, &asked.password).inspect_err(|error| {
+            // What was typed as a name may be a password, so it is not written down.
+            app.activity.add("", &from, "sign_in_failed", json!(error));
+        })
+    })
+    .await?;
+    reply(next)
+}
+
+#[derive(Deserialize)]
+struct Code {
+    ticket: String,
+    code: String,
+}
+
+async fn code(State(app): State<Arc<App>>, from: Where, body: Bytes) -> Reply {
+    let (asked, from, tls) = (read::<Code>(&body)?, address(&from), app.tls);
+    let (token, recovery) = work(move || {
+        let (name, token, recovery) = app.users.code_step(&from, &asked.ticket, &asked.code)?;
+        app.activity.add(&name, &from, "signed_in", Value::Null);
+        Ok((token, recovery))
+    })
+    .await?;
+    let cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200{}", if tls { "; Secure" } else { "" });
+    Ok(([(header::SET_COOKIE, cookie)], axum::Json(json!({"recovery": recovery}))).into_response())
+}
+
+async fn logout(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
+    if let Some(token) = token(&headers) {
+        app.users.sign_out(token);
+    }
+    let cookie = format!("{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
+    Ok(([(header::SET_COOKIE, cookie)], axum::Json(json!({}))).into_response())
+}
+
+async fn me(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
+    let user = signed_in(&app, &headers, Role::Preview)?;
+    reply(json!({"name": user.name, "role": user.role, "version": VERSION}))
+}
+
+#[derive(Deserialize)]
+struct Password {
+    current: String,
+    new: String,
+}
+
+async fn password(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body: Bytes) -> Reply {
+    let (user, asked) = (signed_in(&app, &headers, Role::Preview)?, read::<Password>(&body)?);
+    let (token, from) = (token(&headers).unwrap_or_default().to_string(), address(&from));
+    work(move || {
+        app.users.change_password(&from, &token, &user.name, &asked.current, &asked.new)?;
+        app.activity.add(&user.name, &from, "password_changed", Value::Null);
+        Ok(())
+    })
+    .await?;
+    reply(json!({}))
+}
+
+// ---------------------------------------------------------------- people
+
+async fn users(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
+    signed_in(&app, &headers, Role::Admin)?;
+    reply(json!({"users": app.users.list()}))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+enum ChangeUser {
+    Add { name: String, password: String, role: Role },
+    Role { name: String, role: Role },
+    Reset { name: String, password: String },
+    Remove { name: String },
+}
+
+async fn change_user(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body: Bytes) -> Reply {
+    let (user, asked, from) = (signed_in(&app, &headers, Role::Admin)?, read::<ChangeUser>(&body)?, address(&from));
+    work(move || {
+        let (what, name) = match asked {
+            ChangeUser::Add { name, password, role } => app.users.add(&name, &password, role).map(|_| ("user_added", name)),
+            ChangeUser::Role { name, role } => app.users.set_role(&name, role).map(|_| ("user_role", name)),
+            ChangeUser::Reset { name, password } => app.users.reset(&name, &password).map(|_| ("user_reset", name)),
+            ChangeUser::Remove { name } => app.users.remove(&name).map(|_| ("user_removed", name)),
+        }?;
+        app.activity.add(&user.name, &from, what, json!(name));
+        Ok(())
+    })
+    .await?;
+    reply(json!({}))
+}
+
+async fn activity(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
+    signed_in(&app, &headers, Role::Admin)?;
+    reply(json!({"activity": work(move || Ok(app.activity.last(500))).await?}))
+}
+
+// ---------------------------------------------------------------- the studio
+
+/// For the updater and the tests, only from this computer itself.
+async fn health(State(app): State<Arc<App>>, from: Where) -> Reply {
+    if !from.0.ip().to_canonical().is_loopback() {
+        return Err(wrong("not_found"));
+    }
+    let (card, recording) = lock(&app.studio).condition();
+    reply(json!({"ok": true, "version": VERSION, "card": card, "recording": recording}))
+}
+
+#[derive(Deserialize)]
+struct Seen {
+    #[serde(default)]
+    seen: u64,
+}
+
+async fn state(State(app): State<Arc<App>>, headers: HeaderMap, Query(seen): Query<Seen>) -> Reply {
+    signed_in(&app, &headers, Role::Preview)?;
+    let state = lock(&app.studio).state(seen.seen);
+    reply(state)
+}
+
+async fn projects(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
+    signed_in(&app, &headers, Role::Preview)?;
+    reply(json!({"projects": work(move || Ok(studio::projects(&app.studio))).await?}))
+}
+
+async fn act(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body: Bytes) -> Reply {
+    let act: Act = {
+        signed_in(&app, &headers, Role::Preview)?;
+        read(&body)?
+    };
+    let user = signed_in(&app, &headers, act.role())?;
+    let from = address(&from);
+    let answer = work(move || {
+        let noted = act.noted();
+        let answer = match act {
+            Act::Export { stems, format, peak } => studio::export(&app.studio, stems, format, peak).map(|_| Value::Null),
+            act => lock(&app.studio).act(act),
+        }?;
+        if let Some((what, more)) = noted {
+            app.activity.add(&user.name, &from, what, more);
+        }
+        Ok(answer)
+    })
+    .await?;
+    reply(answer)
+}
+
+/// The meters and the place in the song, many times a second; and the keys that are played on the screen.
+async fn live(State(app): State<Arc<App>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Reply {
+    let user = signed_in(&app, &headers, Role::Preview)?;
+    let token = token(&headers).unwrap_or_default().to_string();
+    Ok(upgrade.max_message_size(4096).on_upgrade(move |socket| talk(app, socket, token, user)))
+}
+
+async fn talk(app: Arc<App>, mut socket: WebSocket, token: String, mut user: User) {
+    let mut clock = tokio::time::interval(Duration::from_millis(40));
+    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let (mut count, mut last) = (0u32, String::new());
+    loop {
+        tokio::select! {
+            _ = clock.tick() => {
+                count += 1;
+                if count % 50 == 0 {
+                    // The session may have ended, or the person may do less than before.
+                    match app.users.user(&token) {
+                        Some(now) => user = now,
+                        None => return,
+                    }
+                }
+                let now = lock(&app.studio).live().to_string();
+                if now != last || count % 100 == 0 {
+                    if socket.send(Message::Text(now.clone().into())).await.is_err() {
+                        return;
+                    }
+                    last = now;
+                }
+            }
+            said = socket.recv() => match said {
+                Some(Ok(Message::Text(text))) => {
+                    if user.role >= Role::Musician && let Ok(play) = serde_json::from_str(&text) {
+                        lock(&app.studio).touch(play);
+                    }
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
+                Some(Ok(_)) => {}
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- files
+
+async fn exports(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
+    signed_in(&app, &headers, Role::Preview)?;
+    reply(json!({"exports": work(move || Ok(lock(&app.studio).exported())).await?}))
+}
+
+async fn export(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, Part(file): Part<String>) -> Reply {
+    let user = signed_in(&app, &headers, Role::Preview)?;
+    let path = lock(&app.studio).exported_file(&file).map_err(wrong)?;
+    if !headers.contains_key(header::RANGE) {
+        app.activity.add(&user.name, &address(&from), "downloaded", json!(file));
+    }
+    send(path, &file, &headers).await
+}
+
+/// A file, or the part of it that a player asks for.
+pub async fn send(path: PathBuf, name: &str, headers: &HeaderMap) -> Reply {
+    let mut file = tokio::fs::File::open(&path).await.map_err(|_| wrong("not_found"))?;
+    let size = file.metadata().await.map_err(|_| wrong("not_found"))?.len();
+    let kind = match path.extension().and_then(|kind| kind.to_str()).unwrap_or("") {
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "mp3" => "audio/mpeg",
+        "mid" => "audio/midi",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    };
+    let range = headers.get(header::RANGE).and_then(|range| range.to_str().ok()).and_then(|range| range.strip_prefix("bytes=")).and_then(|range| {
+        let (first, last) = range.split_once('-')?;
+        let (first, last) = match (first.parse::<u64>().ok(), last.parse::<u64>().ok()) {
+            (Some(first), last) => (first, last.unwrap_or(size.saturating_sub(1)).min(size.saturating_sub(1))),
+            (None, Some(count)) => (size.saturating_sub(count), size.saturating_sub(1)),
+            _ => return None,
+        };
+        (first <= last && first < size).then_some((first, last))
+    });
+    let (first, last) = range.unwrap_or((0, size.saturating_sub(1)));
+    let length = if size == 0 { 0 } else { last - first + 1 };
+    file.seek(std::io::SeekFrom::Start(first)).await.map_err(|_| wrong("disk"))?;
+    // The name can be in Hebrew or Arabic.
+    let encoded: String = name.bytes().map(|byte| if byte.is_ascii_alphanumeric() || b"-_.".contains(&byte) { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect();
+    let stream = futures_util::stream::unfold((file.take(length), vec![0u8; 1 << 16]), |(mut file, mut buffer)| async move {
+        match file.read(&mut buffer).await {
+            Ok(0) => None,
+            Ok(count) => Some((Ok::<_, std::io::Error>(Bytes::copy_from_slice(&buffer[..count])), (file, buffer))),
+            Err(error) => Some((Err(error), (file, buffer))),
+        }
+    });
+    let mut response = Response::builder()
+        .status(if range.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
+        .header(header::CONTENT_TYPE, kind)
+        .header(header::CONTENT_LENGTH, length)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_DISPOSITION, format!("attachment; filename*=UTF-8''{encoded}"));
+    if range.is_some() {
+        response = response.header(header::CONTENT_RANGE, format!("bytes {first}-{last}/{size}"));
+    }
+    response.body(Body::from_stream(stream)).map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "internal"))
+}
+
+/// Writes what is sent into a file of its own, as it comes, and never more than there is room for.
+pub async fn receive(app: &App, body: Body, limit: u64) -> Result<PathBuf, Failed> {
+    let (path, room) = {
+        let studio = lock(&app.studio);
+        (studio.incoming().join(disk::random(12)), studio.room())
+    };
+    let result = async {
+        let mut file = tokio::fs::File::create_new(&path).await.map_err(|_| wrong("disk"))?;
+        let (mut stream, mut size) = (body.into_data_stream(), 0u64);
+        while let Some(part) = tokio::time::timeout(Duration::from_secs(60), stream.next()).await.map_err(|_| wrong("broken_off"))? {
+            let part = part.map_err(|_| wrong("broken_off"))?;
+            size += part.len() as u64;
+            if size > limit {
+                return Err(wrong("too_large"));
+            }
+            if size > room {
+                return Err(wrong("disk_full"));
+            }
+            file.write_all(&part).await.map_err(|_| wrong("disk_full"))?;
+        }
+        file.flush().await.map_err(|_| wrong("disk_full"))?;
+        Ok(())
+    }
+    .await;
+    if let Err(error) = result {
+        let _ = tokio::fs::remove_file(&path).await;
+        return Err(error);
+    }
+    Ok(path)
+}
+
+#[derive(Deserialize)]
+struct Import {
+    name: String,
+    #[serde(default)]
+    track: Option<u32>,
+    #[serde(default)]
+    at: i64,
+}
+
+async fn import(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, Query(asked): Query<Import>, body: Body) -> Reply {
+    let user = signed_in(&app, &headers, Role::Musician)?;
+    let path = receive(&app, body, MAX_FILE).await?;
+    let from = address(&from);
+    work(move || {
+        let (stem, extension) = asked.name.rsplit_once('.').unwrap_or((&asked.name, ""));
+        let title: String = stem.chars().filter(|letter| !letter.is_control()).take(60).collect();
+        let source = std::fs::File::open(&path).map_err(|_| "disk");
+        let result = source.and_then(|source| studio::import(&app.studio, source, &extension.to_lowercase(), if title.trim().is_empty() { "file" } else { &title }, asked.track, asked.at));
+        let _ = std::fs::remove_file(&path);
+        result?;
+        app.activity.add(&user.name, &from, "imported", json!(asked.name.chars().take(100).collect::<String>()));
+        Ok(())
+    })
+    .await?;
+    reply(json!({}))
+}
+
+#[derive(Deserialize)]
+struct Wave {
+    track: u32,
+    take: u32,
+}
+
+/// The shape of a take, to draw it: for every hundredth of a second the lowest and the highest point, as bytes.
+async fn wave(State(app): State<Arc<App>>, headers: HeaderMap, Query(asked): Query<Wave>) -> Reply {
+    signed_in(&app, &headers, Role::Preview)?;
+    let (path, take) = lock(&app.studio).take(asked.track, asked.take).map_err(wrong)?;
+    let shape = work(move || crate::wav::shape(&path, take.from as u64, take.length as u64).map_err(|_| "file_missing")).await?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], shape).into_response())
+}
+
+// ---------------------------------------------------------------- the KORG
+
+fn korgs(app: &App) -> std::sync::MutexGuard<'_, Korg> {
+    app.korg.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+async fn korg_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
+    signed_in(&app, &headers, Role::Preview)?;
+    reply(json!({"sets": work(move || Ok(korgs(&app).list())).await?, "models": korg::models(), "styles": crate::band::styles()}))
+}
+
+async fn korg_set(State(app): State<Arc<App>>, headers: HeaderMap, Part(id): Part<String>) -> Reply {
+    signed_in(&app, &headers, Role::Preview)?;
+    reply(work(move || korgs(&app).about(&id)).await?)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+enum KorgDo {
+    Begin,
+    Finish { id: String, name: String, model: String },
+    Drop { id: String },
+    Edit { id: String, name: String, model: String, note: String },
+    Remove { id: String },
+    Verify { id: String },
+    Compare { one: String, two: String },
+    Check { id: String, model: String },
+    Preview { plan: Plan },
+    Make { plan: Plan },
+}
+
+async fn korg_do(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body: Bytes) -> Reply {
+    signed_in(&app, &headers, Role::Preview)?;
+    let asked: KorgDo = read(&body)?;
+    let least = match asked {
+        KorgDo::Verify { .. } | KorgDo::Compare { .. } | KorgDo::Check { .. } | KorgDo::Preview { .. } => Role::Musician,
+        KorgDo::Remove { .. } => Role::Admin,
+        _ => Role::Engineer,
+    };
+    let (user, from, room) = (signed_in(&app, &headers, least)?, address(&from), lock(&app.studio).room());
+    let answer = work(move || {
+        let korg = korgs(&app);
+        let note = |what: &str, name: &str| app.activity.add(&user.name, &from, what, json!(name));
+        Ok(match asked {
+            KorgDo::Begin => json!({"id": korg.begin()?}),
+            KorgDo::Finish { id, name, model } => {
+                let about = korg.finish(&id, &korg::title(&name), &model, "came", vec![])?;
+                note("korg_backup", &about.name);
+                json!({"id": about.id})
+            }
+            KorgDo::Drop { id } => {
+                korg.drop_coming(&id);
+                Value::Null
+            }
+            KorgDo::Edit { id, name, model, note } => {
+                korg.edit(&id, &name, &model, &note)?;
+                Value::Null
+            }
+            KorgDo::Remove { id } => {
+                let name = korg.about(&id).map_or(id.clone(), |about| about.name);
+                korg.remove(&id)?;
+                note("korg_removed", &name);
+                Value::Null
+            }
+            KorgDo::Verify { id } => json!({"changed": korg.verify(&id)?}),
+            KorgDo::Compare { one, two } => korg.compare(&one, &two)?,
+            KorgDo::Check { id, model } => json!({"notes": korg.check(&id, &model)?}),
+            KorgDo::Preview { plan } => korg.preview(&plan)?,
+            KorgDo::Make { plan } => {
+                let about = korg.make(&plan, room)?;
+                note("korg_made", &about.name);
+                json!({"id": about.id})
+            }
+        })
+    })
+    .await?;
+    reply(answer)
+}
+
+#[derive(Deserialize)]
+struct KorgFile {
+    id: String,
+    path: String,
+}
+
+async fn korg_file(State(app): State<Arc<App>>, headers: HeaderMap, Query(asked): Query<KorgFile>, body: Body) -> Reply {
+    signed_in(&app, &headers, Role::Engineer)?;
+    let file = receive(&app, body, MAX_FILE).await?;
+    work(move || {
+        let result = korgs(&app).put(&asked.id, &asked.path, &file);
+        let _ = std::fs::remove_file(&file);
+        result
+    })
+    .await?;
+    reply(json!({}))
+}
+
+#[derive(Deserialize)]
+struct KorgZip {
+    name: String,
+    model: String,
+}
+
+async fn korg_unzip(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, Query(asked): Query<KorgZip>, body: Body) -> Reply {
+    let user = signed_in(&app, &headers, Role::Engineer)?;
+    let file = receive(&app, body, MAX_FILE).await?;
+    let (from, room) = (address(&from), lock(&app.studio).room());
+    let ids = work(move || {
+        let name = asked.name.strip_suffix(".zip").or(asked.name.strip_suffix(".ZIP")).unwrap_or(&asked.name);
+        let result = korgs(&app).unzip(&file, name, &asked.model, room);
+        let _ = std::fs::remove_file(&file);
+        let sets = result?;
+        sets.iter().for_each(|about| app.activity.add(&user.name, &from, "korg_backup", json!(about.name)));
+        Ok(sets.into_iter().map(|about| about.id).collect::<Vec<_>>())
+    })
+    .await?;
+    reply(json!({"ids": ids}))
+}
+
+async fn korg_zip(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, Part(id): Part<String>) -> Reply {
+    let user = signed_in(&app, &headers, Role::Engineer)?;
+    let from = address(&from);
+    let (path, name) = work(move || {
+        let packed = korgs(&app).zip(&id)?;
+        app.activity.add(&user.name, &from, "downloaded", json!(packed.1));
+        Ok(packed)
+    })
+    .await?;
+    let reply = send(path.clone(), &name, &headers).await;
+    // It is open already; the disk forgets it when the last byte was sent.
+    let _ = tokio::fs::remove_file(path).await;
+    reply
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+enum Rhythm {
+    /// A rhythm as a file for the KORG's "Import SMF".
+    Write { style: Box<crate::band::Style> },
+    /// And from such a file, or any other with drums.
+    Read { name: String, data: Vec<u8> },
+}
+
+async fn rhythm(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Reply {
+    signed_in(&app, &headers, Role::Musician)?;
+    match read::<Rhythm>(&body)? {
+        Rhythm::Write { style } if style.valid() => Ok(([(header::CONTENT_TYPE, "audio/midi")], crate::smf::from_style(&style)).into_response()),
+        Rhythm::Write { .. } => Err(wrong("bad_request")),
+        Rhythm::Read { name, data } => reply(crate::smf::to_style(&data, &name).map_err(wrong)?),
+    }
+}

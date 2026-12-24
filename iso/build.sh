@@ -5,6 +5,9 @@
 #
 # It needs xorriso, squashfs-tools and dpkg-dev, 15 GB of disk, and runs on Ubuntu 24.04. An Ubuntu
 # disc that is already in the work folder as base.iso is used after its checksum is checked.
+#
+# STUDIO=folder    takes the studio from there, and not from beside this folder
+# MORE=folder      puts more programs on the disc: every folder in it has its install.sh and system/packages.txt
 set -euo pipefail
 
 RELEASE=24.04.5
@@ -14,6 +17,8 @@ LIMIT=2147483648        # GitHub takes files smaller than 2 GiB
 
 output=$(realpath "$1")
 here=$(cd "$(dirname "$0")" && pwd)
+studio=$(realpath "${STUDIO:-$here/..}")
+more=${MORE:+$(realpath "$MORE")}
 work=${2:-$(mktemp -d)}
 mkdir -p "$work"
 work=$(realpath "$work")
@@ -41,10 +46,11 @@ options=(-o Dir::State="$work/apt/state" -o Dir::State::status="$work/system/var
     -o APT::Architecture=amd64 -o APT::Sandbox::User=root)
 apt-get "${options[@]}" -qq update
 # shellcheck disable=SC2046
-apt-get "${options[@]}" -qq install -y --download-only --no-install-recommends $(cat "$here/../system/packages.txt")
+apt-get "${options[@]}" -qq install -y --download-only --no-install-recommends $(cat "$studio/system/packages.txt" ${more:+"$more"/*/system/packages.txt})
 
 mkdir -p disc/geeknet/debs disc/geeknet/geeknet-studio
-cp -r "$here/../install.sh" "$here/../studio" "$here/../system" disc/geeknet/geeknet-studio/
+cp -r "$studio/install.sh" "$studio/studio" "$studio/system" disc/geeknet/geeknet-studio/
+[ -z "$more" ] || cp -r "$more" disc/geeknet/more
 find disc/geeknet -name __pycache__ -prune -exec rm -r {} +
 cp "$here/setup.sh" disc/geeknet/
 mv apt/cache/archives/*.deb disc/geeknet/debs/
@@ -82,6 +88,7 @@ rm -rf live
 
 cp "$here/autoinstall.yaml" disc/autoinstall.yaml
 cp "$here/grub.cfg" disc/boot/grub/grub.cfg
+[ -z "$more" ] || sed -i 's/Install GeekNet Studio/Install GeekNet Studio and GeekNet Recording Studio/' disc/boot/grub/grub.cfg
 rm -f disc/boot/grub/loopback.cfg "disc/casper/$live.gpg"
 (cd disc && find . -type f ! -name md5sum.txt ! -path './boot.catalog' ! -path './boot/grub/i386-pc/eltorito.img' -print0 | sort -z | xargs -0 md5sum > md5sum.txt)
 

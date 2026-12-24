@@ -4,6 +4,9 @@ set -eu
 disc=/mnt/geeknet
 export DEBIAN_FRONTEND=noninteractive
 packages=$(cat "$disc/geeknet-studio/system/packages.txt")
+for more in "$disc"/more/*/system/packages.txt; do
+    [ ! -f "$more" ] || packages="$packages $(cat "$more")"
+done
 
 # The packages lie next to this file, on the same disc, so the disc itself is what is trusted.
 list=$(mktemp -d)
@@ -26,6 +29,9 @@ fi
 rm -rf "$list"
 
 sh "$disc/geeknet-studio/install.sh" --image
+for more in "$disc"/more/*/install.sh; do
+    [ ! -f "$more" ] || sh "$more" --image
+done
 systemctl disable ssh.socket ssh.service
 
 # The installer writes down only what was connected during the installation. A cable that is connected

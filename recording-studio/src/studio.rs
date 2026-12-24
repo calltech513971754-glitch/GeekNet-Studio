@@ -1,0 +1,1351 @@
+//! The studio: its projects, what is done to them, and the engine that it looks after.
+//!
+//! Everything that changes a project goes through `act`. The state before is kept for undo, and the project is
+//! on the disk within a moment. A recording is written down before it starts, so that it is found again after a
+//! crash or a power cut.
+
+use crate::card::Found;
+use crate::disk::{now, private_folder, random, read_json, write_json};
+use crate::engine::{Ask, Keys, Line, Reel, Route, Song, Touch};
+use crate::files;
+use crate::midi;
+use crate::model::{Clip, MAX_TRACKS, Master, OWN, Project, RATES, STAGES, Strip, Take, Track, new_id};
+use crate::tape::pieces;
+use crate::users::Role;
+use crate::wav::{Reader, repair};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+pub type Answer<T> = Result<T, &'static str>;
+
+const UNDO: usize = 200;
+const LEAST_DISK: u64 = 500 << 20;
+
+// ---------------------------------------------------------------- what is kept
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub input: Option<String>,
+    pub output: Option<String>,
+    pub buffer: u32,
+    /// The measured delay of a card that does not tell it right, for each pair, rate and buffer.
+    pub extra: BTreeMap<String, i64>,
+    pub presets: Vec<Preset>,
+    pub keys: Keys,
+    pub wires: midi::Wish,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Preset {
+    pub id: String,
+    pub name: String,
+    pub strip: Strip,
+}
+
+/// How the desk is set. Not part of a project, and not undone.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Desk {
+    pub around: Option<(i64, i64)>,
+    pub looped: bool,
+    pub punch: bool,
+    pub click: bool,
+    pub click_volume: f32,
+    pub count_in: u32, // bars
+}
+
+impl Default for Desk {
+    fn default() -> Self {
+        Desk { around: None, looped: false, punch: false, click: false, click_volume: -12.0, count_in: 1 }
+    }
+}
+
+/// A recording that is going on. It lies beside the project until the recording is part of it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Journal {
+    reels: Vec<(u32, String)>, // track and file
+    rate: u32,
+    from: i64,
+    counted: i64,
+    around: Option<(i64, i64)>,
+    until: Option<i64>,
+    ahead: Option<Vec<i64>>, // for each reel
+    started: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Export {
+    pub id: String,
+    pub project: String,
+    pub state: &'static str, // working, done, failed
+    pub part: f32,
+    pub files: Vec<String>,
+    pub error: Option<&'static str>,
+}
+
+// ---------------------------------------------------------------- what can be done
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Act {
+    // projects
+    Create { name: String, client: String, rate: u32, tempo: f64, beats: u32 },
+    Open { id: String },
+    Shut,
+    Details { name: String, client: String, notes: String, stage: String },
+    Tempo { tempo: f64, beats: u32 },
+    Discard { id: String },
+    Keep { name: String },
+    Restore { version: String },
+    // tracks
+    AddTrack { name: String },
+    RemoveTrack { track: u32 },
+    MoveTrack { track: u32, to: usize },
+    Track { track: u32, name: String, inputs: Vec<u16>, armed: bool, monitor: bool },
+    Strip { track: u32, strip: Strip },
+    Side { track: u32 },
+    Master { master: Master },
+    KeepPreset { name: String, track: u32 },
+    UsePreset { track: u32, preset: String },
+    RemovePreset { preset: String },
+    // editing
+    Split { track: u32, at: i64 },
+    MoveClip { track: u32, clip: u32, to: u32, at: i64 },
+    Trim { track: u32, clip: u32, at: i64, length: i64 },
+    Fade { track: u32, clip: u32, fade_in: i64, fade_out: i64 },
+    RemoveClip { track: u32, clip: u32 },
+    Clear { track: u32, start: i64, end: i64 },
+    Choose { track: u32, take: u32, start: i64, end: i64 },
+    Undo,
+    Redo,
+    // the desk
+    Desk { desk: Desk },
+    Play { from: i64 },
+    Record { from: i64 },
+    Stop,
+    // the sound card
+    Cards,
+    Card { input: Option<String>, output: String, buffer: u32 },
+    Measure { input: u16 },
+    // the keys, the band and what is plugged in
+    Keys { keys: Box<Keys> },
+    Wires { wires: midi::Wish },
+    Korg { ask: Remote },
+    // export
+    Export { stems: bool, format: String, peak: Option<f32> },
+    RemoveExport { file: String },
+}
+
+/// What the KORG is asked for over MIDI. All of it is in KORG's own manuals, and none of it stores anything.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(tag = "what", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Remote {
+    /// Which instrument is it?
+    Who,
+    /// A sound, a style or a keyboard set, as the lists at the end of its manual number them.
+    Choose { channel: u8, high: u8, low: u8, program: u8 },
+    Start,
+    Stop,
+    Quiet,
+}
+
+impl Remote {
+    fn messages(self) -> Answer<Vec<Vec<u8>>> {
+        Ok(match self {
+            Remote::Who => vec![vec![0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7]],
+            Remote::Choose { channel, high, low, program } => {
+                if !(1..=16).contains(&channel) || [high, low, program].iter().any(|value| *value > 127) {
+                    return Err("bad_request");
+                }
+                let channel = channel - 1;
+                vec![vec![0xB0 | channel, 0, high], vec![0xB0 | channel, 32, low], vec![0xC0 | channel, program]]
+            }
+            Remote::Start => vec![vec![0xFA]],
+            Remote::Stop => vec![vec![0xFC]],
+            Remote::Quiet => (0..16).map(|channel| vec![0xB0 | channel, 123, 0]).collect(),
+        })
+    }
+}
+
+impl Act {
+    /// What the list of activities says about it, for the things that somebody may ask about later.
+    pub fn noted(&self) -> Option<(&'static str, Value)> {
+        Some(match self {
+            Act::Create { name, .. } => ("project_created", json!(name)),
+            Act::Discard { id } => ("project_removed", json!(id)),
+            Act::Restore { version } => ("version_restored", json!(version)),
+            Act::RemoveTrack { track } => ("track_removed", json!(track)),
+            Act::Record { .. } => ("recorded", Value::Null),
+            Act::Card { output, .. } => ("card_chosen", json!(output)),
+            Act::Export { format, .. } => ("exported", json!(format)),
+            Act::RemoveExport { file } => ("export_removed", json!(file)),
+            _ => return None,
+        })
+    }
+
+    pub fn role(&self) -> Role {
+        match self {
+            Act::Play { .. } | Act::Record { .. } | Act::Stop | Act::Desk { .. } | Act::Open { .. } | Act::Keys { .. } => Role::Musician,
+            Act::Discard { .. } | Act::Card { .. } => Role::Admin,
+            _ => Role::Engineer,
+        }
+    }
+}
+
+struct Current {
+    id: String,
+    folder: PathBuf,
+    project: Project,
+    undo: Vec<Project>,
+    redo: Vec<Project>,
+    /// What the last change was about, so that dragging a fader is one step.
+    last: Option<(String, Instant)>,
+    dirty: bool,
+}
+
+impl Current {
+    fn audio(&self) -> PathBuf {
+        self.folder.join("audio")
+    }
+
+    fn save(&mut self) -> Answer<()> {
+        write_json(&self.folder.join("project.json"), &self.project).map_err(|_| "disk")?;
+        self.dirty = false;
+        Ok(())
+    }
+}
+
+pub struct Studio {
+    folder: PathBuf,
+    settings: Settings,
+    current: Option<Current>,
+    pub desk: Desk,
+    version: u64, // grows with every change that a page has to know of
+    engine: Option<ChildStdin>,
+    child: Option<Child>,
+    cards: Vec<Found>,
+    card: Value,
+    now: Value,
+    journal: Option<Journal>,
+    notes: VecDeque<Value>,
+    noted: u64,
+    midi: Value,
+    korg: VecDeque<Value>, // what it said last
+    exports: Vec<Export>,
+    cancel: Arc<AtomicBool>,
+    pub computer: Value,
+    free: u64,
+    closing: bool,
+    unsaved: bool, // the settings
+}
+
+pub type Shared = Arc<Mutex<Studio>>;
+
+pub fn lock(studio: &Shared) -> MutexGuard<'_, Studio> {
+    studio.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+fn text(value: &str, limit: usize, required: bool) -> Answer<String> {
+    let value = value.trim();
+    if value.chars().count() > limit || required && value.is_empty() || value.chars().any(|letter| letter.is_control() && letter != '\n') {
+        return Err("bad_text");
+    }
+    Ok(value.to_string())
+}
+
+fn safe_id(id: &str) -> Answer<&str> {
+    if (1..=40).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') { Ok(id) } else { Err("not_found") }
+}
+
+/// The name of a file that people will see: every letter of every language, but nothing that means something to a disk.
+fn file_name(name: &str) -> String {
+    let clean: String = name.chars().map(|letter| if letter.is_alphanumeric() || " -_()".contains(letter) { letter } else { ' ' }).collect();
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect::<String>();
+    if clean.is_empty() { "song".into() } else { clean }
+}
+
+fn load_project(folder: &Path) -> Answer<Project> {
+    let project: Project = read_json(&folder.join("project.json")).map_err(|_| "damaged")?.ok_or("not_found")?;
+    if project.valid() { Ok(project) } else { Err("damaged") }
+}
+
+/// Turns what was recorded into takes. Gives back how many there are.
+fn take_in(project: &mut Project, journal: &Journal, frames: &[u64]) -> usize {
+    let route = Route::new(journal.from, journal.around);
+    let least = project.rate as i64 / 5;
+    let mut added = 0;
+    for (index, ((track, file), frames)) in journal.reels.iter().zip(frames).enumerate() {
+        let ahead = journal.ahead.as_ref().and_then(|ahead| ahead.get(index)).copied().unwrap_or(0);
+        let (frames, mut next) = (*frames as i64, project.next);
+        let Some(track) = project.track(*track) else { continue };
+        let mut rounds = vec![]; // elapsed time, and how long until the loop jumps back
+        let mut elapsed = 0;
+        while elapsed < ahead + frames {
+            let (_, straight) = route.place(elapsed);
+            let length = straight.min(ahead + frames - elapsed);
+            rounds.push((elapsed, length, straight));
+            elapsed += length;
+        }
+        let mut best = None;
+        for (number, (elapsed, length, whole)) in rounds.iter().enumerate() {
+            let start = (*elapsed).max(ahead);
+            let length = length - (start - elapsed);
+            if length < least {
+                continue;
+            }
+            // The first one also keeps the moment before play, because nothing that was recorded is thrown away.
+            let from = if number == 0 { 0 } else { start - ahead };
+            let extra = start - ahead - from;
+            let take = Take { id: new_id(&mut next), file: file.clone(), from, length: length + extra, at: route.place(start).0 - extra, created: journal.started };
+            // Of several rounds, the last one that was sung more or less to its end is heard.
+            if best.is_none() || length * 2 > (*whole).min(1 << 40) {
+                best = Some(take.id);
+            }
+            track.takes.push(take);
+            added += 1;
+        }
+        if let Some(take) = best {
+            track.choose(take, journal.counted, journal.until.unwrap_or(i64::MAX), &mut next);
+        }
+        project.next = next;
+    }
+    added
+}
+
+impl Studio {
+    pub fn load(folder: &Path) -> std::io::Result<Self> {
+        for part in ["", "projects", "removed", "incoming"] {
+            private_folder(&folder.join(part))?;
+        }
+        for left in std::fs::read_dir(folder.join("incoming"))?.flatten() {
+            let _ = std::fs::remove_file(left.path());
+        }
+        Ok(Studio {
+            folder: folder.to_path_buf(),
+            settings: read_json(&folder.join("settings.json"))?.unwrap_or_else(|| Settings { buffer: 256, ..Settings::default() }),
+            current: None,
+            desk: Desk::default(),
+            version: 1,
+            engine: None,
+            child: None,
+            cards: vec![],
+            card: Value::Null,
+            now: json!({"card": false}),
+            journal: None,
+            notes: VecDeque::new(),
+            noted: 0,
+            midi: Value::Null,
+            korg: VecDeque::new(),
+            exports: vec![],
+            cancel: Arc::default(),
+            computer: Value::Null,
+            free: u64::MAX,
+            closing: false,
+            unsaved: false,
+        })
+    }
+
+    pub fn incoming(&self) -> PathBuf {
+        self.folder.join("incoming")
+    }
+
+    /// Something that people should know. The page has the words for it.
+    pub fn note(&mut self, code: &str, more: Value) {
+        self.noted += 1;
+        self.notes.push_back(json!({"number": self.noted, "code": code, "more": more, "time": now()}));
+        if self.notes.len() > 100 {
+            self.notes.pop_front();
+        }
+        self.version += 1;
+    }
+
+    fn busy(&self) -> bool {
+        self.journal.is_some()
+    }
+
+    // ------------------------------------------------------------ what the page shows
+
+    pub fn state(&self, seen: u64) -> Value {
+        let mut state = json!({"version": self.version, "now": self.now, "computer": self.computer, "recording": self.busy(), "exports": self.exports});
+        if seen != self.version {
+            let current = self.current.as_ref().map(|current| {
+                json!({"id": current.id, "project": current.project, "length": current.project.length(), "undo": current.undo.len(), "redo": current.redo.len()})
+            });
+            state["whole"] = json!({"current": current, "desk": self.desk, "cards": self.cards, "card": self.card, "wanted": {"input": self.settings.input, "output": self.settings.output, "buffer": self.settings.buffer}, "presets": self.settings.presets, "keys": self.settings.keys, "wires": self.settings.wires, "midi": self.midi, "korg": self.korg, "notes": self.notes});
+        }
+        state
+    }
+
+    /// What moves all the time: the meters and the place in the song.
+    pub fn live(&self) -> Value {
+        json!({"version": self.version, "now": self.now, "recording": self.busy()})
+    }
+
+    /// Whether there is a sound card, and whether something is being recorded.
+    pub fn condition(&self) -> (bool, bool) {
+        (!self.card.is_null(), self.busy())
+    }
+
+    /// How much may still be written, so that a recording always has room.
+    pub fn room(&self) -> u64 {
+        self.free.saturating_sub(LEAST_DISK)
+    }
+
+    /// The keys. They do not wait for anything else.
+    pub fn touch(&mut self, touch: Touch) {
+        self.tell(&Ask::Touch { touch });
+    }
+
+    pub fn exported(&self) -> Vec<Value> {
+        let Some(current) = &self.current else { return vec![] };
+        let mut list: Vec<(u64, Value)> = std::fs::read_dir(current.folder.join("exports"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let (name, about) = (entry.file_name().into_string().ok()?, entry.metadata().ok()?);
+                let time = about.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+                (about.is_file() && !name.starts_with('.')).then(|| (time, json!({"file": name, "size": about.len(), "time": time})))
+            })
+            .collect();
+        list.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
+        list.into_iter().map(|(_, value)| value).collect()
+    }
+
+    /// Where an exported file is, only if it is one of this project's.
+    pub fn exported_file(&self, name: &str) -> Answer<PathBuf> {
+        let found = self.exported().iter().any(|file| file["file"] == name);
+        self.current.as_ref().filter(|_| found).map(|current| current.folder.join("exports").join(name)).ok_or("not_found")
+    }
+
+    /// Where a take's sound is, with its place in the file.
+    pub fn take(&self, track: u32, take: u32) -> Answer<(PathBuf, Take)> {
+        let current = self.current.as_ref().ok_or("no_project")?;
+        let track = current.project.tracks.iter().find(|other| other.id == track).ok_or("not_found")?;
+        let take = track.take(take).ok_or("not_found")?;
+        Ok((current.audio().join(&take.file), take.clone()))
+    }
+
+    // ------------------------------------------------------------ the engine
+
+    fn tell(&mut self, ask: &Ask) {
+        if let Some(engine) = &mut self.engine {
+            let line = serde_json::to_string(ask).unwrap_or_default() + "\n";
+            // If it is gone, the thread that listens to it notices and starts another one.
+            let _ = engine.write_all(line.as_bytes()).and_then(|_| engine.flush());
+        }
+    }
+
+    fn song(&mut self) {
+        let Some(current) = &self.current else {
+            self.tell(&Ask::Song(Song::default()));
+            return;
+        };
+        let (project, audio) = (&current.project, current.audio());
+        let tracks = project.tracks.iter().map(|track| Line { pieces: pieces(track, &audio), inputs: track.inputs.clone(), monitor: track.monitor, strip: track.strip }).collect();
+        let song = Song { tracks, master: project.master, tempo: project.tempo, beats: project.beats };
+        self.tell(&Ask::Song(song));
+    }
+
+    fn rate(&self) -> u32 {
+        self.current.as_ref().map_or(48000, |current| current.project.rate)
+    }
+
+    fn extra_key(&self) -> String {
+        format!("{}|{}|{}|{}", self.settings.input.as_deref().unwrap_or(""), self.settings.output.as_deref().unwrap_or(""), self.rate(), self.settings.buffer)
+    }
+
+    /// Opens the chosen sound card, or the computer's own, at the rate of the project.
+    fn open_card(&mut self) {
+        if self.settings.output.is_none() {
+            self.settings.output = self.cards.iter().filter(|card| card.outputs > 0).max_by_key(|card| card.first_output).map(|card| card.id.clone());
+            self.settings.input = self.cards.iter().filter(|card| card.inputs > 0).max_by_key(|card| card.first_input).map(|card| card.id.clone());
+        }
+        let Some(output) = self.settings.output.clone() else { return };
+        let (rate, extra) = (self.rate(), self.settings.extra.get(&self.extra_key()).copied().unwrap_or(0));
+        let open = self.card.get("output").is_some_and(|now| *now == json!(output)) && self.card["input"] == json!(self.settings.input) && self.card["rate"] == rate && self.card["buffer"] == self.settings.buffer;
+        if !open {
+            self.card = Value::Null;
+            self.tell(&Ask::Open { input: self.settings.input.clone(), output, rate, buffer: self.settings.buffer, extra });
+        }
+        self.tell(&Ask::Click { on: self.desk.click, volume: self.desk.click_volume });
+        self.song();
+    }
+
+    /// What the engine said.
+    fn heard(&mut self, said: Value) {
+        match said["is"].as_str().unwrap_or("") {
+            "now" => self.now = said,
+            "cards" => {
+                self.cards = serde_json::from_value(said["cards"].clone()).unwrap_or_default();
+                self.version += 1;
+                if self.card.is_null() && !self.busy() {
+                    self.open_card();
+                }
+            }
+            "opened" => {
+                self.card = said;
+                self.version += 1;
+            }
+            "closed" => {
+                self.card = Value::Null;
+                self.version += 1;
+            }
+            "lost" => {
+                self.card = Value::Null;
+                self.note("card_lost", Value::Null);
+            }
+            "refused" => {
+                let error = said["error"].as_str().unwrap_or("internal").to_string();
+                if let Some(journal) = self.journal.take() {
+                    // Nothing was recorded, so the files that were made for it are empty.
+                    if let Some(current) = &self.current {
+                        journal.reels.iter().for_each(|(_, file)| drop(std::fs::remove_file(current.audio().join(file))));
+                    }
+                    self.forget_journal();
+                }
+                self.note("refused", json!(error));
+            }
+            "rolling" => {
+                if let (Some(journal), Some(current)) = (&mut self.journal, &self.current) {
+                    journal.ahead = serde_json::from_value(said["ahead"].clone()).ok();
+                    let _ = write_json(&current.folder.join("recording.json"), journal);
+                }
+            }
+            "recorded" => self.recorded(&said),
+            "midi" => {
+                self.midi = said;
+                self.version += 1;
+            }
+            "korg" => {
+                self.korg.push_back(json!({"bytes": said["bytes"], "time": now()}));
+                if self.korg.len() > 20 {
+                    self.korg.pop_front();
+                }
+                self.version += 1;
+            }
+            "measured" => {
+                if let Some(extra) = said["extra"].as_i64() {
+                    let key = self.extra_key();
+                    self.settings.extra.insert(key, extra);
+                    let _ = self.save_settings();
+                    self.note("measured", said);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn forget_journal(&mut self) {
+        if let Some(current) = &self.current {
+            let _ = std::fs::remove_file(current.folder.join("recording.json"));
+        }
+        self.version += 1;
+    }
+
+    fn recorded(&mut self, said: &Value) {
+        let Some(journal) = self.journal.take() else { return };
+        self.finish(journal);
+        for (what, code) in [("lost", "samples_lost"), ("gaps", "card_gaps")] {
+            if said[what].as_u64().unwrap_or(0) > 0 {
+                self.note(code, said[what].clone());
+            }
+        }
+        if let Some(error) = said["error"].as_str() {
+            self.note("recording_stopped", json!(error));
+        }
+    }
+
+    /// Makes a recording part of the project: after it ended, or after it was cut off.
+    fn finish(&mut self, journal: Journal) -> usize {
+        let Some(current) = &mut self.current else { return 0 };
+        let audio = current.audio();
+        let frames: Vec<u64> = journal.reels.iter().map(|(_, file)| Reader::open(&audio.join(file)).map_or(0, |reader| reader.frames)).collect();
+        let before = current.project.clone();
+        let added = take_in(&mut current.project, &journal, &frames);
+        if added > 0 {
+            current.undo.push(before);
+            current.redo.clear();
+            current.last = None;
+        }
+        for ((_, file), frames) in journal.reels.iter().zip(&frames) {
+            if *frames == 0 {
+                let _ = std::fs::remove_file(audio.join(file));
+            }
+        }
+        // Only when the project is safely on the disk is the note about the recording not needed any more.
+        if current.save().is_ok() {
+            self.forget_journal();
+        } else {
+            current.dirty = true;
+            self.note("disk", Value::Null);
+        }
+        self.version += 1;
+        self.song();
+        added
+    }
+
+    /// Finds a recording that was cut off by a crash or a power cut.
+    fn recover(&mut self) {
+        let Some(current) = &self.current else { return };
+        let journal: Journal = match read_json(&current.folder.join("recording.json")) {
+            Ok(Some(journal)) => journal,
+            Ok(None) => return,
+            Err(_) => {
+                self.note("damaged", Value::Null);
+                return;
+            }
+        };
+        let known: Vec<&String> = current.project.tracks.iter().flat_map(|track| &track.takes).map(|take| &take.file).collect();
+        if journal.reels.iter().any(|(_, file)| known.contains(&file)) {
+            self.forget_journal(); // it is in the project already; only the note was left
+            return;
+        }
+        if !journal.reels.iter().all(|(_, file)| crate::model::safe_file(file)) {
+            return;
+        }
+        for (_, file) in &journal.reels {
+            let _ = repair(&current.audio().join(file));
+        }
+        let placed = journal.ahead.is_some();
+        let added = self.finish(journal);
+        if added > 0 {
+            self.note(if placed { "recovered" } else { "recovered_unplaced" }, json!(added));
+        }
+    }
+
+    // ------------------------------------------------------------ changes
+
+    fn save_settings(&mut self) -> Answer<()> {
+        self.version += 1;
+        write_json(&self.folder.join("settings.json"), &self.settings).map_err(|_| "disk")
+    }
+
+    /// Changes the project. about: changes about the same thing within a moment are one step back.
+    fn edit<T>(&mut self, about: Option<String>, change: impl FnOnce(&mut Project) -> Answer<T>) -> Answer<T> {
+        let current = self.current.as_mut().ok_or("no_project")?;
+        let mut project = current.project.clone();
+        let result = change(&mut project)?;
+        if !project.valid() {
+            return Err("bad_request");
+        }
+        if project == current.project {
+            return Ok(result);
+        }
+        let on = about.is_some() && current.last.as_ref().is_some_and(|(last, time)| Some(last) == about.as_ref() && time.elapsed() < Duration::from_secs(1));
+        let before = std::mem::replace(&mut current.project, project);
+        if !on {
+            current.undo.push(before);
+            if current.undo.len() > UNDO {
+                current.undo.remove(0);
+            }
+        }
+        current.redo.clear();
+        current.last = about.map(|about| (about, Instant::now()));
+        current.dirty = true;
+        self.version += 1;
+        Ok(result)
+    }
+
+    fn cut(&mut self, change: impl FnOnce(&mut Project) -> Answer<()>) -> Answer<()> {
+        if self.busy() {
+            return Err("recording");
+        }
+        self.edit(None, change)?;
+        self.song();
+        Ok(())
+    }
+
+    fn strip(&mut self, id: u32) {
+        let found = self.current.as_ref().and_then(|current| current.project.tracks.iter().position(|track| track.id == id).map(|index| (index, current.project.tracks[index].strip)));
+        if let Some((track, strip)) = found {
+            self.tell(&Ask::Strip { track, strip });
+        }
+    }
+
+    pub fn act(&mut self, act: Act) -> Answer<Value> {
+        let track_of = |project: &mut Project, id: u32| -> Answer<usize> { project.tracks.iter().position(|track| track.id == id).ok_or("not_found") };
+        match act {
+            Act::Create { name, client, rate, tempo, beats } => {
+                self.leave()?;
+                let project = Project {
+                    format: 1,
+                    name: text(&name, 100, true)?,
+                    client: text(&client, 100, false)?,
+                    notes: String::new(),
+                    stage: STAGES[0].into(),
+                    created: now(),
+                    rate: if RATES.contains(&rate) { rate } else { return Err("bad_request") },
+                    tempo,
+                    beats,
+                    next: 0,
+                    tracks: vec![],
+                    master: Master::default(),
+                };
+                if !project.valid() {
+                    return Err("bad_request");
+                }
+                let id = random(6);
+                let folder = self.folder.join("projects").join(&id);
+                for part in ["", "audio", "exports", "versions"] {
+                    private_folder(&folder.join(part)).map_err(|_| "disk")?;
+                }
+                write_json(&folder.join("project.json"), &project).map_err(|_| "disk")?;
+                self.open_project(&id)?;
+                return Ok(json!({"id": id}));
+            }
+            Act::Open { id } => {
+                if self.current.as_ref().is_some_and(|current| current.id == id) {
+                    return Ok(Value::Null);
+                }
+                self.leave()?;
+                self.open_project(safe_id(&id)?)?;
+            }
+            Act::Shut => {
+                self.leave()?;
+                self.song();
+            }
+            Act::Details { name, client, notes, stage } => {
+                let (name, client, notes) = (text(&name, 100, true)?, text(&client, 100, false)?, text(&notes, 5000, false)?);
+                if !STAGES.contains(&stage.as_str()) {
+                    return Err("bad_request");
+                }
+                self.edit(None, |project| {
+                    (project.name, project.client, project.notes, project.stage) = (name, client, notes, stage);
+                    Ok(())
+                })?;
+            }
+            Act::Tempo { tempo, beats } => self.cut(|project| {
+                (project.tempo, project.beats) = (tempo, beats);
+                Ok(())
+            })?,
+            Act::Discard { id } => {
+                let id = safe_id(&id)?;
+                if self.current.as_ref().is_some_and(|current| current.id == id) {
+                    self.leave()?;
+                    self.song();
+                }
+                // Moved aside, not deleted: recordings cannot be made again.
+                let target = self.folder.join("removed").join(format!("{id}-{}", now()));
+                std::fs::rename(self.folder.join("projects").join(id), target).map_err(|_| "not_found")?;
+                self.version += 1;
+            }
+            Act::Keep { name } => {
+                let name = file_name(&text(&name, 60, true)?);
+                let current = self.current.as_mut().ok_or("no_project")?;
+                current.save()?;
+                write_json(&current.folder.join("versions").join(format!("{}-{name}.json", now())), &current.project).map_err(|_| "disk")?;
+                self.version += 1;
+            }
+            Act::Restore { version } => {
+                if self.busy() {
+                    return Err("recording");
+                }
+                let current = self.current.as_ref().ok_or("no_project")?;
+                if !versions(&current.folder).iter().any(|known| known["file"] == version.as_str()) {
+                    return Err("not_found");
+                }
+                let kept: Project = read_json(&current.folder.join("versions").join(&version)).map_err(|_| "damaged")?.ok_or("not_found")?;
+                self.cut(|project| {
+                    let next = project.next.max(kept.next);
+                    if kept.rate != project.rate {
+                        return Err("damaged");
+                    }
+                    *project = Project { next, ..kept };
+                    Ok(())
+                })?;
+            }
+
+            Act::AddTrack { name } => {
+                let name = text(&name, 60, true)?;
+                self.cut(|project| {
+                    if project.tracks.len() >= MAX_TRACKS {
+                        return Err("too_many");
+                    }
+                    let id = new_id(&mut project.next);
+                    project.tracks.push(Track::new(id, name));
+                    Ok(())
+                })?;
+            }
+            Act::RemoveTrack { track } => self.cut(|project| {
+                let index = track_of(project, track)?;
+                project.tracks.remove(index);
+                Ok(())
+            })?,
+            Act::MoveTrack { track, to } => self.cut(|project| {
+                let index = track_of(project, track)?;
+                let moved = project.tracks.remove(index);
+                project.tracks.insert(to.min(project.tracks.len()), moved);
+                Ok(())
+            })?,
+            Act::Track { track, name, inputs, armed, monitor } => {
+                let name = text(&name, 60, true)?;
+                self.cut(|project| {
+                    let index = track_of(project, track)?;
+                    let track = &mut project.tracks[index];
+                    (track.name, track.inputs, track.armed, track.monitor) = (name, inputs, armed, monitor);
+                    Ok(())
+                })?;
+            }
+            Act::Strip { track, strip } => {
+                self.edit(Some(format!("strip{track}")), |project| {
+                    project.track(track).ok_or("not_found")?.strip = strip;
+                    Ok(())
+                })?;
+                self.strip(track);
+            }
+            Act::Side { track } => {
+                self.edit(None, |project| {
+                    let track = project.track(track).ok_or("not_found")?;
+                    std::mem::swap(&mut track.strip, &mut track.other);
+                    track.side = !track.side;
+                    Ok(())
+                })?;
+                self.strip(track);
+            }
+            Act::Master { master } => {
+                if self.busy() && self.current.as_ref().is_some_and(|current| current.project.master.limit != master.limit) {
+                    return Err("recording");
+                }
+                self.edit(Some("master".into()), |project| {
+                    project.master = master;
+                    Ok(())
+                })?;
+                let tempo = self.current.as_ref().map_or(120.0, |current| current.project.tempo);
+                self.tell(&Ask::Master { master, tempo });
+            }
+            Act::KeepPreset { name, track } => {
+                let name = text(&name, 60, true)?;
+                let current = self.current.as_mut().ok_or("no_project")?;
+                let strip = current.project.track(track).ok_or("not_found")?.strip;
+                self.settings.presets.retain(|preset| preset.name != name);
+                if self.settings.presets.len() >= 200 {
+                    return Err("too_many");
+                }
+                self.settings.presets.push(Preset { id: random(6), name, strip });
+                self.save_settings()?;
+            }
+            Act::UsePreset { track, preset } => {
+                let strip = self.settings.presets.iter().find(|other| other.id == preset).ok_or("not_found")?.strip;
+                self.edit(None, |project| {
+                    let old = &mut project.track(track).ok_or("not_found")?.strip;
+                    // How loud it is and where it stands belong to the song, not to the singer.
+                    *old = Strip { volume: old.volume, pan: old.pan, muted: old.muted, solo: old.solo, ..strip };
+                    Ok(())
+                })?;
+                self.strip(track);
+            }
+            Act::RemovePreset { preset } => {
+                self.settings.presets.retain(|other| other.id != preset);
+                self.save_settings()?;
+            }
+
+            Act::Split { track, at } => self.cut(|project| {
+                let index = track_of(project, track)?;
+                let mut next = project.next;
+                let clips = &mut project.tracks[index].clips;
+                let place = clips.iter().position(|clip| clip.at < at && at < clip.at + clip.length).ok_or("no_clip")?;
+                let clip = &mut clips[place];
+                let second = Clip { id: new_id(&mut next), at, from: clip.from + at - clip.at, length: clip.at + clip.length - at, fade_in: 0, ..clip.clone() };
+                (clip.length, clip.fade_out) = (at - clip.at, 0);
+                clips.insert(place + 1, second);
+                project.next = next;
+                Ok(())
+            })?,
+            Act::MoveClip { track, clip, to, at } => self.cut(|project| {
+                let (from, to, mut next) = (track_of(project, track)?, track_of(project, to)?, project.next);
+                let place = project.tracks[from].clips.iter().position(|other| other.id == clip).ok_or("no_clip")?;
+                let mut clip = project.tracks[from].clips.remove(place);
+                if from != to {
+                    let take = project.tracks[from].take(clip.take).ok_or("not_found")?.clone();
+                    let same = project.tracks[to].takes.iter().find(|other| (&other.file, other.from, other.length) == (&take.file, take.from, take.length)).map(|other| other.id);
+                    clip.take = match same {
+                        Some(id) => id,
+                        None => {
+                            let id = new_id(&mut next);
+                            project.tracks[to].takes.push(Take { id, ..take });
+                            id
+                        }
+                    };
+                }
+                clip.at = at.max(0);
+                let target = &mut project.tracks[to];
+                target.carve(clip.at, clip.at + clip.length, &mut next);
+                target.clips.push(clip);
+                target.clips.sort_by_key(|clip| clip.at);
+                project.next = next;
+                Ok(())
+            })?,
+            Act::Trim { track, clip, at, length } => self.cut(|project| {
+                let (index, mut next) = (track_of(project, track)?, project.next);
+                let track = &mut project.tracks[index];
+                let place = track.clips.iter().position(|other| other.id == clip).ok_or("no_clip")?;
+                let mut clip = track.clips.remove(place);
+                let take = track.take(clip.take).ok_or("not_found")?;
+                // Its sound stays where it is; only its edges move, as far as something was recorded.
+                let begin = clip.at - clip.from;
+                let (start, end) = (at.max(begin).max(0), at.checked_add(length).ok_or("bad_request")?.min(begin + take.length));
+                if end - start < 64 {
+                    return Err("bad_request");
+                }
+                (clip.at, clip.from, clip.length) = (start, start - begin, end - start);
+                track.carve(start, end, &mut next);
+                track.clips.push(clip);
+                track.clips.sort_by_key(|clip| clip.at);
+                project.next = next;
+                Ok(())
+            })?,
+            Act::Fade { track, clip, fade_in, fade_out } => self.cut(|project| {
+                let index = track_of(project, track)?;
+                let clip = project.tracks[index].clips.iter_mut().find(|other| other.id == clip).ok_or("no_clip")?;
+                (clip.fade_in, clip.fade_out) = (fade_in.clamp(0, clip.length / 2), fade_out.clamp(0, clip.length / 2));
+                Ok(())
+            })?,
+            Act::RemoveClip { track, clip } => self.cut(|project| {
+                let index = track_of(project, track)?;
+                project.tracks[index].clips.retain(|other| other.id != clip);
+                Ok(())
+            })?,
+            Act::Clear { track, start, end } => self.cut(|project| {
+                let (index, mut next) = (track_of(project, track)?, project.next);
+                project.tracks[index].carve(start, end, &mut next);
+                project.next = next;
+                Ok(())
+            })?,
+            Act::Choose { track, take, start, end } => self.cut(|project| {
+                let (index, mut next) = (track_of(project, track)?, project.next);
+                if !project.tracks[index].choose(take, start, end, &mut next) {
+                    return Err("not_there");
+                }
+                project.next = next;
+                Ok(())
+            })?,
+            Act::Undo | Act::Redo => {
+                if self.busy() {
+                    return Err("recording");
+                }
+                let current = self.current.as_mut().ok_or("no_project")?;
+                let (from, to) = if matches!(act, Act::Undo) { (&mut current.undo, &mut current.redo) } else { (&mut current.redo, &mut current.undo) };
+                let mut other = from.pop().ok_or("nothing")?;
+                other.next = other.next.max(current.project.next); // numbers are never given twice
+                to.push(std::mem::replace(&mut current.project, other));
+                (current.last, current.dirty) = (None, true);
+                self.version += 1;
+                self.song();
+            }
+
+            Act::Desk { desk } => {
+                if self.busy() {
+                    return Err("recording");
+                }
+                if desk.around.is_some_and(|(from, to)| from < 0 || to - from < self.rate() as i64 / 10 || to > 1 << 40) || desk.count_in > 8 || !(-60.0..=6.0).contains(&desk.click_volume) {
+                    return Err("bad_request");
+                }
+                self.desk = desk;
+                self.tell(&Ask::Click { on: self.desk.click, volume: self.desk.click_volume });
+                self.version += 1;
+            }
+            Act::Play { from } => {
+                self.current.as_ref().ok_or("no_project")?;
+                if self.busy() {
+                    return Err("recording");
+                }
+                let around = self.desk.around.filter(|_| self.desk.looped);
+                self.tell(&Ask::Play { from: from.clamp(0, 1 << 40), counted: 0, around, until: None, reels: vec![] });
+            }
+            Act::Record { from } => self.record(from.clamp(0, 1 << 40))?,
+            Act::Stop => self.tell(&Ask::Stop),
+
+            Act::Cards => self.tell(&Ask::Cards),
+            Act::Card { input, output, buffer } => {
+                if self.busy() {
+                    return Err("recording");
+                }
+                let output = self.cards.iter().find(|card| card.id == output && card.outputs > 0).ok_or("card_gone")?;
+                let input = input.map(|id| self.cards.iter().find(|card| card.id == id && card.inputs > 0).ok_or("card_gone")).transpose()?;
+                let fits = |card: &Found| (card.least..=card.most.max(card.least)).contains(&buffer);
+                if !(32..=8192).contains(&buffer) || !fits(output) || input.is_some_and(|input| !fits(input)) {
+                    return Err("card_settings");
+                }
+                let (input, output) = (input.map(|card| card.id.clone()), output.id.clone());
+                (self.settings.input, self.settings.output, self.settings.buffer) = (input, Some(output), buffer);
+                self.save_settings()?;
+                self.card = Value::Null;
+                self.open_card();
+            }
+            Act::Measure { input } => {
+                if self.busy() {
+                    return Err("recording");
+                }
+                self.tell(&Ask::Measure { input });
+            }
+
+            Act::Keys { keys } => {
+                if !keys.valid() {
+                    return Err("bad_request");
+                }
+                (self.settings.keys, self.unsaved) = (*keys, true); // a knob that turns is written once
+                self.version += 1;
+                self.tell(&Ask::Keys(self.settings.keys.clone()));
+            }
+            Act::Wires { wires } => {
+                if !wires.valid() {
+                    return Err("bad_request");
+                }
+                self.settings.wires = wires;
+                self.save_settings()?;
+                self.tell(&Ask::Wires(self.settings.wires.clone()));
+            }
+            Act::Korg { ask } => {
+                if self.settings.wires.korg_out.is_none() {
+                    return Err("no_korg");
+                }
+                for bytes in ask.messages()? {
+                    self.tell(&Ask::Send { bytes });
+                }
+            }
+
+            Act::RemoveExport { file } => {
+                std::fs::remove_file(self.exported_file(&file)?).map_err(|_| "disk")?;
+                self.version += 1;
+            }
+            Act::Export { .. } => return Err("internal"), // see export
+        }
+        Ok(Value::Null)
+    }
+
+    fn open_project(&mut self, id: &str) -> Answer<()> {
+        let folder = self.folder.join("projects").join(id);
+        let project = load_project(&folder)?;
+        let rate = project.rate;
+        self.current = Some(Current { id: id.into(), folder, project, undo: vec![], redo: vec![], last: None, dirty: false });
+        self.desk = Desk { click: self.desk.click, click_volume: self.desk.click_volume, count_in: self.desk.count_in, ..Desk::default() };
+        self.version += 1;
+        self.recover();
+        let known = |id: &Option<String>| id.as_ref().and_then(|id| self.cards.iter().find(|card| card.id == *id)).is_none_or(|card| card.rates.contains(&rate));
+        if !known(&self.settings.output) || !known(&self.settings.input) {
+            self.note("card_rate", json!(rate));
+        }
+        self.open_card();
+        Ok(())
+    }
+
+    /// Puts the open project away.
+    fn leave(&mut self) -> Answer<()> {
+        if self.busy() {
+            return Err("recording");
+        }
+        self.tell(&Ask::Stop);
+        if let Some(current) = &mut self.current {
+            current.save()?;
+        }
+        self.current = None;
+        self.version += 1;
+        Ok(())
+    }
+
+    fn record(&mut self, from: i64) -> Answer<()> {
+        if self.busy() {
+            return Err("recording");
+        }
+        if self.free < LEAST_DISK {
+            return Err("disk_full");
+        }
+        let inputs = self.card["inputs"].as_u64().ok_or("no_card")?.min(OWN as u64) as u16;
+        let current = self.current.as_mut().ok_or("no_project")?;
+        let project = &current.project;
+        if self.card["rate"] != project.rate {
+            return Err("card_rate");
+        }
+        let mut reels = vec![];
+        let mut kept = vec![];
+        for (index, track) in project.tracks.iter().enumerate().filter(|(_, track)| track.armed) {
+            if track.inputs.is_empty() || track.inputs.iter().any(|input| *input >= inputs && *input < OWN) {
+                return Err("no_input");
+            }
+            let file = format!("take-{}.wav", random(8));
+            reels.push(Reel { track: index, path: current.audio().join(&file).to_string_lossy().into_owned(), inputs: track.inputs.clone() });
+            kept.push((track.id, file));
+        }
+        if reels.is_empty() {
+            return Err("not_armed");
+        }
+        let bar = (project.rate as f64 * 60.0 / project.tempo * project.beats as f64).round() as i64;
+        let region = self.desk.around.filter(|_| self.desk.looped || self.desk.punch);
+        let counted = region.map_or(from, |(start, _)| start);
+        let journal = Journal {
+            reels: kept,
+            rate: project.rate,
+            from: counted - bar * self.desk.count_in as i64,
+            counted,
+            around: region.filter(|_| self.desk.looped),
+            until: region.filter(|_| !self.desk.looped).map(|(_, end)| end),
+            ahead: None,
+            started: now(),
+        };
+        current.save()?;
+        write_json(&current.folder.join("recording.json"), &journal).map_err(|_| "disk")?;
+        let ask = Ask::Play { from: journal.from, counted, around: journal.around, until: journal.until, reels };
+        self.journal = Some(journal);
+        self.version += 1;
+        self.tell(&ask);
+        Ok(())
+    }
+
+    /// Called every second or so, by a thread of its own.
+    pub fn tend(&mut self, computer: Value, free: u64) {
+        (self.computer, self.free) = (computer, free);
+        if self.busy() && free < LEAST_DISK / 2 {
+            self.tell(&Ask::Stop);
+            self.note("disk_full", Value::Null);
+        }
+    }
+
+    pub fn save(&mut self) {
+        if self.unsaved && write_json(&self.folder.join("settings.json"), &self.settings).is_ok() {
+            self.unsaved = false;
+        }
+        if let Some(current) = &mut self.current && current.dirty && current.save().is_err() {
+            let told = self.notes.back().is_some_and(|note| note["code"] == "disk" && now() - note["time"].as_u64().unwrap_or(0) < 60);
+            if !told {
+                self.note("disk", Value::Null);
+            }
+        }
+    }
+
+    /// The program ends: the recording is finished first.
+    pub fn close(studio: &Shared) {
+        let child = {
+            let mut studio = lock(studio);
+            studio.closing = true;
+            studio.save();
+            studio.engine = None; // the engine ends when nothing speaks to it any more
+            studio.child.take()
+        };
+        if let Some(mut child) = child {
+            let end = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < end && !matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let _ = child.kill();
+        }
+        let end = Instant::now() + Duration::from_secs(2);
+        while lock(studio).busy() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn engine_id(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
+    /// Cancels the export that is being made.
+    pub fn cancel(&mut self) {
+        self.cancel.store(true, Relaxed);
+    }
+}
+
+fn versions(folder: &Path) -> Vec<Value> {
+    let mut list: Vec<(u64, Value)> = std::fs::read_dir(folder.join("versions"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name().into_string().ok()?;
+            let (time, name) = file.strip_suffix(".json")?.split_once('-')?;
+            let time = time.parse().ok()?;
+            Some((time, json!({"file": file, "name": name, "time": time})))
+        })
+        .collect();
+    list.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
+    list.into_iter().map(|(_, value)| value).collect()
+}
+
+/// All projects, the one that was changed last first. The studio goes on while the disk is read.
+pub fn projects(studio: &Shared) -> Vec<Value> {
+    let folder = lock(studio).folder.join("projects");
+    let mut list: Vec<(u64, Value)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let id = entry.file_name().into_string().ok()?;
+            let file = entry.path().join("project.json");
+            let changed = file.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+            Some(match load_project(&entry.path()) {
+                Ok(project) => {
+                    let versions: Vec<Value> = versions(&entry.path());
+                    (changed, json!({"id": id, "name": project.name, "client": project.client, "stage": project.stage, "created": project.created, "changed": changed, "tracks": project.tracks.len(), "length": project.length() as f64 / project.rate as f64, "rate": project.rate, "versions": versions, "unfinished": entry.path().join("recording.json").exists()}))
+                }
+                Err(error) => (changed, json!({"id": id, "name": id, "damaged": error, "changed": changed})),
+            })
+        })
+        .collect();
+    list.sort_by_key(|(changed, _)| std::cmp::Reverse(*changed));
+    list.into_iter().map(|(_, value)| value).collect()
+}
+
+/// Starts the engine, listens to it, and starts it again when it falls.
+pub fn run_engine(studio: &Shared, program: PathBuf) {
+    let studio = studio.clone();
+    std::thread::spawn(move || {
+        loop {
+            let started = Instant::now();
+            let child = Command::new(&program).arg("engine").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+            let Ok(mut child) = child else {
+                lock(&studio).note("engine_failed", Value::Null);
+                std::thread::sleep(Duration::from_secs(10));
+                continue;
+            };
+            let Some(out) = child.stdout.take() else { return };
+            {
+                let mut studio = lock(&studio);
+                if studio.closing {
+                    return;
+                }
+                (studio.engine, studio.child) = (child.stdin.take(), Some(child));
+                let (keys, wires) = (studio.settings.keys.clone(), studio.settings.wires.clone());
+                studio.tell(&Ask::Keys(keys));
+                studio.tell(&Ask::Wires(wires));
+                studio.tell(&Ask::Cards);
+            }
+            for line in BufReader::new(out).lines() {
+                let Ok(line) = line else { break };
+                if let Ok(said) = serde_json::from_str(&line) {
+                    lock(&studio).heard(said);
+                }
+            }
+            let mut guard = lock(&studio);
+            if guard.closing {
+                return;
+            }
+            // It fell. What was recorded until then is on the disk.
+            if let Some(mut child) = guard.child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            (guard.engine, guard.card, guard.now) = (None, Value::Null, json!({"card": false}));
+            guard.note("engine_fell", Value::Null);
+            if guard.journal.take().is_some() {
+                guard.recover();
+            }
+            drop(guard);
+            if started.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_secs(3));
+            }
+        }
+    });
+}
+
+/// Brings a sound file in as a new track, or into one, at a place in the song.
+pub fn import(studio: &Shared, source: std::fs::File, extension: &str, name: &str, track: Option<u32>, at: i64) -> Answer<()> {
+    let name = text(name, 60, true)?;
+    let file = format!("file-{}.wav", random(8));
+    let (id, target, rate) = {
+        let studio = lock(studio);
+        let current = studio.current.as_ref().ok_or("no_project")?;
+        (current.id.clone(), current.audio().join(&file), current.project.rate)
+    };
+    // This can take a while, so nobody waits for it.
+    let result = files::import(source, extension, &target, rate).and_then(|frames| {
+        let mut studio = lock(studio);
+        if studio.current.as_ref().is_none_or(|current| current.id != id) {
+            return Err("no_project");
+        }
+        studio.cut(|project| {
+            let mut next = project.next;
+            let index = match track {
+                Some(id) => project.tracks.iter().position(|track| track.id == id).ok_or("not_found")?,
+                None if project.tracks.len() >= MAX_TRACKS => return Err("too_many"),
+                None => {
+                    project.tracks.push(Track::new(new_id(&mut next), name));
+                    project.tracks.len() - 1
+                }
+            };
+            let (take, at) = (new_id(&mut next), at.clamp(0, 1 << 40));
+            project.tracks[index].takes.push(Take { id: take, file, from: 0, length: frames as i64, at, created: now() });
+            project.tracks[index].choose(take, at, i64::MAX, &mut next);
+            project.next = next;
+            Ok(())
+        })
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&target);
+    }
+    result
+}
+
+/// Makes the files of an export, in a thread of its own.
+pub fn export(studio: &Shared, stems: bool, format: String, peak: Option<f32>) -> Answer<()> {
+    if !files::FORMATS.contains(&format.as_str()) || peak.is_some_and(|peak| !(-20.0..=0.0).contains(&peak)) {
+        return Err("bad_request");
+    }
+    let (project, folder, cancel) = {
+        let mut studio = lock(studio);
+        if studio.busy() {
+            return Err("recording");
+        }
+        if studio.exports.iter().any(|export| export.state == "working") {
+            return Err("exporting");
+        }
+        let current = studio.current.as_ref().ok_or("no_project")?;
+        if current.project.length() == 0 {
+            return Err("empty");
+        }
+        let (project, folder) = (current.project.clone(), current.folder.clone());
+        let export = Export { id: random(6), project: current.id.clone(), state: "working", part: 0.0, files: vec![], error: None };
+        studio.exports = vec![export];
+        studio.cancel = Arc::default();
+        (project, folder, studio.cancel.clone())
+    };
+    let studio = studio.clone();
+    std::thread::spawn(move || {
+        let parts: Vec<Option<(usize, u32, String)>> = if stems {
+            project.tracks.iter().enumerate().filter(|(_, track)| !track.clips.is_empty()).map(|(index, track)| Some((index + 1, track.id, track.name.clone()))).collect()
+        } else {
+            vec![None]
+        };
+        let (count, done, mut made) = (parts.len(), AtomicU32::new(0), vec![]);
+        let stamp = now();
+        let mut work = || -> Answer<()> {
+            for part in &parts {
+                let progress = |share: f32| {
+                    if let Some(export) = lock(&studio).exports.last_mut() {
+                        export.part = (done.load(Relaxed) as f32 + share * 0.9) / count as f32;
+                    }
+                    !cancel.load(Relaxed)
+                };
+                let mut sides = files::render(&project, &folder.join("audio"), part.as_ref().map(|(_, id, _)| *id), &progress)?;
+                if let Some(peak) = peak.filter(|_| !stems) {
+                    files::normalize(&mut sides, peak); // a stem keeps its own loudness, or the mix would change
+                }
+                let title = file_name(&project.name);
+                let name = match part {
+                    Some((number, _, track)) => format!("{title} - {number:02} {} - {stamp}.{format}", file_name(track)),
+                    None => format!("{title} - {stamp}.{format}"),
+                };
+                let beside = folder.join("exports").join(format!(".{}.{format}", random(6)));
+                files::write(&sides, project.rate, &format, &project.name, &beside).inspect_err(|_| drop(std::fs::remove_file(&beside)))?;
+                std::fs::rename(&beside, folder.join("exports").join(&name)).map_err(|_| "disk")?;
+                made.push(name);
+                done.fetch_add(1, Relaxed);
+            }
+            Ok(())
+        };
+        let result = work();
+        let mut studio = lock(&studio);
+        if let Some(export) = studio.exports.last_mut() {
+            (export.state, export.error, export.part, export.files) = (if result.is_ok() { "done" } else { "failed" }, result.err(), 1.0, made);
+        }
+        studio.version += 1;
+    });
+    Ok(())
+}

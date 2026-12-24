@@ -1,0 +1,4 @@
+libasound2t64
+alsa-utils
+alsa-ucm-conf
+firmware-sof-signed
