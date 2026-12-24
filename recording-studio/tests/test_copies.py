@@ -314,12 +314,18 @@ class Folder(Copies):
         self.done()
         [whole] = self.files()
         next((self.studio.data / "projects" / id / "audio").glob("*.wav")).unlink()
+        seen = {whole}
         for tempo in (90, 91):
             self.client.do("tempo", tempo=tempo, beats=4)
-            self.until(lambda found, tempo=tempo: len(self.files()) == tempo - 88 and not found["at_work"], "the next copy")
-        self.assertIn(whole, self.files())      # it is the only one with the recording
+            seen |= self.until(lambda found: not found["at_work"] and {file for file in self.files() if file.endswith(".zip")} - seen, "the next copy")
+        # The only one with the recording stays, and those without it do not fill the room there.
+        [lacks] = set(self.files()) - {whole}
+        self.assertEqual((len(seen), len(self.files())), (3, 2))
+        self.assertEqual({row["file"]: row["lacks"] for row in self.client.post("copies", {"do": "there"})["copies"]}, {whole: False, lacks: True})
         self.assertEqual((self.look()["projects"][0]["lost"], self.client.whole()["copies"]["lost"]), (1, True))
         self.assertEqual(self.client.post("pack", {"do": "make", "project": id, "password": PASSWORD})["lost"], 1)
+        self.client.do("discard", id=id)
+        self.assertFalse(self.client.whole()["copies"]["lost"])     # what is gone here worries nobody
 
     def test_after_a_restart_it_goes_on(self):
         self.song("אחרי הפעלה")

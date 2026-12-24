@@ -125,7 +125,8 @@ async function restoreCopy() {
   const show = () => {
     const some = found.filter(({ song, day }) => `${song} ${day}`.toLowerCase().includes(search));
     list.replaceChildren(...some.map((copy) => h("li", {}, h("div", { className: "what" }, h("b", {}, h("bdi", {}, copy.song)),
-      h("span", { className: "muted" }, ltr(`${copy.day.split("-").reverse().map(Number).join(".")}, ${copy.time.slice(0, 5).replace(".", ":")}`), " · ", ltr(size(copy.size)))),
+      h("span", { className: "muted" }, ltr(`${copy.day.split("-").reverse().map(Number).join(".")}, ${copy.time.slice(0, 5).replace(".", ":")}`), " · ", ltr(size(copy.size))),
+      copy.lacks && h("span", { className: "error" }, t("copies_lacks"))),
     button(t("copies_bring"), () => bring(copy), "small", { "aria-label": `${t("copies_bring")}: ${copy.song}, ${copy.day}` }))));
     if (!some.length) list.replaceChildren(h("li", {}, t("nothing_found")));
   };

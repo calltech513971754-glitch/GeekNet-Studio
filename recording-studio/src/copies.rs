@@ -76,31 +76,37 @@ pub struct Copies {
     wake: Option<Sender<()>>,
 }
 
-/// The name of a copy: the song, when that was by the clock on the wall, and the number of the project.
+/// The name of a copy: the song, when that was by the clock on the wall, and the number of the project. One that lacks a
+/// recording says so, for whoever has to choose among them.
 #[derive(Debug, PartialEq)]
 struct Name {
     song: String,
     day: String,
     time: String,
     id: String,
+    lacks: bool,
 }
 
+const LACKS: &str = " incomplete";
+
 impl Name {
-    fn new(song: &str, time: u64, id: &str) -> Self {
+    fn new(song: &str, time: u64, id: &str, lacks: bool) -> Self {
         let [year, month, day, hour, minute, second] = clock(time);
-        Name { song: file_name(song), day: format!("{year:04}-{month:02}-{day:02}"), time: format!("{hour:02}.{minute:02}.{second:02}"), id: id.into() }
+        Name { song: file_name(song), day: format!("{year:04}-{month:02}-{day:02}"), time: format!("{hour:02}.{minute:02}.{second:02}"), id: id.into(), lacks }
     }
 
     fn file(&self) -> String {
-        format!("{} {} {} {}.zip", self.song, self.day, self.time, self.id)
+        format!("{} {} {} {}{}.zip", self.song, self.day, self.time, self.id, if self.lacks { LACKS } else { "" })
     }
 
     /// None: something else that lies there, which is no business of the studio.
     fn read(file: &str) -> Option<Self> {
-        let mut parts = file.strip_suffix(".zip")?.rsplitn(4, ' ');
+        let name = file.strip_suffix(".zip")?;
+        let (name, lacks) = name.strip_suffix(LACKS).map_or((name, false), |name| (name, true));
+        let mut parts = name.rsplitn(4, ' ');
         let (id, time, day, song) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
         let shaped = |text: &str, shape: &str| text.len() == shape.len() && text.chars().zip(shape.chars()).all(|(letter, like)| if like == '0' { letter.is_ascii_digit() } else { letter == like });
-        (shaped(day, "0000-00-00") && shaped(time, "00.00.00") && id.len() == 12 && id.chars().all(|letter| letter.is_ascii_hexdigit())).then(|| Name { song: song.into(), day: day.into(), time: time.into(), id: id.into() })
+        (shaped(day, "0000-00-00") && shaped(time, "00.00.00") && id.len() == 12 && id.chars().all(|letter| letter.is_ascii_hexdigit())).then(|| Name { song: song.into(), day: day.into(), time: time.into(), id: id.into(), lacks })
     }
 }
 
@@ -129,9 +135,11 @@ fn calendar(time: u64) -> [i64; 6] {
 }
 
 /// Which files there are too many of, beside the one that was just made: the oldest of this project, and what was left of
-/// one that broke off. The new one stays whatever its time says, for a clock can have been wrong.
+/// one that broke off. The new one stays whatever its time says, for a clock can have been wrong. When this disk has lost
+/// a recording, the copies from before are the only ones that still have it, so then only those without it are too many.
 fn surplus(files: &[(String, u64)], id: &str, made: &str, keep: usize) -> Vec<String> {
-    let mut whole: Vec<(Name, &String)> = files.iter().filter(|(file, _)| file != made).filter_map(|(file, _)| Some((Name::read(file)?, file))).filter(|(name, _)| name.id == id).collect();
+    let lacks = Name::read(made).is_some_and(|name| name.lacks);
+    let mut whole: Vec<(Name, &String)> = files.iter().filter(|(file, _)| file != made).filter_map(|(file, _)| Some((Name::read(file)?, file))).filter(|(name, _)| name.id == id && (name.lacks || !lacks)).collect();
     whole.sort_by(|(one, _), (other, _)| (&other.day, &other.time).cmp(&(&one.day, &one.time)));
     let broken = files.iter().map(|(file, _)| file).filter(|file| file.strip_suffix(PART).and_then(Name::read).is_some_and(|name| name.id == id));
     whole.into_iter().skip(keep.max(1) - 1).map(|(_, file)| file).chain(broken).cloned().collect()
@@ -171,9 +179,11 @@ impl Copies {
         }
     }
 
-    /// What everybody may know: whether it is on, and whether something is wrong.
+    /// What everybody may know: whether it is on, and whether something is wrong. A project that was removed here stays in
+    /// the book, for its copies stay there.
     pub fn brief(&self) -> Value {
-        json!({"on": self.plan.as_ref().is_some_and(|plan| plan.on), "fault": self.book.fault, "checked": self.book.checked, "lost": self.book.projects.values().any(|done| done.lost > 0)})
+        let lost = self.book.projects.iter().any(|(id, done)| done.lost > 0 && self.folder.with_file_name("projects").join(id).exists());
+        json!({"on": self.plan.as_ref().is_some_and(|plan| plan.on), "fault": self.book.fault, "checked": self.book.checked, "lost": lost})
     }
 }
 
@@ -301,7 +311,7 @@ pub fn there(studio: &Shared) -> Answer<Value> {
     let there = door.list()?;
     let mut copies: Vec<(Name, &String, u64)> = there.files.iter().filter_map(|(file, size)| Some((Name::read(file)?, file, *size))).collect();
     copies.sort_by(|(one, ..), (other, ..)| (&other.day, &other.time, &one.song).cmp(&(&one.day, &one.time, &other.song)));
-    let rows: Vec<Value> = copies.into_iter().take(1000).map(|(name, file, size)| json!({"file": file, "song": name.song, "day": name.day, "time": name.time, "project": name.id, "size": size})).collect();
+    let rows: Vec<Value> = copies.into_iter().take(1000).map(|(name, file, size)| json!({"file": file, "song": name.song, "day": name.day, "time": name.time, "project": name.id, "size": size, "lacks": name.lacks})).collect();
     Ok(json!({"copies": rows, "free": there.free}))
 }
 
@@ -437,7 +447,7 @@ fn copy(studio: &Shared, plan: &Plan, door: &Door, (id, song): (&str, &str), ali
             return Err("share_full");
         }
         // One second has one name, and once a year an hour comes twice.
-        let mut names = (began..).map(|time| Name::new(song, time, id).file());
+        let mut names = (began..).map(|time| Name::new(song, time, id, lost > 0).file());
         let name = names.find(|name| there.files.iter().all(|(file, _)| file != name)).ok_or("share_failed")?;
         let mut moved = 0;
         // First it goes there, and then it is read again.
@@ -452,9 +462,7 @@ fn copy(studio: &Shared, plan: &Plan, door: &Door, (id, song): (&str, &str), ali
             studio.copies.write()?;
             studio.changed();
         }
-        // When this disk loses recordings, the copies from before are the only ones that still have them.
-        let keep = if lost > 0 { usize::MAX } else { plan.keep };
-        surplus(&door.list()?.files, id, &name, keep).iter().try_for_each(|file| match door.remove(file) {
+        surplus(&door.list()?.files, id, &name, plan.keep).iter().try_for_each(|file| match door.remove(file) {
             Err("share_open") => Ok(()), // somebody reads it there; after the next copy it is found again
             result => result,
         })
@@ -469,9 +477,12 @@ mod tests {
 
     #[test]
     fn a_copy_is_known_by_its_name() {
-        let name = Name::new("ליל אהבה: \"חי\" (2)", now(), "0123456789ab");
-        assert_eq!(name.song, "ליל אהבה חי (2)");
-        assert_eq!(Name::read(&name.file()), Some(name));
+        for lacks in [false, true] {
+            let name = Name::new("ליל אהבה: \"חי\" (2)", now(), "0123456789ab", lacks);
+            assert_eq!(name.song, "ליל אהבה חי (2)");
+            assert!(name.file().ends_with(if lacks { " 0123456789ab incomplete.zip" } else { " 0123456789ab.zip" }));
+            assert_eq!(Name::read(&name.file()), Some(name));
+        }
         let shown = Name::read("My song 7 2026-12-24 22.30.05 0123456789ab.zip").unwrap();
         assert_eq!((&*shown.song, &*shown.day, &*shown.time, &*shown.id), ("My song 7", "2026-12-24", "22.30.05", "0123456789ab"));
         for other in ["holiday.zip", "2026-12-24 22.30.05 0123456789ab.zip", "a 2026-12-24 22.30 0123456789ab.zip", "a 2026-12-24 22.30.05 0123456789ab.zip.part", "a 2026-12-24 22.30.05 0123456789ax.zip", "a 2026-12-24 22.30.05 0123.zip", "a 2026-12-2x 22.30.05 0123456789ab.zip"] {
@@ -496,6 +507,13 @@ mod tests {
         assert_eq!(surplus(&files, "000000000001", names[0], 0), [names[2], names[1], names[3]]);
         assert_eq!(surplus(&files, "000000000001", names[1], 1), [names[0], names[2], names[3]]); // made after the clock was put right
         assert_eq!(surplus(&files, "000000000003", "", 1), [""; 0]);
+        // Without a recording that the ones from before still have.
+        let names = ["a 2026-12-24 22.30.05 000000000001 incomplete.zip", "a 2026-12-23 22.30.05 000000000001 incomplete.zip", "a 2026-12-22 22.30.05 000000000001.zip", "a 2026-12-21 22.30.05 000000000001.zip"];
+        let files = names.map(|name| (name.to_string(), 1));
+        assert_eq!(surplus(&files, "000000000001", names[0], 1), [names[1]]);
+        assert_eq!(surplus(&files, "000000000001", names[0], 2), [""; 0]);
+        // And when nothing is missing any more, they are all alike.
+        assert_eq!(surplus(&files, "000000000001", names[2], 2), [names[1], names[3]]);
     }
 
     #[test]

@@ -112,7 +112,7 @@ fn listed(said: &str) -> There {
 
 /// What went wrong there, in one of the few ways that a person can do something about.
 fn fault(said: &str) -> &'static str {
-    if said.contains("negotiat") {
+    if said.contains("rotocol negotiation") {
         return "share_old"; // it knows nothing newer than SMB 1, which has no protection worth the name
     }
     let Some((_, code)) = said.split_once("NT_STATUS_") else { return "share_failed" };
@@ -472,6 +472,7 @@ mod tests {
             ("do_connect: Connection to no-such-qnap failed (Error NT_STATUS_NOT_FOUND)", "share_address"),
             ("cli_push returned NT_STATUS_DISK_FULL\nputting file - as \\big.part", "share_full"),
             ("NT_STATUS_SHARING_VIOLATION deleting remote file \\GeekNet\\a.zip", "share_open"),
+            ("NT_STATUS_SHARING_VIOLATION renaming files \\GeekNet\\negotiations.zip.part -> \\GeekNet\\negotiations.zip", "share_open"),
             ("NT_STATUS_CANNOT_DELETE deleting remote file \\GeekNet\\a.zip", "share_rights"),
             ("protocol negotiation failed: NT_STATUS_CONNECTION_DISCONNECTED", "share_old"),
             ("", "share_failed"),

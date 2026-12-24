@@ -88,7 +88,7 @@ On Windows there are no such processes yet, and no plug-ins.
 
 ## Copies on another computer
 
-A thread of the studio process looks every ten minutes. When nobody has done anything for that long, and nothing plays, every project that changed since its last copy, and was not copied within the last 20 hours, becomes the same encrypted file that a person can make by hand. It goes to the other computer under a name that ends with `.part`, is read back from there, and gets its real name only when both are the same. Then the oldest copies of that project go. The thread and what it starts have the lowest place at the processor, and all of it ends as soon as somebody records.
+A thread of the studio process looks every ten minutes. When nobody has done anything for that long, and nothing plays, every project that changed since its last copy, and was not copied within the last 20 hours, becomes the same encrypted file that a person can make by hand. It goes to the other computer under a name that ends with `.part`, is read back from there, and gets its real name only when both are the same. Then the oldest copies of that project go. A copy that lacks a recording, because the disk lost it, ends with `incomplete.zip` and never takes the place of one that has it. The thread and what it starts have the lowest place at the processor, and all of it ends as soon as somebody records.
 
 `backup/done.json` says which state of each project was copied, by the SHA-256 of its `project.json`. Once a day the studio also asks what is really there, so a copy that somebody removed is made again.
 
