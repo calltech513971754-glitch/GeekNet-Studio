@@ -130,6 +130,17 @@ fn fault(said: &str) -> &'static str {
     }
 }
 
+/// A Mac would read what it has just written to another computer out of its own memory, and nobody would know what is there.
+fn past_memory(file: File) -> File {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: it takes numbers only, and the file is open.
+        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_NOCACHE, 1) };
+    }
+    file
+}
+
 /// Called with the number of bytes that went by since the last time. An error ends the work.
 type Moved<'a> = &'a mut dyn FnMut(u64) -> Answer<()>;
 
@@ -319,7 +330,7 @@ impl Door {
     fn take(&self, name: &str, to: &mut dyn Write, moved: Moved) -> Answer<()> {
         match &self.place {
             Place::Share { .. } if plain(name) => self.talk(true, &format!("get \"{name}\" -"), Load::Comes(to), moved).map(drop),
-            _ => flow(&mut File::open(self.path(name)?).map_err(|_| "share_missing")?, to, ["share_failed", "disk"], moved),
+            _ => flow(&mut past_memory(File::open(self.path(name)?).map_err(|_| "share_missing")?), to, ["share_failed", "disk"], moved),
         }
     }
 
@@ -327,7 +338,7 @@ impl Door {
         match &self.place {
             Place::Share { .. } if plain(name) => self.talk(true, &format!("put - \"{name}\""), Load::Goes(from), moved).map(drop),
             _ => {
-                let mut to = File::create(self.path(name)?).map_err(|error| if error.kind() == ErrorKind::PermissionDenied { "share_rights" } else { "share_missing" })?;
+                let mut to = past_memory(File::create(self.path(name)?).map_err(|error| if error.kind() == ErrorKind::PermissionDenied { "share_rights" } else { "share_missing" })?);
                 flow(from, &mut to, ["disk", "share_failed"], moved)?;
                 match to.sync_all() {
                     // A Mac cannot ask this of the disk of another computer. What is read back there tells.
