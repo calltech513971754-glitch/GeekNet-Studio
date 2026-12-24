@@ -208,11 +208,11 @@ class Channel:
 
     def _program(self, identifier, width, height):
         """Viewers get the slide, and only the producer's Preview and list say that there is no signal."""
-        if self.state["slide"]["on"] and self._lost(identifier):
+        if self.state["slide"]["on"] and self.lost(identifier):
             return picture.slide(self.backdrop, self.state["slide"]["text"])
         return self.scene(identifier, width, height)
 
-    def _lost(self, identifier):
+    def lost(self, identifier):
         """Whether every camera of it is gone."""
         workers = [self.studio.workers[member] for member in self._members(identifier) if member in self.studio.workers]
         return bool(workers) and all(worker.current() is None for worker in workers)

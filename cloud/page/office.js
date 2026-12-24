@@ -16,7 +16,7 @@ const WORDS = {
   sign_out: ["יציאה", "خروج", "Sign out"],
   language: ["שפה", "اللغة", "Language"],
   waiting: ["מחכים לאישור", "بانتظار الموافقة", "Waiting for approval"],
-  waiting_help: ["אולפן מופיע כאן כשהוא מתחבר בפעם הראשונה. משווים את המספר למספר שבמסך \"דיווח ועדכונים\" באולפן, נותנים שם ומאשרים. רק אולפן מאושר יכול להזמין אורחים בקישור.", "يظهر الاستوديو هنا عند اتصاله لأول مرة. قارن الرقم بالرقم في شاشة البلاغات والتحديثات في الاستوديو، ثم سمِّه ووافق عليه. الاستوديو الموافق عليه فقط يمكنه دعوة ضيوف برابط.", "A studio appears here when it first connects. Compare its number with the one on the studio's reports and updates page, name it and approve it. Only an approved studio can invite guests by link."],
+  waiting_help: ["אולפן מופיע כאן כשהוא מתחבר בפעם הראשונה. משווים את המספר למספר שבאולפן, בהגדרות, תחת \"אודות, עדכונים ותקלות\", נותנים שם ומאשרים. רק אולפן מאושר יכול להזמין אורחים בקישור.", "يظهر الاستوديو هنا عند اتصاله لأول مرة. قارن الرقم بالرقم في شاشة البلاغات والتحديثات في الاستوديو، ثم سمِّه ووافق عليه. الاستوديو الموافق عليه فقط يمكنه دعوة ضيوف برابط.", "A studio appears here when it first connects. Compare its number with the one on the studio's reports and updates page, name it and approve it. Only an approved studio can invite guests by link."],
   studio: ["אולפן", "الاستوديو", "Studio"], state: ["מצב", "الحالة", "State"], version: ["גרסה", "الإصدار", "Version"], faults: ["תקלות", "الأعطال", "Faults"],
   connected: ["מחובר", "متصل", "Connected"], lost: ["לא מחובר מאז {0}", "غير متصل منذ {0}", "Not connected since {0}"],
   off: ["הדיווח כובה באולפן ב-{0}", "أوقف الاستوديو الإبلاغ في {0}", "The studio turned reporting off on {0}"],

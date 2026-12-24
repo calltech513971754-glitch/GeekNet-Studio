@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import VERSION, captions, delay, schedule, store
+from . import VERSION, captions, delay, guests, schedule, store
 from .store import Refused, choice, number
 
 MARK = b"GeekNet Studio backup 1\n"

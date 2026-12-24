@@ -155,6 +155,7 @@ class Server(ThreadingHTTPServer):
         self.sessions = Sessions(users)
         self.connections = collections.Counter()
         self.connections_lock = threading.Lock()
+        self.opened = {}            # (user, recording, action): when it was last reported
         self.setup_code = None      # while there is no user yet: shown on the computer's own screen
         self.tls = None
         if tls:
@@ -652,6 +653,18 @@ class Handler(BaseHTTPRequestHandler):
         self.head(200, "image/png", len(body))
         return self.wfile.write(body)
 
+    def note_recording(self, user, name, action, always):
+        """A player asks for many pieces of one recording, so viewing is reported once an hour."""
+        opened, now = self.server.opened, time.monotonic()
+        with self.server.connections_lock:
+            for key in [key for key, moment in opened.items() if moment < now - 3600]:
+                del opened[key]
+            if (user.name, name, action) in opened and not always:
+                return
+            opened[user.name, name, action] = now
+        studio = self.server.studio
+        self.note(user.name, action, name, channel=studio.said(studio.channels.get(name.partition("-")[0])))
+
     def recording(self, name, user):
         studio = self.server.studio
         try:
@@ -668,10 +681,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.refuse(416, "bad_request")
             status = 206
             headers.append(("Content-Range", f"bytes {start}-{end}/{size}"))
-        if self.path.endswith("?download"):
-            if start == 0:
-                self.note(user.name, "recording-download", path.name,
-                          channel=studio.said(studio.channels.get(path.name.partition("-")[0])))
+        download = self.path.endswith("?download")
+        self.note_recording(user, path.name, "recording-download" if download else "recording-view", download and start == 0)
+        if download:
             headers.append(("Content-Disposition", f'attachment; filename="{path.name}"'))
         self.head(status, "video/mp4", end - start + 1, headers)
         with path.open("rb") as handle:

@@ -922,7 +922,8 @@ class StudioTest(unittest.TestCase):
             self.assertTrue(columns.max() < 220 if words[0] > "z" else columns.min() > 1060)
         self.command("overlays", {"ticker": {"on": True, "text": "שורה  אחת\nועוד אחת", "speed": 3}})
         self.assertEqual(self.channel.state["overlays"]["ticker"]["text"], "שורה אחת ועוד אחת")
-        self.assertTrue(self.channel.state["overlays"]["names"])        # the rest stays
+        self.assertTrue(self.channel.state["overlays"]["clock"])        # the rest stays
+        self.assertFalse(self.channel.state["overlays"]["names"])       # until someone turns them on
         time.sleep(1)
         self.assertGreater(self.channel.frame[680:720].max(), 200)
         self.command("overlays", {"ticker": {"on": True, "text": "x" * 1001, "speed": 1}}, "long_text")
@@ -1277,8 +1278,41 @@ class StudioTest(unittest.TestCase):
         self.assertGreater(float(probe(path)["format"]["duration"]), 6)
         status, data, headers = self.request(f"recordings/{path.name}", None, [("Range", "bytes=4-7")], True)
         self.assertEqual((status, data), (206, b"ftyp"))
+        # Viewing is reported, once for all the pieces that a player asks for.
+        self.request(f"recordings/{path.name}", None, [("Range", "bytes=0-7")], True)
+        self.request(f"recordings/{path.name}?download", None, [("Range", "bytes=0-7")], True)
+        self.assertEqual([entry["action"] for entry in self.studio.activity.read(group="broadcast", words=path.name)[0]],
+                         ["recording-download", "recording-view"])
         self.command("recording-remove", {"name": path.name})
         self.assertFalse(path.exists())
+
+    def test_the_order_of_the_cameras(self):
+        before = [source["id"] for source in self.studio.state["sources"]]
+        self.addCleanup(self.studio.state["sources"].sort, key=lambda source: before.index(source["id"]))
+        for wrong in (0, len(before) + 1, 1.0, True, "1", None):
+            self.command("source-move", {"id": before[0], "place": wrong}, "bad_request")
+        self.command("source-move", {"id": "s999", "place": 1}, "not_found")
+        self.command("source-move", {"id": before[-1], "place": 1})
+        self.assertEqual([source["id"] for source in self.studio.snapshot()["sources"]], [before[-1], *before[:-1]])
+        self.assertEqual(self.studio.activity.read()[0][0]["changes"], [["place", len(before), 1]])
+        self.assertEqual(json.loads((self.folder / "state.json").read_text())["sources"][0]["id"], before[-1])
+
+    def test_a_lost_camera_goes_on_air_only_after_a_question(self):
+        self.command("source-save", {"name": "Lost", "kind": "rtsp", "url": "rtsp://127.0.0.1:9/a"})
+        lost, (one, two) = self.studio.state["sources"][-1]["id"], self.ids()
+        self.command("preview", {"id": one})
+        self.command("cut")
+        self.command("preview", {"id": lost})
+        for name in ("cut", "auto"):
+            self.command(name, {"check": True}, "preview_lost")
+        self.assertEqual(self.channel.state["program"], one)
+        self.command("cut")
+        self.assertEqual(self.channel.state["program"], lost)
+        self.assertTrue(wait_for(lambda: self.studio.workers[one].current() is not None))
+        self.command("cut", {"check": True})
+        self.assertEqual(self.channel.state["program"], one)
+        self.command("preview", {"id": two})
+        self.command("source-remove", {"id": lost})
 
     def test_the_schedule_does_what_a_person_would(self):
         one, two = self.ids()
@@ -1784,6 +1818,15 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(len(numbers), len(set(numbers)))
         self.assertEqual(store.Store(second.store.folder).state, second.state)
 
+    def test_a_remote_guest_gets_a_new_link(self):
+        studio = self.studio()
+        studio.command("source-save", {"name": "guest", "kind": "guest"})
+        before = copy.deepcopy(studio.state["sources"][0])
+        studio.restore(studio.make_backup("a-good-password"), "a-good-password")
+        after = studio.state["sources"][0]
+        self.assertNotEqual(after.pop("room"), before.pop("room"))
+        self.assertEqual(after, before)
+
     def test_what_is_refused(self):
         studio = self.studio()
         data, before = studio.make_backup("a-good-password"), copy.deepcopy(studio.state)
@@ -1975,6 +2018,50 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(found(-60, 30), [])                        # it was off at that time
         self.assertEqual(found(5, 0), [])                           # the clock was set back
         self.assertEqual(found(24 * 60 * 7 - 1, 24 * 60 * 7), ["show", "live"])
+
+    def test_everything_happens_once_when_the_clock_changes(self):
+        self.addCleanup(time.tzset)
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Jerusalem"}):
+            time.tzset()
+            def runs(year, month, day, clock, **more):
+                """The local times at which a daily action runs, on this day."""
+                item = {"on": True, "days": list(range(7)), "date": "", "target": "", "action": "record", "time": clock, **more}
+                start = int(time.mktime((year, month, day, 0, 0, 0, 0, 0, -1)) // 60)
+                end = int(time.mktime((year, month, day + 1, 0, 0, 0, 0, 0, -1)) // 60)
+                return [time.strftime("%H:%M %z", time.localtime(minute * 60)) for minute in range(start, end) if schedule.due([item], minute - 1, minute)]
+            self.assertEqual(runs(2027, 3, 26, "02:30"), ["03:00 +0300"])       # this time does not exist that night
+            self.assertEqual(runs(2027, 3, 26, "02:30", days=[], date="2027-03-26"), ["03:00 +0300"])
+            self.assertEqual(runs(2027, 3, 26, "03:00"), ["03:00 +0300"])
+            self.assertEqual(runs(2027, 3, 26, "01:59"), ["01:59 +0200"])
+            self.assertEqual(runs(2027, 10, 31, "01:30"), ["01:30 +0300"])      # this one comes twice
+            self.assertEqual(runs(2027, 10, 31, "02:00"), ["02:00 +0200"])
+            self.assertEqual(runs(2027, 10, 30, "01:30"), ["01:30 +0300"])
+
+    def test_a_failed_write_does_not_end_the_watching(self):
+        with tempfile.TemporaryDirectory() as folder:
+            studio = Studio(folder)
+            studio.start()
+            try:
+                daily = {"on": True, "days": list(range(7)), "date": "", "time": "12:00", "target": ""}
+                studio.command("schedule-save", {**daily, "action": "record"})
+                studio.command("schedule-save", {**daily, "action": "record-stop"})
+                done, both = [], threading.Event()
+                def full(name, *_, **__):
+                    done.append(name)
+                    if len(done) == 2:
+                        both.set()
+                    raise OSError(28, "No space left on device")
+                items = studio.state["channels"][0]["schedule"]
+                with mock.patch.object(studio, "command", full), mock.patch.object(schedule, "due", side_effect=[items] + [[]] * 100), \
+                        self.assertLogs("studio", "ERROR"):
+                    self.assertTrue(both.wait(30))      # the second one had its turn too
+                with mock.patch.object(studio.activity, "settle", side_effect=OSError(5, "Input/output error")) as settle:
+                    end = time.monotonic() + 15
+                    while settle.call_count < 2 and time.monotonic() < end:
+                        time.sleep(0.1)
+                self.assertGreaterEqual(settle.call_count, 2)
+            finally:
+                studio.close()
 
 
 class DiscoverTest(unittest.TestCase):

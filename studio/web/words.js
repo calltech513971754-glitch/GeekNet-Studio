@@ -185,6 +185,17 @@ const WORDS = {
   end_live: ["סיום שידור", "إنهاء البث", "Stop streaming"],
   go_live_question: ["לשדר עכשיו אל {}?", "البث الآن إلى {}؟", "Stream to {} now?"],
   go_live_help: ["מה שמופיע ב-Program יישלח לשם. מי יכול לצפות נקבע בהגדרות השידור בפלטפורמה.", "سيُرسل ما يظهر في Program. من يستطيع المشاهدة يُحدد في إعدادات المنصة.", "Whatever is on Program will be sent there. Who can watch is set on the platform."],
+  go_live_where: ["לאן לשדר עכשיו?", "إلى أين يبدأ البث الآن؟", "Where should the stream go now?"],
+  go_live_lost: ["המצלמה שב-Program מנותקת עכשיו.", "الكاميرا في Program غير متصلة الآن.", "The camera on Program is disconnected now."],
+  choose_destination: ["בוחרים לפחות יעד אחד", "اختاروا وجهة واحدة على الأقل", "Choose at least one destination"],
+  end_live_question: ["לסיים את השידור אל {}?", "إنهاء البث إلى {}؟", "Stop streaming to {}?"],
+  end_live_which: ["איזה שידור לסיים?", "أي بث تريدون إنهاءه؟", "Which stream should end?"],
+  end_live_help: ["הצופים שם יפסיקו לראות מיד. הקלטה שפועלת ממשיכה.", "سيتوقف المشاهدون هناك عن المشاهدة فورًا. يستمر التسجيل الجاري.", "Viewers there stop seeing it at once. A running recording goes on."],
+  preview_lost: ["המצלמה שב-Preview מנותקת", "الكاميرا في Preview غير متصلة", "The camera in Preview is disconnected"],
+  preview_lost_help: ["אין ממנה תמונה עכשיו, והצופים לא יראו אותה. להעביר ל-Program בכל זאת?", "لا توجد منها صورة الآن ولن يراها المشاهدون. النقل إلى Program على أي حال؟", "It has no picture now, and viewers will not see it. Bring it to Program anyway?"],
+  preview_lost_take: ["להעביר בכל זאת", "النقل على أي حال", "Bring it anyway"],
+  no_picture: ["אין תמונה", "لا صورة", "No picture"],
+  place: ["מקום ברשימה: {}", "المكان في القائمة: {}", "Place in the list: {}"],
   recording: ["הקלטה", "التسجيل", "Recording"],
   record_start: ["התחלת הקלטה", "بدء التسجيل", "Start recording"],
   record_stop: ["סיום הקלטה", "إنهاء التسجيل", "Stop recording"],
@@ -406,6 +417,7 @@ const WORDS = {
     "source-added": ["הוספת מצלמה", "إضافة كاميرا", "Added a camera"],
     "source-private": ["שינוי אזורים פרטיים במצלמה", "تعديل المناطق الخاصة في كاميرا", "Changed a camera's private areas"],
     "alerts": ["שינוי התראות לטלפון", "تعديل تنبيهات الهاتف", "Changed phone alerts"],
+    "source-move": ["שינוי מקום המצלמה ברשימה", "تغيير مكان كاميرا في القائمة", "Moved a camera in the list"],
     "source-changed": ["שינוי מצלמה", "تعديل كاميرا", "Changed a camera"],
     "source-remove": ["מחיקת מצלמה", "حذف كاميرا", "Deleted a camera"],
     "scene-added": ["הוספת מסך", "إضافة مشهد", "Added a scene"],
@@ -432,6 +444,7 @@ const WORDS = {
     "record-start": ["התחלת הקלטה", "بدء التسجيل", "Started recording"],
     "record-stop": ["סיום הקלטה", "إنهاء التسجيل", "Stopped recording"],
     "recording-remove": ["מחיקת הקלטה", "حذف تسجيل", "Deleted a recording"],
+    "recording-view": ["צפייה בהקלטה", "مشاهدة تسجيل", "Viewed a recording"],
     "recording-download": ["הורדת הקלטה", "تنزيل تسجيل", "Downloaded a recording"],
     "preview": ["בחירה ל-Preview", "اختيار لـ Preview", "Chose for Preview"],
     "cut": ["העלאה לשידור (CUT)", "نقل إلى البث (CUT)", "Put on air (CUT)"],
@@ -467,6 +480,7 @@ const WORDS = {
     "settings_damaged": ["קובץ ההגדרות היה פגום", "ملف الإعدادات كان تالفًا", "The settings file was damaged"],
   },
   fields: {
+    place: ["מקום ברשימה", "المكان في القائمة", "Place in the list"],
     private_areas: ["אזורים מוסתרים", "المناطق المخفية", "Hidden areas"], private_style: ["אופן ההסתרה", "طريقة الإخفاء", "How they are hidden"],
     alerts_on: ["התראות", "التنبيهات", "Alerts"], alert_address: ["כתובת ההתראות", "عنوان التنبيهات", "Alert address"], alert_seconds: ["שניות עד התראה", "ثوانٍ حتى التنبيه", "Seconds before an alert"],
     alert_cameras: ["על מצלמות", "عن الكاميرات", "About cameras"], alert_streams: ["על שידורים", "عن البث", "About streams"], alert_computer: ["על המחשב והאינטרנט", "عن الحاسوب والإنترنت", "About the computer and internet"],
@@ -603,6 +617,16 @@ const WORDS = {
 const LANGUAGES = { he: "עברית", ar: "العربية", en: "English" };
 // Newest first. Each change: [Hebrew, Arabic, English]
 const NEWS = [
+  { version: "0.14.0", date: "2026-12-24", changes: [
+    ["במסך ההפקה: שלט גדול שמראה אם משדרים, וכפתורים להתחלה ולסיום של שידור והקלטה", "في شاشة الإنتاج: لافتة كبيرة تبيّن إن كان هناك بث، وأزرار لبدء البث والتسجيل وإنهائهما", "On the Production screen: a large sign that shows whether you are streaming, and buttons to start and stop streaming and recording"],
+    ["האולפן שואל לפני סיום שידור, ולפני שמצלמה מנותקת עולה ל-Program", "يسأل الاستوديو قبل إنهاء البث، وقبل نقل كاميرا غير متصلة إلى Program", "The studio asks before a stream ends, and before a disconnected camera goes to Program"],
+    ["בטאבלט ובטלפון רשימת המצלמות נמצאת מיד מתחת ל-CUT, והסרגל התחתון כבר לא מסתיר כפתורים", "على الجهاز اللوحي والهاتف تظهر قائمة الكاميرات مباشرة تحت CUT، ولم يعد الشريط السفلي يخفي الأزرار", "On a tablet or phone the camera list is right under CUT, and the dock no longer hides buttons"],
+    ["קובעים את סדר המצלמות במסך מקורות. המקשים 1 עד 9 עובדים גם אחרי לחיצה בעכבר", "يُحدَّد ترتيب الكاميرات في شاشة المصادر. تعمل المفاتيح 1 إلى 9 أيضًا بعد النقر بالفأرة", "Set the order of the cameras on the Sources screen. The keys 1 to 9 also work after a mouse click"],
+    ["פרטיות: צפייה בהקלטה נרשמת בדיווחים, ובערוץ חדש שמות המצלמות לא מוצגים לצופים עד שמפעילים אותם", "الخصوصية: تُسجَّل مشاهدة التسجيلات في التقارير، وفي قناة جديدة لا تظهر أسماء الكاميرات للمشاهدين حتى تشغيلها", "Privacy: viewing a recording appears in the reports, and on a new channel viewers do not see camera names until you turn them on"],
+    ["תוקן: בלילות של החלפת השעון כל פעולה בלוח השידורים מתבצעת פעם אחת", "تم الإصلاح: في ليالي تغيير الساعة يُنفَّذ كل إجراء في جدول البث مرة واحدة", "Fixed: on the nights when the clock changes, everything in the schedule happens once"],
+    ["תוקן: שחזור מגיבוי עובד גם כשיש באולפן אורח מרחוק. אחרי השחזור האורח מקבל קישור חדש", "تم الإصلاح: الاستعادة من نسخة احتياطية تعمل أيضًا عندما يكون في الاستوديو ضيف عن بُعد. بعد الاستعادة يحصل الضيف على رابط جديد", "Fixed: restoring a backup also works when the studio has a remote guest. After it, the guest gets a new link"],
+    ["תוקן: לוח השידורים וההתראות לטלפון ממשיכים לעבוד גם אחרי תקלה רגעית בדיסק", "تم الإصلاح: يستمر جدول البث وتنبيهات الهاتف في العمل حتى بعد عطل مؤقت في القرص", "Fixed: the schedule and the phone alerts keep working after a momentary disk fault"],
+  ] },
   { version: "0.13.0", date: "2026-12-23", changes: [
     ["אורח מרחוק: שולחים קישור, האורח פותח אותו בדפדפן, והמפיק מאשר את הכניסה. הוא מופיע כמו מצלמה, ורואה ושומע את השידור", "ضيف عن بُعد: يُرسل رابط يفتحه الضيف في المتصفح ويوافق المنتج على دخوله. يظهر ككاميرا ويرى البث ويسمعه", "Remote guest: send a link, the guest opens it in a browser, and the producer lets them in. They appear like a camera, and see and hear the broadcast"],
     ["צוות התמיכה רואה שהאולפן מחובר, את הגרסה ואת סוגי התקלות, בלי תמונות ושמות. אפשר לכבות בהגדרות, תחת אודות", "يرى فريق الدعم أن الاستوديو متصل وإصداره وأنواع الأعطال، دون صور أو أسماء. يمكن إيقاف ذلك في الإعدادات ضمن حول", "The support team sees that the studio is connected, its version and the kinds of faults, without pictures or names. It can be turned off in Settings, under About"],
