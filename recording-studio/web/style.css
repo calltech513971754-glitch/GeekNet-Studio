@@ -356,6 +356,7 @@ input.bank { width: 5rem; }
 .sounds button[aria-pressed=true] { font-weight: 700; }
 .quarters { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; direction: ltr; }
 .quarters button { padding: 0; min-width: 0; font-size: .82rem; }
+[dir=rtl] .quarters button { direction: rtl; }
 .band { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px 28px; }
 .big { min-height: 3.4rem; min-width: 4rem; }
 .parts { display: flex; flex-wrap: wrap; gap: 6px; direction: ltr; }

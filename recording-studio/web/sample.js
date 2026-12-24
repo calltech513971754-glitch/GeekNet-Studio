@@ -35,10 +35,11 @@ async function askSound(path, body) {
   throw new Error(problem((await response.json().catch(() => ({}))).error ?? "internal"));
 }
 
-/** "Oud C4" is followed by "Oud C4 2" and "Oud C4 3". The name of a note is not a number of its own. */
+/** "Oud" is followed by "Oud 2" and "Oud 3". In "Sol 3" the number is the note, unless there is a "Sol" as well. */
 function nextName(name) {
-  do name = (/\s\d+$/.test(name) ? name.replace(/\d+$/, (number) => Number(number) + 1) : `${name} 2`).slice(-100); while (library?.items.some((item) => item.about.name === name));
-  return name;
+  const taken = (name) => library?.items.some((item) => item.about.name === name), [, before, number] = /^(.*\S) (\d+)$/.exec(name) ?? [];
+  const [stem, last] = taken(before) ? [before, Number(number)] : [name, 1];
+  for (let next = last + 1; ; next += 1) { const found = `${stem} ${next}`.slice(-100); if (!taken(found)) return found; }
 }
 
 /** Opens a sound, or goes on with the one that was open. into: gets what is made of it, when an instrument asked. */

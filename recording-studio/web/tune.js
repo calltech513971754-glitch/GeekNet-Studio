@@ -453,7 +453,7 @@ function drawTune() {
   for (const clip of track.clips) if (tunes.get(clip.take)?.curve) drawVoice(context, tunes.get(clip.take), clip, { up, across, degrees, tall, height, width });
   // The names stand at the edge where people begin to read, over everything else.
   context.font = `600 ${letters}px Heebo, sans-serif`;
-  context.textAlign = rtl ? "right" : "left";
+  [context.textAlign, context.direction] = rtl ? ["right", "rtl"] : ["left", "ltr"];
   let free = Infinity;
   for (const { y, name, root, half } of lines.sort((first, second) => second.y - first.y)) {
     if (half || free - y < letters + 3 || y < letters / 2) continue;

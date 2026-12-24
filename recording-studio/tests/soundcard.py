@@ -203,9 +203,10 @@ def places(client, rate=RATE):
 
 
 def choose(client, input, output, buffer):
+    refused = codes(client).count("refused")
     client.do("card", input=input, output=output, buffer=buffer)
     card = client.until(lambda state: (state["whole"]["card"] or {}).get("output") == output and state["whole"]["card"]["buffer"] == buffer and state["whole"]["card"], 20, "the card")
-    assert client.whole()["cards"] and codes(client).count("refused") == 0, codes(client)
+    assert client.whole()["cards"] and codes(client).count("refused") == refused, codes(client)
     return card
 
 
