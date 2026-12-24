@@ -1,0 +1,207 @@
+"use strict";
+// The KORG: what is connected, backups of its data with their check sums, new sets made of banks, and what is
+// known about every model. The original backups are never changed.
+
+let korg = null;                 // {sets, models, styles}
+let korgSection = "connection";
+let setOpen = null;              // the set whose files are shown
+let setsAbout = {};              // id → its files
+let plan = { name: "", model: "pa4x", base: "", pieces: [] };
+let planned = null;              // what the new set would hold
+let compared = null;
+
+const modelName = (id) => korg?.models.find((model) => model.id === id)?.name ?? t("model_unknown");
+async function readKorg() {
+  try { korg = await ask("korg"); korgStyles = korg.styles; } catch (error) { toast(error.message); }
+  refresh();
+}
+async function korgDo(what, more = {}) { return ask("korg", { do: what, ...more }); }
+
+function korgPage() {
+  readKorg();
+  const sections = { connection: korgConnection, sets: korgSets, build: korgBuild, styles: korgRhythms, models: korgModels, links: korgLinks };
+  return [pageHead(t("page_korg")), h("div", { className: "page-body" }, h("div", { className: "settings" },
+    h("nav", { className: "sections", "aria-label": t("page_korg") }, Object.keys(sections).map((name) => h("button", { type: "button", "aria-current": String(name === korgSection), onclick: () => { korgSection = name; draw(); } }, t(`korg_${name}`)))),
+    h("div", { className: "part" }, sections[korgSection]())))];
+}
+
+// ---------------------------------------------------------------- over the cable
+
+const hexes = (bytes) => bytes.map((byte) => byte.toString(16).toUpperCase().padStart(2, "0")).join(" ");
+/** KORG's own number is 42 hex; the numbers after it say which instrument answered. */
+function identity(bytes) {
+  if (bytes[0] !== 0xF0 || bytes[1] !== 0x7E || bytes[3] !== 0x06 || bytes[4] !== 0x02) return null;
+  if (bytes[5] !== 0x42) return t("korg_other_maker");
+  return t("korg_answered", `${hexes(bytes.slice(6, 10))} · ${bytes.slice(10, 14).reverse().join(".")}`);
+}
+
+function korgConnection() {
+  const may = is("engineer"), send = (more) => act("korg", { ask: more });
+  const number = (name, label, value, min, max) => field(label, h("input", { type: "number", className: "ltr", name, min, max, value, required: true }));
+  return [h("h2", {}, t("korg_connection")), h("p", {}, t("korg_connect_help")), part("div", "card", () => [whole.midi, whole.wires, me.role], () => {
+    const { wires } = whole, ports = (list, own) => [["", t("midi_none")], ...[...new Set([...(list ?? []), ...(own ? [own] : [])])].map((name) => [name, name])];
+    const set = (change) => act("wires", { wires: { ...wires, ...change } }), lamp = (on) => h("span", { className: `lamp ${on ? "good" : "wait"}` }, t(on ? "midi_connected" : "midi_away"));
+    return [h("div", { className: "columns" },
+      field(t("korg_from"), choice(t("korg_from"), ports(whole.midi?.inputs, wires.korg_in), wires.korg_in ?? "", (value) => set({ korg_in: value || null }), { disabled: !may }), wires.korg_in && lamp(whole.midi?.korg?.[0])),
+      field(t("korg_to"), choice(t("korg_to"), ports(whole.midi?.outputs, wires.korg_out), wires.korg_out ?? "", (value) => set({ korg_out: value || null }), { disabled: !may }), wires.korg_out && lamp(whole.midi?.korg?.[1]))),
+      !(whole.midi?.inputs?.length || whole.midi?.outputs?.length) && h("p", { className: "muted" }, t("midi_nothing")),
+      check(t("korg_clock"), wires.clock, (clock) => set({ clock }), { disabled: !may }), h("p", { className: "muted" }, t("korg_clock_help"))];
+  }),
+  may && part("div", "card", () => Boolean(whole.wires.korg_out), () => [h("h3", {}, t("korg_remote")), h("div", { className: "actions" }, button(t("korg_who"), () => send({ what: "who" }), "", { symbol: "search" }), button(t("korg_start"), () => send({ what: "start" }), "", { symbol: "play" }), button(t("korg_stop"), () => send({ what: "stop" }), "", { symbol: "stop" }), button(t("korg_quiet"), () => send({ what: "quiet" }))),
+    form([h("p", { className: "muted" }, t("korg_choose_help")), h("div", { className: "columns" }, number("channel", t("midi_channel"), 1, 1, 16), number("high", "Bank MSB (CC 0)", 0, 0, 127), number("low", "Bank LSB (CC 32)", 0, 0, 127), number("program", "Program", 0, 0, 127))], t("korg_choose"),
+      async (data) => { await ask("do", { do: "korg", ask: { what: "choose", ...Object.fromEntries(["channel", "high", "low", "program"].map((name) => [name, Number(data.get(name))])) } }); })]),
+  h("h3", {}, t("korg_said")), part("ul", "list", () => whole.korg, () => whole.korg.length ? [...whole.korg].reverse().map((line) => h("li", {}, h("div", { className: "what" }, identity(line.bytes) && h("b", {}, identity(line.bytes)), ltr(hexes(line.bytes))), h("span", { className: "muted" }, date(line.time)))) : h("li", { className: "empty" }, t("korg_silent"))),
+  h("p", { className: "muted" }, t("korg_real"))];
+}
+
+// ---------------------------------------------------------------- backups
+
+function korgSets() {
+  const folder = h("input", { type: "file", webkitdirectory: true, multiple: true, hidden: true, onchange: () => { const files = [...folder.files]; folder.value = ""; bringSets(files); } });
+  const zip = h("input", { type: "file", accept: ".zip", hidden: true, onchange: () => { const [file] = zip.files; zip.value = ""; if (file) bringZip(file); } });
+  const may = is("engineer");
+  return [h("div", { className: "toolbar" }, h("h2", {}, t("korg_sets")), may && [button(t("set_add_folder"), () => folder.click(), "main", { symbol: "upload" }), button(t("set_add_zip"), () => zip.click(), "", { symbol: "upload" })], folder, zip),
+    h("p", {}, t("sets_help")),
+    part("div", "part", () => [korg?.sets, setOpen, setsAbout[setOpen], compared, me.role], () => {
+      if (!korg) return h("p", { className: "empty" }, t("loading"));
+      if (!korg.sets.length) return h("p", { className: "empty" }, t("no_sets"));
+      return h("ul", { className: "list" }, korg.sets.map((set) => h("li", { className: setOpen === set.id ? "now" : "" }, h("div", { className: "what" }, h("b", {}, h("bdi", {}, set.name)),
+        h("span", { className: "muted" }, set.model ? modelName(set.model) : t("model_unknown"), " · ", t("files_count", set.count ?? set.files?.length ?? 0), " · ", ltr(size(set.size ?? 0)), " · ", date(set.created), set.kind === "made" && [" · ", t("set_made")]),
+        set.note && h("span", {}, h("bdi", {}, set.note)), set.checked && h("span", { className: set.checked[1] ? "muted" : "error" }, t(set.checked[1] ? "set_same" : "set_changed", date(set.checked[0])))),
+        button(t(setOpen === set.id ? "set_close" : "set_show"), () => openSet(setOpen === set.id ? null : set.id), "small"),
+        is("musician") && button(t("set_verify"), async () => { try { const { changed } = await korgDo("verify", { id: set.id }); toast(changed.length ? t("set_files_changed", changed.join(", ")) : t("set_all_same")); readKorg(); } catch (error) { toast(error.message); } }, "small", { symbol: "verify" }),
+        may && h("a", { className: "button small", href: `/api/korg/${set.id}/zip`, download: "" }, icon("download"), "ZIP"),
+        may && small("edit", t("set_edit"), () => editSet(set), "small quiet"),
+        is("admin") && small("remove", t("set_remove"), () => confirmed(t("set_remove_question", set.name), t("set_remove_help"), t("set_remove"), async () => { try { await korgDo("remove", { id: set.id }); } catch (error) { toast(error.message); } readKorg(); }), "small quiet"),
+        setOpen === set.id && setsAbout[set.id] && h("div", { className: "scroll-x wide" }, filesTable(setsAbout[set.id].files)))));
+    }),
+    part("div", "part", () => [korg?.sets.map((set) => [set.id, set.name]), compared], () => korg?.sets.length > 1 && [h("h3", {}, t("sets_compare")), form(h("div", { className: "columns" }, ["one", "two"].map((name, index) =>
+      field(t(`compare_${name}`), h("select", { name }, options(korg.sets.map((set) => [set.id, set.name]), korg.sets[index].id))))), t("sets_compare"), async (data) => { compared = await korgDo("compare", { one: data.get("one"), two: data.get("two") }); refresh(); }),
+      compared && h("div", { className: "card" }, h("p", {}, t("compare_same", compared.same)), [["first", compared.first], ["second", compared.second], ["different", compared.different.map((file) => file.path)]].map(([name, files]) =>
+        files.length > 0 && h("div", {}, h("b", {}, t(`compare_${name}`)), h("ul", {}, files.map((path) => h("li", {}, ltr(path)))))))])];
+}
+
+/** What a folder of a set holds, in the words of the instrument. */
+const FOLDERS = ["STYLE", "SOUND", "PERFORM", "PAD", "SONGBOOK", "GLOBAL", "PCM", "SONG", "KEYBOARDSET", "MULTISMP", "SAMPLES"];
+function filesTable(files, more) {
+  const groups = Map.groupBy ? Map.groupBy(files, (file) => file.path.includes("/") ? file.path.split("/")[0].toUpperCase() : "") : files.reduce((all, file) => all.set(file.path.split("/")[0].toUpperCase(), [...(all.get(file.path.split("/")[0].toUpperCase()) ?? []), file]), new Map());
+  return h("table", { className: "data" }, h("tbody", {}, [...groups].flatMap(([folder, list]) => [h("tr", {}, h("th", { scope: "rowgroup", colSpan: more ? 3 : 2 }, FOLDERS.includes(folder) ? t(`folder_${folder}`) : "", " ", ltr(folder))),
+    ...list.map((file) => h("tr", {}, h("td", {}, ltr(file.path.split("/").slice(1).join("/") || file.path), factoryBank(file.path) && h("span", { className: "muted" }, ` · ${t("factory")}`)), h("td", { className: "size" }, size(file.size)), more && h("td", {}, more(file))))])));
+}
+const factoryBank = (path) => /^(STYLE|PAD)\/BANK\d+\./i.test(path);
+
+async function openSet(id) {
+  setOpen = id;
+  if (id && !setsAbout[id]) { try { setsAbout[id] = await ask(`korg/${id}`); } catch (error) { toast(error.message); } }
+  refresh();
+}
+
+const modelChoice = (name, selected, all = false) => h("select", { name }, options([...(all ? [] : [["", t("model_unknown")]]), ...korg.models.filter((model) => !all || model.set === "SET").map((model) => [model.id, model.name])], selected));
+function editSet(set) {
+  const box = dialog(t("set_edit"), form([field(t("set_name"), h("input", { name: "name", required: true, maxLength: 100, value: set.name })), field(t("model"), modelChoice("model", set.model)), field(t("set_note"), h("textarea", { name: "note", rows: 3, maxLength: 1000, value: set.note }))],
+    t("save"), async (data) => { await korgDo("edit", { id: set.id, name: data.get("name"), model: data.get("model"), note: data.get("note") }); box.close(); readKorg(); }));
+}
+
+/** Asks once for the model, because the files do not say it. */
+function askModel(title) {
+  return new Promise((resolve) => {
+    let answer = null;
+    const box = dialog(title, form([h("p", {}, t("set_model_help")), field(t("model"), modelChoice("model", "pa4x"))], t("set_add"), async (data) => { answer = data.get("model"); box.close(); }));
+    box.addEventListener("close", () => resolve(answer));
+  });
+}
+
+async function sendFile(address, file) {
+  const response = await fetch(address, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
+  const data = await response.json();
+  if (!response.ok) throw new Error(problem(data.error));
+  return data;
+}
+
+/** A folder with one set or with several: each .SET folder becomes a backup of its own. */
+async function bringSets(files) {
+  const sets = new Map();
+  for (const file of files) {
+    const path = file.webkitRelativePath.split("/"), place = path.findIndex((name) => /\.(SET|KST)$/i.test(name));
+    const name = path[place < 0 ? 0 : place], inside = path.slice((place < 0 ? 0 : place) + 1).join("/");
+    if (!inside || /(^|\/)(\.|Thumbs\.db|desktop\.ini)/i.test(inside)) continue;
+    const key = path.slice(0, (place < 0 ? 0 : place) + 1).join("/");
+    if (!sets.has(key)) sets.set(key, { name, files: [] });
+    sets.get(key).files.push([inside, file]);
+  }
+  if (!sets.size) return toast(problem("empty_set"));
+  const model = await askModel(t("sets_adding", sets.size));
+  if (model === null) return;
+  for (const set of sets.values()) {
+    let id;
+    try {
+      ({ id } = await korgDo("begin"));
+      let done = 0;
+      for (const [path, file] of set.files) { await sendFile(`/api/korg-file?${new URLSearchParams({ id, path })}`, file); done += 1; toast(`${set.name}: ${done} / ${set.files.length}`); }
+      await korgDo("finish", { id, name: set.name, model });
+      toast(t("set_added", set.name));
+    } catch (error) { toast(`${set.name}: ${error.message}`); if (id) korgDo("drop", { id }).catch(() => {}); }
+  }
+  readKorg();
+}
+async function bringZip(file) {
+  const model = await askModel(file.name);
+  if (model === null) return;
+  toast(t("import_works", file.name));
+  try { await sendFile(`/api/korg-zip?${new URLSearchParams({ name: file.name, model })}`, file); toast(t("set_added", file.name)); } catch (error) { toast(error.message); }
+  readKorg();
+}
+
+// ---------------------------------------------------------------- a new set out of banks
+
+function korgBuild() {
+  const change = (more) => { plan = { ...plan, ...more }; planned = null; refresh(); };
+  const body = () => ({ ...plan, base: plan.base || null, pieces: plan.pieces.map(({ set, path, to }) => ({ set, path, to })) });
+  return [h("h2", {}, t("korg_build")), h("p", {}, t("build_help")), part("div", "part", () => [korg?.sets.map((set) => [set.id, set.name]), plan, setsAbout, planned, me.role], () => {
+    if (!korg) return h("p", { className: "empty" }, t("loading"));
+    if (!korg.sets.length) return h("p", { className: "empty" }, t("no_sets"));
+    const from = plan.source ?? korg.sets[0].id;
+    if (!setsAbout[from]) ask(`korg/${from}`).then((about) => { setsAbout = { ...setsAbout, [from]: about }; refresh(); }).catch((error) => toast(error.message));
+    const chosenFile = (file) => plan.pieces.find((piece) => piece.set === from && piece.path === file.path);
+    return [h("div", { className: "card" }, h("div", { className: "columns" },
+      field(t("set_name"), h("input", { value: plan.name, maxLength: 100, onchange: (event) => change({ name: event.target.value }) })),
+      field(t("build_model"), choice(t("build_model"), korg.models.filter((model) => model.set === "SET").map((model) => [model.id, model.name]), plan.model, (model) => change({ model }))),
+      field(t("build_base"), choice(t("build_base"), [["", t("build_empty")], ...korg.sets.map((set) => [set.id, set.name])], plan.base, (base) => change({ base })), t("build_base_help")))),
+      h("h3", {}, t("build_pieces")), field(t("build_from"), choice(t("build_from"), korg.sets.map((set) => [set.id, set.name]), from, (source) => change({ source }))),
+      setsAbout[from] && h("div", { className: "list scroll-x" }, filesTable(setsAbout[from].files, (file) => {
+        if (factoryBank(file.path)) return h("span", { className: "muted" }, t("factory_not_copied"));
+        const piece = chosenFile(file), bank = file.path.match(/^(.*?)(\d+)(\.[^.]+)$/);
+        return h("div", { className: "toolbar" }, check(t("build_take"), Boolean(piece), (on) => change({ pieces: on ? [...plan.pieces, { set: from, path: file.path, to: file.path }] : plan.pieces.filter((other) => other !== piece) })),
+          piece && bank && h("label", { className: "toolbar" }, t("build_to"), h("input", { type: "number", className: "ltr bank", min: 1, max: 40, value: Number(piece.to.match(/(\d+)\.[^.]+$/)[1]), onchange: (event) => {
+            const number = Math.min(40, Math.max(1, Math.round(Number(event.target.value)) || 1));
+            change({ pieces: plan.pieces.map((other) => other === piece ? { ...piece, to: `${bank[1]}${String(number).padStart(bank[2].length, "0")}${bank[3]}` } : other) });
+          } })));
+      })),
+      h("div", { className: "toolbar" }, h("span", {}, t("build_chosen", plan.pieces.length)), h("span", { className: "space" }), plan.pieces.length > 0 && button(t("build_clear"), () => change({ pieces: [] }), "quiet"),
+        button(t("build_preview"), async () => { try { planned = await korgDo("preview", { plan: { ...body(), name: plan.name || "SET" } }); refresh(); } catch (error) { toast(error.message); } }, "main", { symbol: "search", disabled: !plan.pieces.length && !plan.base })),
+      planned && h("div", { className: "card" }, h("h3", {}, t("build_result")), h("p", {}, t("files_count", planned.count), " · ", ltr(size(planned.size))),
+        [["added", planned.added.map((item) => item.path)], ["replaced", planned.replaced.map((item) => item.path)], ["left_out", planned.left_out]].map(([name, files]) => files.length > 0 && h("div", {}, h("b", { className: name === "replaced" ? "error" : "" }, t(`build_${name}`)), h("ul", {}, files.map((path) => h("li", {}, ltr(path)))))),
+        planned.notes.map((note) => h("p", {}, korgNote(note, plan.model))),
+        is("engineer") && form(planned.replaced.length > 0 && h("label", { className: "check" }, h("input", { type: "checkbox", name: "replace", required: true }), t("build_replace")), t("build_make"), async () => {
+          if (!plan.name.trim()) throw new Error(t("build_name_first"));
+          await korgDo("make", { plan: { ...body(), replace: planned.replaced.length > 0 } });
+          [plan, planned, korgSection] = [{ ...plan, name: "", pieces: [] }, null, "sets"];
+          toast(t("build_made"));
+          draw();
+        }))];
+  })];
+}
+const korgNote = (note, model) => [t(`korg_note_${note.code}`, note.set ?? modelName(model)), note.files?.length > 0 && note.files.length < 30 && h("span", { className: "muted" }, " ", ltr(note.files.join(", ")))];
+
+// ---------------------------------------------------------------- rhythms, models and links
+
+const korgRhythms = () => [h("h2", {}, t("korg_styles")), h("p", {}, t("korg_styles_help")),
+  part("ul", "list", () => [korgStyles.length, whole.styles], () => allStyles().map((style) => h("li", {}, h("div", { className: "what" }, h("b", {}, h("bdi", {}, styleName(style))), h("span", { className: "muted" }, ltr(`${style.beats} × ${style.steps} · ${style.tempo} BPM`))), is("musician") && button(t("rhythm_korg"), () => saveRhythm(style), "small", { symbol: "download" })))),
+  h("h3", {}, t("korg_import_title")), h("ol", {}, t("korg_import_steps").split("\n").map((line) => h("li", {}, line))), h("p", { className: "muted" }, t("korg_import_models"))];
+
+const korgModels = () => [h("h2", {}, t("korg_models")), h("p", {}, t("korg_models_help")),
+  part("div", "list scroll-x", () => korg?.models, () => h("table", { className: "data" }, h("thead", {}, h("tr", {}, ["model", "model_format", "model_backup", "model_build", "model_rhythm", "model_real"].map((name) => h("th", { scope: "col" }, t(name))))),
+    h("tbody", {}, (korg?.models ?? []).map((model) => h("tr", {}, h("td", {}, h("b", {}, ltr(model.name))), h("td", {}, ltr(model.set)), h("td", {}, t("model_yes")), h("td", {}, t(model.set !== "SET" ? "model_no" : model.manual ? "model_manual" : "model_no_manual")), h("td", {}, t(model.import ? "model_manual" : "model_no_manual")), h("td", {}, h("span", { className: `lamp ${model.tested ? "good" : "wait"}` }, t(model.tested ? "model_tested" : "model_not_tested"))))))))];
+
+const LINKS = [["https://www.korg.com/us/features/arrangers/bonusware/", "link_bonusware"], ["https://www.korg.com/us/support/download/", "link_support"], ["https://shop.korg.com/PA", "link_shop"], ["https://www.korg.com/us/products/synthesizers/pa5x/", "link_pa5x"]];
+const korgLinks = () => [h("h2", {}, t("korg_links")), h("p", {}, t("links_help")), h("ul", { className: "list" }, LINKS.map(([address, name]) => h("li", {}, h("div", { className: "what" }, h("b", {}, t(name)), ltr(address.replace("https://", ""))), h("a", { className: "button small", href: address, target: "_blank", rel: "noopener noreferrer" }, icon("link"), t("link_open")))))];

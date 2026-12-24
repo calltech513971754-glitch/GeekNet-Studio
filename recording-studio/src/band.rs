@@ -485,7 +485,7 @@ struct Drum {
     again: &'static [f32],
 }
 
-pub const DRUMS: [&str; 8] = ["dum", "tek", "ka", "slap", "riq", "shake", "kick", "clap"];
+/// In this order: dum, tek, ka, slap, riq, shaker, kick and clap.
 static DRUM_KINDS: [Drum; 8] = [
     Drum { level: 0.85, pan: 0.0, seconds: 0.6, tones: &[(150.0, 88.0, 1.0, 0.16), (300.0, 205.0, 0.25, 0.05)], noise: Some((300.0, 2500.0, 0.14, 0.008)), again: &[0.0] },
     Drum { level: 0.55, pan: 0.1, seconds: 0.25, tones: &[(960.0, 930.0, 0.4, 0.028), (1880.0, 1850.0, 0.42, 0.02), (3060.0, 3020.0, 0.25, 0.014)], noise: Some((2200.0, 9000.0, 0.6, 0.016)), again: &[0.0] },
@@ -526,31 +526,6 @@ fn drum(recipe: &Drum, seed: u32, rate: f32) -> Vec<f32> {
     }
     result
 }
-
-// ---------------------------------------------------------------- scales
-
-pub struct Scale {
-    pub id: &'static str,
-    pub root: u8,             // where players usually start it
-    pub steps: &'static [u8], // its notes, from the root
-    pub low: &'static [u8],   // which of them are a quarter tone lower than on a piano
-}
-
-pub const SCALES: [Scale; 13] = [
-    Scale { id: "rast", root: 0, steps: &[0, 2, 4, 5, 7, 9, 11], low: &[4, 11] },
-    Scale { id: "bayati", root: 2, steps: &[0, 2, 3, 5, 7, 8, 10], low: &[2] },
-    Scale { id: "sikah", root: 4, steps: &[0, 1, 3, 5, 7, 8, 10], low: &[0, 7] },
-    Scale { id: "huzam", root: 4, steps: &[0, 1, 3, 4, 7, 8, 10], low: &[0] },
-    Scale { id: "saba", root: 2, steps: &[0, 2, 3, 4, 7, 8, 10], low: &[2] },
-    Scale { id: "hijaz", root: 2, steps: &[0, 1, 4, 5, 7, 8, 10], low: &[] },
-    Scale { id: "hijazkar", root: 0, steps: &[0, 1, 4, 5, 7, 8, 11], low: &[] },
-    Scale { id: "nahawand", root: 0, steps: &[0, 2, 3, 5, 7, 8, 10], low: &[] },
-    Scale { id: "kurd", root: 2, steps: &[0, 1, 3, 5, 7, 8, 10], low: &[] },
-    Scale { id: "nikriz", root: 0, steps: &[0, 2, 3, 6, 7, 9, 10], low: &[] },
-    Scale { id: "ajam", root: 0, steps: &[0, 2, 4, 5, 7, 9, 11], low: &[] },
-    Scale { id: "jiharkah", root: 5, steps: &[0, 2, 4, 5, 7, 9, 10], low: &[] },
-    Scale { id: "piano", root: 0, steps: &[], low: &[] },
-];
 
 // ---------------------------------------------------------------- chords
 

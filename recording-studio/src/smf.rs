@@ -191,21 +191,6 @@ fn varying(number: u32, into: &mut Vec<u8>) {
     into.push((number & 0x7F) as u8);
 }
 
-/// What somebody played, with its places in beats.
-pub fn performance(notes: &[(f64, f64, u8, u8)], tempo: f64, beats: u32) -> Vec<u8> {
-    let mut track = Track::default();
-    track.meta(0, 0, 0x51, &tempo_bytes(tempo));
-    track.meta(0, 0, 0x58, &[beats.clamp(1, 32) as u8, 2, 24, 8]);
-    let tick = |beat: f64| (beat.max(0.0) * DIVISION as f64).round().min(2e8) as u32;
-    let mut end = 0;
-    for (from, to, key, strength) in notes {
-        let note = Note { at: tick(*from), channel: 1, key: *key & 127, strength: (*strength).clamp(1, 127), length: tick(*to).saturating_sub(tick(*from)).max(1) };
-        end = end.max(note.at + note.length);
-        track.note(note);
-    }
-    track.file(end)
-}
-
 fn tempo_bytes(tempo: f64) -> [u8; 3] {
     let bytes = ((60e6 / tempo.clamp(10.0, 500.0)).round() as u32).to_be_bytes();
     [bytes[1], bytes[2], bytes[3]]
@@ -443,12 +428,5 @@ mod tests {
             let _ = to_style(&broken, "x");
         }
         assert!(read(b"").is_err() && read(b"RIFF1234").is_err());
-    }
-
-    #[test]
-    fn what_was_played_is_written_with_its_places() {
-        let midi = read(&performance(&[(1.0, 1.5, 60, 100), (2.0, 4.0, 64, 0)], 90.0, 3)).unwrap();
-        assert!((midi.tempo.unwrap() - 90.0).abs() < 0.001 && midi.meter == Some((3, 4)));
-        assert_eq!(midi.notes, [Note { at: 480, channel: 1, key: 60, strength: 100, length: 240 }, Note { at: 960, channel: 1, key: 64, strength: 1, length: 960 }]);
     }
 }

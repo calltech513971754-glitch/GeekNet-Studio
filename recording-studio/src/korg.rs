@@ -34,7 +34,7 @@ const fn model(id: &'static str, name: &'static str, set: &'static str, manual: 
     Model { id, name, set, manual, import }
 }
 
-pub const MODELS: [Model; 24] = [
+pub const MODELS: [Model; 26] = [
     model("pa5x", "Pa5X", "KST", false, false),
     model("pa4x", "Pa4X", "SET", true, true),
     model("pa4x-oriental", "Pa4X Oriental", "SET", true, true),
@@ -59,6 +59,8 @@ pub const MODELS: [Model; 24] = [
     model("pa80", "Pa80", "SET", false, false),
     model("pa60", "Pa60", "SET", false, false),
     model("pa50", "Pa50 / Pa50SD", "SET", false, false),
+    model("microarranger", "microARRANGER", "SET", false, false),
+    model("liverpool", "Liverpool", "SET", false, false),
 ];
 
 pub fn models() -> Vec<Value> {
@@ -602,7 +604,7 @@ fn advise(files: &[Entry], from: &str, target: &str) -> Answer<Vec<Value>> {
                 if has("GLOBAL") {
                     tell("global_not_loaded", vec![]);
                 }
-                if ["pa80", "pa60", "pa50"].contains(&source) {
+                if ["pa80", "pa60", "pa50", "microarranger", "liverpool"].contains(&source) {
                     tell("programs_apart", vec![]);
                 }
             }

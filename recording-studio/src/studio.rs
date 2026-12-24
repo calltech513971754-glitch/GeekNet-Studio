@@ -4,6 +4,7 @@
 //! on the disk within a moment. A recording is written down before it starts, so that it is found again after a
 //! crash or a power cut.
 
+use crate::band::Style;
 use crate::card::Found;
 use crate::disk::{now, private_folder, random, read_json, write_json};
 use crate::engine::{Ask, Keys, Line, Reel, Route, Song, Touch};
@@ -41,6 +42,7 @@ pub struct Settings {
     pub presets: Vec<Preset>,
     pub keys: Keys,
     pub wires: midi::Wish,
+    pub styles: Vec<Style>, // rhythms that people made
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -137,9 +139,12 @@ pub enum Act {
     // the keys, the band and what is plugged in
     Keys { keys: Box<Keys> },
     Wires { wires: midi::Wish },
+    KeepStyle { style: Box<Style> },
+    RemoveStyle { id: String },
     Korg { ask: Remote },
     // export
     Export { stems: bool, format: String, peak: Option<f32> },
+    CancelExport,
     RemoveExport { file: String },
 }
 
@@ -192,7 +197,7 @@ impl Act {
 
     pub fn role(&self) -> Role {
         match self {
-            Act::Play { .. } | Act::Record { .. } | Act::Stop | Act::Desk { .. } | Act::Open { .. } | Act::Keys { .. } => Role::Musician,
+            Act::Play { .. } | Act::Record { .. } | Act::Stop | Act::Desk { .. } | Act::Open { .. } | Act::Keys { .. } | Act::KeepStyle { .. } => Role::Musician,
             Act::Discard { .. } | Act::Card { .. } => Role::Admin,
             _ => Role::Engineer,
         }
@@ -378,7 +383,7 @@ impl Studio {
             let current = self.current.as_ref().map(|current| {
                 json!({"id": current.id, "project": current.project, "length": current.project.length(), "undo": current.undo.len(), "redo": current.redo.len()})
             });
-            state["whole"] = json!({"current": current, "desk": self.desk, "cards": self.cards, "card": self.card, "wanted": {"input": self.settings.input, "output": self.settings.output, "buffer": self.settings.buffer}, "presets": self.settings.presets, "keys": self.settings.keys, "wires": self.settings.wires, "midi": self.midi, "korg": self.korg, "notes": self.notes});
+            state["whole"] = json!({"current": current, "desk": self.desk, "cards": self.cards, "card": self.card, "wanted": {"input": self.settings.input, "output": self.settings.output, "buffer": self.settings.buffer}, "presets": self.settings.presets, "keys": self.settings.keys, "wires": self.settings.wires, "styles": self.settings.styles, "midi": self.midi, "korg": self.korg, "notes": self.notes});
         }
         state
     }
@@ -1003,6 +1008,28 @@ impl Studio {
                 self.save_settings()?;
                 self.tell(&Ask::Wires(self.settings.wires.clone()));
             }
+            Act::KeepStyle { mut style } => {
+                style.name = text(&style.name, 60, true)?;
+                if !style.valid() {
+                    return Err("bad_request");
+                }
+                let own = |id: &str| id.strip_prefix("own-").is_some_and(|rest| safe_id(rest).is_ok());
+                if !own(&style.id) {
+                    style.id = format!("own-{}", random(6));
+                }
+                let styles = &mut self.settings.styles;
+                match styles.iter().position(|other| other.id == style.id) {
+                    Some(at) => styles[at] = *style.clone(),
+                    None if styles.len() >= 200 => return Err("too_many"),
+                    None => styles.push(*style.clone()),
+                }
+                self.save_settings()?;
+                return Ok(json!({"id": style.id}));
+            }
+            Act::RemoveStyle { id } => {
+                self.settings.styles.retain(|style| style.id != id);
+                self.save_settings()?;
+            }
             Act::Korg { ask } => {
                 if self.settings.wires.korg_out.is_none() {
                     return Err("no_korg");
@@ -1012,6 +1039,7 @@ impl Studio {
                 }
             }
 
+            Act::CancelExport => self.cancel.store(true, Relaxed),
             Act::RemoveExport { file } => {
                 std::fs::remove_file(self.exported_file(&file)?).map_err(|_| "disk")?;
                 self.version += 1;
@@ -1145,11 +1173,6 @@ impl Studio {
     #[cfg(test)]
     pub fn engine_id(&self) -> Option<u32> {
         self.child.as_ref().map(Child::id)
-    }
-
-    /// Cancels the export that is being made.
-    pub fn cancel(&mut self) {
-        self.cancel.store(true, Relaxed);
     }
 }
 
