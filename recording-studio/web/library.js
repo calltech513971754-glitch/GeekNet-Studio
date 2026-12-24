@@ -2,6 +2,7 @@
 // The library: samples, loops, backing tracks, MIDI and KORG files of this studio, and what is known about them.
 
 let library = null;              // {items, kinds, categories, maqams, licenses}
+let libraryTab = "files";
 let librarySearch = { text: "", category: "", kind: "", maqam: "" };
 let librarySort = { by: "added", down: true };
 let hearing = null;              // the file that is heard now
@@ -23,9 +24,13 @@ const libraryDo = (what, more) => ask("library", { do: what, ...more });
 
 function libraryPage() {
   readLibrary();
+  readInstruments();
+  const tabs = h("nav", { className: "page-tabs", "aria-label": t("page_library") }, ["files", "instruments"].map((name) => h("button", { type: "button", "aria-current": String(name === libraryTab), onclick: () => { libraryTab = name; hush(); draw(); } }, t(`library_tab_${name}`))));
+  if (libraryTab === "instruments") return [pageHead(t("page_library"), is("engineer") && button(t("instrument_new"), newInstrument, "main", { symbol: "plus" })), tabs,
+    h("div", { className: "page-body" }, part("div", "part", () => [instruments, whole.keys.own, whole.keys.kit, recording, me.role], instrumentList))];
   const may = is("engineer"), file = h("input", { type: "file", multiple: true, hidden: true, onchange: () => { const files = [...file.files]; file.value = ""; keepFiles(files); } });
   const filter = (name, list) => choice(t(`library_${name}`), [["", t(`library_all_${name}`)], ...list.map((value) => [value, t(`${{ category: "category", kind: "kind", maqam: "scale" }[name]}_${value}`)])], librarySearch[name], (value) => { librarySearch = { ...librarySearch, [name]: value }; refresh(); });
-  return [pageHead(t("page_library"), may && button(t("library_add"), () => file.click(), "main", { symbol: "upload" }), file),
+  return [pageHead(t("page_library"), may && button(t("library_add"), () => file.click(), "main", { symbol: "upload" }), file), tabs,
     h("div", { className: "page-body", ondragover: (event) => { if (may) event.preventDefault(); }, ondrop: (event) => { event.preventDefault(); if (may && event.dataTransfer.files.length) keepFiles([...event.dataTransfer.files]); } },
       part("div", "columns", () => Boolean(library), () => library && [
         h("input", { type: "search", placeholder: t("library_search"), "aria-label": t("library_search"), value: librarySearch.text, oninput: (event) => { librarySearch = { ...librarySearch, text: event.target.value }; refresh(); } }),
@@ -74,8 +79,10 @@ function libraryRow(item, may) {
       h("a", { className: "button small only", href: `/api/library/${item.id}`, download: item.file, title: t("download"), "aria-label": `${t("download")}: ${about.name}` }, icon("download")),
       may && sound && small("studio", t("sample_open", about.name), () => openSample(item), "small"),
       may && small("edit", t("library_edit"), () => editItem(item), "small quiet"),
-      may && small("remove", t("library_remove"), () => confirmed(t("library_remove_question", about.name), t("library_remove_help"), t("library_remove"), async () => { try { await libraryDo("remove", { id: item.id }); } catch (error) { toast(error.message); } readLibrary(); }), "small quiet"))));
+      may && small("remove", t("library_remove"), () => usedBy(item) ? toast(t("library_used", usedBy(item).name)) : confirmed(t("library_remove_question", about.name), t("library_remove_help"), t("library_remove"), async () => { try { await libraryDo("remove", { id: item.id }); } catch (error) { toast(error.message); } readLibrary(); }), "small quiet"))));
 }
+
+const usedBy = (item) => instruments?.find(({ zones }) => zones.some(({ sound }) => sound === item.id));
 
 function hush() {
   player.pause();

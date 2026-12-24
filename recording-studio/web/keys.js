@@ -30,27 +30,50 @@ function setKeys(change) {
   send("keys", "keys", { keys: whole.keys });
 }
 function tuningOf(scale, root) {
-  const [, steps, low] = SCALES[scale], tuning = Array(12).fill(0);
+  const [, , low] = SCALES[scale], tuning = Array(12).fill(0);
   for (const step of low) tuning[(root + step) % 12] = -50;
-  return steps.length ? tuning : tuning;
+  return tuning;
 }
 
 function keysPage() {
   if (!korgStyles.length) ask("korg").then((data) => { korgStyles = data.styles; refresh(); }).catch((error) => toast(error.message));
+  if (is("musician")) readInstruments();
   const may = is("musician");
-  return [pageHead(t("page_keys"), part("span", "", () => [Boolean(whole.card)], () => h("span", { className: `lamp ${whole.card ? "good" : "wait"}` }, t(whole.card ? "keys_ready" : "state_no_card")))),
+  return [pageHead(t("page_keys"), part("span", "", () => [Boolean(whole.card), now.loading], keysLamp)),
     h("div", { className: "keys-page" },
-      part("div", "sounds", () => [whole.keys.sound], () => SOUNDS.map((name, index) => h("button", { type: "button", "aria-pressed": String(whole.keys.sound === index), disabled: !may, onclick: () => setKeys({ sound: index }) }, t(`sound_${name}`))), { role: "group", "aria-label": t("sounds") }),
-      part("div", "columns", () => [whole.keys.scale, whole.keys.root, language], () => [
-        field(t("scale"), choice(t("scale"), Object.keys(SCALES).map((name) => [name, t(`scale_${name}`)]), whole.keys.scale, (scale) => setKeys({ scale, root: SCALES[scale][0], tuning: tuningOf(scale, SCALES[scale][0]) }), { disabled: !may })),
-        field(t("scale_root"), choice(t("scale_root"), NOTES[language].map((name, index) => [index, name]), whole.keys.root, (root) => setKeys({ root: Number(root), tuning: tuningOf(whole.keys.scale, Number(root)) }), { disabled: !may })),
+      part("div", "sounds", () => [whole.keys.sound, whole.keys.own, instruments], () => [
+        SOUNDS.map((name, index) => h("button", { type: "button", "aria-pressed": String(!whole.keys.own && whole.keys.sound === index), disabled: !may, onclick: () => setKeys({ sound: index, own: null }) }, t(`sound_${name}`))),
+        (instruments ?? []).map(({ id, name, drums }) => h("button", { type: "button", "aria-pressed": String(whole.keys.own === id), disabled: !may, onclick: () => setKeys({ own: id }) }, icon(drums ? "drum" : "library"), h("bdi", {}, name))),
+        is("engineer") && ownChosen() && small("edit", t("instrument_edit", ownChosen().name), () => openInstrument(whole.keys.own), "quiet")], { role: "group", "aria-label": t("sounds") }),
+      part("div", "columns", () => [whole.keys.scale, whole.keys.root, Boolean(ownKit()), language], () => [
+        !ownKit() && [field(t("scale"), choice(t("scale"), Object.keys(SCALES).map((name) => [name, t(`scale_${name}`)]), whole.keys.scale, (scale) => setKeys({ scale, root: SCALES[scale][0], tuning: tuningOf(scale, SCALES[scale][0]) }), { disabled: !may })),
+          field(t("scale_root"), choice(t("scale_root"), NOTES[language].map((name, index) => [index, name]), whole.keys.root, (root) => setKeys({ root: Number(root), tuning: tuningOf(whole.keys.scale, Number(root)) }), { disabled: !may }))],
         knob(t("keys_volume"), () => whole.keys.volume, (volume) => setKeys({ volume }), { min: -60, max: 6, step: 0.5, text: decibels, rest: 0, disabled: !may }),
-        knob(t("transpose"), () => whole.keys.transpose, (transpose) => setKeys({ transpose }), { min: -12, max: 12, step: 1, text: (value) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value)}`, rest: 0, disabled: !may })]),
-      h("div", { className: "part" }, h("div", { className: "toolbar" }, h("h2", {}, t("keyboard")), small("up", t("octave_up"), () => { lowest = Math.min(84, lowest + 12); quiet(); refresh(); }, "small"), small("down", t("octave_down"), () => { lowest = Math.max(24, lowest - 12); quiet(); refresh(); }, "small"),
-        pedal(), button(t("keys_quiet"), quiet, "small")),
-      keyboard(), h("p", { className: "muted" }, t("keyboard_help"))),
-      quarters(), bandPart(), toSong(), rhythmPart())];
+        !ownKit() && knob(t("transpose"), () => whole.keys.transpose, (transpose) => setKeys({ transpose }), { min: -12, max: 12, step: 1, text: (value) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value)}`, rest: 0, disabled: !may })]),
+      part("div", "part", () => [Boolean(ownKit()), language], () => ownKit() ? padsPart() : keysPart()),
+      bandPart(), toSong(), rhythmPart())];
 }
+const keysLamp = () => h("span", { className: `lamp ${whole.card && !now.loading ? "good" : "wait"}` }, t(!whole.card ? "state_no_card" : now.loading ? "keys_loading" : "keys_ready"));
+/** The instrument of one's own that the keys play, and the same when it is a drum kit. */
+const ownChosen = () => instruments?.find((instrument) => instrument.id === whole.keys.own);
+const ownKit = () => { const own = ownChosen(); return own?.drums ? own : null; };
+
+function keysPart() {
+  return [h("div", { className: "part" }, h("div", { className: "toolbar" }, h("h2", {}, t("keyboard")), small("up", t("octave_up"), () => { lowest = Math.min(84, lowest + 12); quiet(); refresh(); }, "small"), small("down", t("octave_down"), () => { lowest = Math.max(24, lowest - 12); quiet(); refresh(); }, "small"),
+        pedal(), button(t("keys_quiet"), quiet, "small")),
+    keyboard(), h("p", { className: "muted" }, t("keyboard_help"))), quarters()];
+}
+/** A drum kit has pads, and no maqam. */
+function padsPart() {
+  return [h("div", { className: "toolbar" }, h("h2", {}, t("pads")), button(t("keys_quiet"), quiet, "small")),
+    playable(part("div", "pads", () => [ownKit()?.zones, language], () => padsOf(ownKit()?.zones ?? []))), h("p", { className: "muted" }, t("pads_help"))];
+}
+/** One for every sound, in the order of the keys. */
+const padsOf = (zones, chosen = -1) => zones.map((zone, index) => h("button", { type: "button", className: `pad${index === chosen ? " chosen" : ""}${[...down.values()].includes(zone.low) ? " down" : ""}`, "data-key": zone.low, onclick: (event) => {
+  if (event.detail) return; // a finger was heard already
+  press("click", zone.low);
+  setTimeout(() => release("click"), 200);
+} }, h("b", {}, h("bdi", {}, zone.name)), h("span", { className: "muted" }, keyName(zone.low)), zone.stroke !== null && h("span", { className: "muted" }, t(STROKES[zone.stroke][0]))));
 
 // ---------------------------------------------------------------- the keyboard
 
@@ -58,14 +81,15 @@ function press(from, key, strength = 0.8) {
   if (down.get(from) === key || !is("musician")) return;
   release(from);
   down.set(from, key);
-  touch({ play: "on", key, strength });
+  // While an instrument is made, its keys are heard as they are.
+  touch({ play: page === "instrument" ? "try" : "on", key, strength });
   paintKeys();
 }
 function release(from) {
   const key = down.get(from);
   if (key === undefined) return;
   down.delete(from);
-  if (![...down.values()].includes(key)) touch({ play: "off", key });
+  if (![...down.values()].includes(key)) touch(page === "instrument" ? { play: "try", key, strength: 0 } : { play: "off", key });
   paintKeys();
 }
 function quiet() { down.clear(); touch({ play: "quiet" }); paintKeys(); }
@@ -92,6 +116,11 @@ function keyboard() {
     }
     return whites;
   }, { role: "application", "aria-label": t("keyboard") });
+  return playable(board);
+}
+
+/** Fingers and the mouse play what has a key on it, and go from one to the next. chosen: told which one was pressed. */
+function playable(board, chosen) {
   const keyAt = (event) => { const element = document.elementFromPoint(event.clientX, event.clientY)?.closest?.("[data-key]"); return element && board.contains(element) ? element : null; };
   const play = (event) => {
     const element = keyAt(event);
@@ -100,7 +129,13 @@ function keyboard() {
     // Lower on the key is louder, as on the long end of a real one.
     press(event.pointerId, Number(element.dataset.key), 0.45 + 0.5 * Math.min(1, Math.max(0, (event.clientY - box.top) / box.height)));
   };
-  board.addEventListener("pointerdown", (event) => { event.preventDefault(); board.setPointerCapture(event.pointerId); play(event); });
+  board.addEventListener("pointerdown", (event) => {
+    if (event.button) return;
+    event.preventDefault();
+    board.setPointerCapture(event.pointerId);
+    play(event);
+    if (chosen && down.has(event.pointerId)) chosen(down.get(event.pointerId));
+  });
   board.addEventListener("pointermove", (event) => { if (down.has(event.pointerId)) play(event); });
   for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) board.addEventListener(end, (event) => release(event.pointerId));
   return board;
@@ -108,9 +143,9 @@ function keyboard() {
 
 const LETTER_KEYS = ["KeyA", "KeyW", "KeyS", "KeyE", "KeyD", "KeyF", "KeyT", "KeyG", "KeyY", "KeyH", "KeyU", "KeyJ", "KeyK", "KeyO", "KeyL", "KeyP", "Semicolon"];
 addEventListener("keydown", (event) => {
-  if (page !== "keys" || !me || event.repeat || event.ctrlKey || event.metaKey || event.altKey || document.querySelector("dialog") || event.target.closest?.("input:not([type=range], [type=checkbox]), select, textarea")) return;
-  const index = LETTER_KEYS.indexOf(event.code);
-  if (index >= 0) { event.preventDefault(); press(event.code, lowest + 12 + index); }
+  if (!["keys", "instrument"].includes(page) || !me || event.repeat || event.ctrlKey || event.metaKey || event.altKey || document.querySelector("dialog") || event.target.closest?.("input:not([type=range], [type=checkbox]), select, textarea")) return;
+  const index = LETTER_KEYS.indexOf(event.code), kit = page === "keys" ? ownKit() : built?.instrument.drums ? built.instrument : null;
+  if (index >= 0 && (!kit || kit.zones[index])) { event.preventDefault(); press(event.code, kit ? kit.zones[index].low : lowest + 12 + index); }
 });
 addEventListener("keyup", (event) => release(event.code));
 addEventListener("blur", () => { if (down.size) quiet(); });
@@ -145,7 +180,8 @@ function bandPart() {
         (id) => { const style = allStyles().find((other) => other.id === id); setKeys({ style, tempo: style.tempo }); }, { disabled }))]),
       knob(t("tempo"), () => whole.keys.tempo, (tempo) => setKeys({ tempo }), { min: 40, max: 240, step: 1, text: (value) => `${value} BPM`, disabled }),
       knob(t("band_volume"), () => whole.keys.band_volume, (band_volume) => setKeys({ band_volume }), { min: -60, max: 6, step: 0.5, text: decibels, rest: -3, disabled }),
-      part("div", "", () => whole.keys.split, () => [check(t("left_hand"), whole.keys.split !== null, (on) => setKeys({ split: on ? 60 : null }), { disabled }), h("p", { className: "muted" }, t("left_hand_help", noteName(whole.keys.split ?? 60)))])),
+      part("div", "", () => [whole.keys.kit, instruments], () => (instruments ?? []).some((own) => own.drums) && field(t("band_drums"), choice(t("band_drums"), [["", t("band_drums_studio")], ...instruments.filter((own) => own.drums).map((own) => [own.id, own.name])], whole.keys.kit ?? "", (kit) => setKeys({ kit: kit || null }), { disabled }))),
+      part("div", "", () => [whole.keys.split, Boolean(ownKit())], () => !ownKit() && [check(t("left_hand"), whole.keys.split !== null, (on) => setKeys({ split: on ? 60 : null }), { disabled }), h("p", { className: "muted" }, t("left_hand_help", noteName(whole.keys.split ?? 60)))])),
     h("div", { className: "part" }, h("div", { className: "toolbar" },
       part("div", "toolbar", () => now.band?.playing, () => now.band?.playing ? button(t("band_stop"), () => touch({ play: "stop" }), "big main", { symbol: "stop", disabled }) : button(t("band_start"), () => touch({ play: "start", part: whole.keys.part }), "big main", { symbol: "play", disabled: disabled || !whole.card })),
       button(t("band_wait"), () => { touch({ play: "wait", on: true }); toast(t("band_waits")); }, "big", { disabled }), chord, beats),

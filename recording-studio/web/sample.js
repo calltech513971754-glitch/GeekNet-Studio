@@ -2,7 +2,7 @@
 // One sound of the library, made ready for keys and drums: where it begins and ends, the part that goes round while a key
 // is held, its level and its pitch. This page draws it and says what to make. The studio makes it, as a new sound.
 
-let shaped = null;           // the sound that is open: {item, name, sound, shape, back, ahead, last, view, grip}
+let shaped = null;           // the sound that is open: {item, name, sound, shape, back, ahead, last, view, grip, into}
 let sounding = null;         // what is heard now: {context, loud, made, as, shape, began}
 let soundAgain;              // it begins again a moment after the last change
 
@@ -41,9 +41,10 @@ function nextName(name) {
   return name;
 }
 
-/** Opens a sound, or goes on with the one that was open. */
-async function openSample(item) {
+/** Opens a sound, or goes on with the one that was open. into: gets what is made of it, when an instrument asked. */
+async function openSample(item, into = null) {
   const mine = shaped = shaped?.item.id === item.id && shaped.sound ? shaped : { item, name: nextName(item.about.name), sound: null, shape: null, back: [], ahead: [], last: null, view: null, grip: "start" };
+  mine.into = into;
   show("sample");
   if (mine.sound) return;
   try {
@@ -63,23 +64,15 @@ async function openSample(item) {
 
 // ---------------------------------------------------------------- changes, and taking them back
 
-function rememberShape(kind) {
-  const time = Date.now(), { back, last } = shaped;
-  // One movement of a hand is one step.
-  if (last?.kind !== kind || time - last.time > 800) back.push(JSON.stringify(shaped.shape));
-  if (back.length > 200) back.shift();
-  Object.assign(shaped, { ahead: [], last: { kind, time } });
-}
 function setShape(change, kind = Object.keys(change).join()) {
-  rememberShape(kind);
+  remember(shaped, shaped.shape, kind);
   shaped.shape = { ...shaped.shape, ...change };
   showSample(true);
 }
 function stepShape(again) {
-  const [from, to] = again ? [shaped.ahead, shaped.back] : [shaped.back, shaped.ahead];
-  if (!from.length) return;
-  to.push(JSON.stringify(shaped.shape));
-  Object.assign(shaped, { shape: JSON.parse(from.pop()), last: null });
+  const shape = stepped(shaped, shaped.shape, again);
+  if (!shape) return;
+  shaped.shape = shape;
   showSample(true);
 }
 function showSample(changed = false) {
@@ -159,7 +152,8 @@ function setRound(on) {
   findRound();
 }
 
-const keyName = (key) => `${noteName(key)} ${Math.floor(key / 12) - 1}`;
+/** Middle C is C 4. The sign of the lowest octave stays before its number in every language. */
+const keyName = (key) => `${noteName(key)} ${key < 12 ? "\u200e−1" : Math.floor(key / 12) - 1}`;
 /** The pitch as people say it: the nearest key, and how far from it. */
 function pitchWords(pitch) {
   const key = Math.round(pitch / 100), off = pitch - key * 100;
@@ -175,6 +169,7 @@ async function keepSample() {
     const made = await ask(`sample/${item.id}`, { do: "keep", shape, name });
     toast(t("sample_kept", made.about.name));
     mine.name = nextName(name);
+    if (mine.into && shaped === mine) mine.into(made);
   } catch (error) { toast(error.message); }
   mine.busy = null;
   refresh();
@@ -245,18 +240,17 @@ function samplePage() {
   const ready = () => Boolean(shaped?.sound), off = () => !ready() || Boolean(shaped.busy);
   const listen = (as, words) => button(t(sounding?.as === as ? "sample_stop" : words), () => toggleSample(as), "", { symbol: sounding?.as === as ? "stop" : "play", disabled: !ready() });
   const zoom = (symbol, words, action) => small(symbol, t(words), action, "small", { disabled: !ready() });
-  return [pageHead(h("bdi", {}, shaped.item.about.name), button(t("sample_back"), () => show("library"), "", { symbol: "library" }),
+  return [pageHead(h("bdi", {}, shaped.item.about.name), shaped.into ? button(t("sample_back_built"), () => show("instrument"), "", { symbol: "keys" }) : button(t("sample_back"), () => show("library"), "", { symbol: "library" }),
     part("span", "", () => [off(), shaped?.busy === "keep"], () => button(t(shaped.busy === "keep" ? "sample_keeping" : "sample_save"), keepSample, "main", { disabled: off() }))),
     h("div", { className: "sample" },
       part("div", "toolbar", () => [ready(), sounding?.as, shaped?.back.length > 0, shaped?.ahead.length > 0], () => [listen("made", "sample_listen"), listen("came", "sample_listen_came"), h("span", { className: "space" }), h("div", { className: "toolbar" },
-        small("undo", t("undo"), () => stepShape(false), "small", { disabled: !shaped.back.length }), small("redo", t("redo"), () => stepShape(true), "small", { disabled: !shaped.ahead.length }),
-        zoom("zoomout", "zoom_out", () => zoomSample(1 / 2)), zoom("zoomin", "zoom_in", () => zoomSample(2)), button(t("sample_whole"), () => { shaped.view = null; drawSample(); }, "small", { disabled: !ready() }))]),
+        stepButtons(shaped, stepShape), zoom("zoomout", "zoom_out", () => zoomSample(1 / 2)), zoom("zoomin", "zoom_in", () => zoomSample(2)), button(t("sample_whole"), () => { shaped.view = null; drawSample(); }, "small", { disabled: !ready() }))]),
       h("div", { className: "wave" }, canvas, line, part("p", "muted", ready, () => ready() ? [] : t("loading"))),
       h("div", { className: "strip" },
         part("section", "", () => [ready(), shaped?.shape && [shaped.shape.start, shaped.shape.end, shaped.shape.fade_in, shaped.shape.fade_out, shaped.shape.around]], sampleEdges),
         h("section", {}, part("div", "part", () => [off(), shaped?.shape && [shaped.shape.around, shaped.shape.start]], sampleRound), part("div", "", () => Boolean(shaped?.shape?.around), () => shaped?.shape?.around && h("div", { className: "seam" }, seam))),
-        part("section", "", () => [ready(), shaped?.shape && [shaped.shape.start, heardEnd(), shaped.shape.gain]], sampleLevel),
-        part("section", "", () => [off(), shaped?.shape && [shaped.shape.pitch, shaped.shape.cents], language], samplePitch),
+        part("section", "", ready, sampleLevel),
+        part("section", "", () => [off(), language], samplePitch),
         part("section", "", () => [off(), shaped?.name], sampleKeeping)))];
 }
 
@@ -285,28 +279,34 @@ function sampleRound() {
   !around && h("p", { className: "muted" }, t("sample_round_help")), around && around[0] === start && h("p", { className: "muted" }, t("sample_cross_none"))];
 }
 
+// A slider stands outside the parts that its own value draws anew. Otherwise it is lost under the hand that moves it.
 function sampleLevel() {
   const title = h("h3", {}, t("sample_level"));
   if (!shaped.sound) return title;
-  const { start, gain } = shaped.shape, most = inDecibels(loudest(start, heardEnd()));
   return [title, knob(t("sample_gain"), () => shaped?.shape?.gain, (value) => setShape({ gain: value }), { min: -40, max: 40, step: 0.5, text: decibels, rest: 0 }),
-    h("div", { className: "actions" }, button(t("sample_normalize", "−1 dB"), () => setShape({ gain: Math.max(-60, Math.min(60, -1 - most)) }, "normalize"), "small", { symbol: "up", disabled: most < -80 }),
-      most + gain > 0.05 ? h("span", { className: "lamp wait" }, t("sample_too_loud")) : h("span", { className: "muted" }, t("sample_peak", decibels(most + gain, -90))))];
+    part("div", "actions", () => shaped?.shape && [shaped.shape.start, heardEnd(), shaped.shape.gain], () => {
+      const { start, gain } = shaped.shape, most = inDecibels(loudest(start, heardEnd()));
+      return [button(t("sample_normalize", "−1 dB"), () => setShape({ gain: Math.max(-60, Math.min(60, -1 - most)) }, "normalize"), "small", { symbol: "up", disabled: most < -80 }),
+        most + gain > 0.05 ? h("span", { className: "lamp wait" }, t("sample_too_loud")) : h("span", { className: "muted" }, t("sample_peak", decibels(most + gain, -90)))];
+    })];
 }
 
 function samplePitch() {
   const title = h("h3", {}, t("sample_pitch"));
   if (!shaped.sound) return title;
-  const { pitch, cents: by } = shaped.shape, key = pitch === null ? null : Math.round(pitch / 100), disabled = Boolean(shaped.busy), whole = Math.round(by / 100);
-  const left = pitch === null ? 0 : (pitch + by) - Math.round((pitch + by) / 100) * 100;
-  return [title, h("div", { className: "columns" },
-    field(t("sample_key"), choice(t("sample_key"), [["", t("sample_key_none")], ...Array.from({ length: 128 }, (_, number) => [number, keyName(number)])], key ?? "", (value) => setShape({ pitch: value === "" ? null : Number(value) * 100 + (pitch === null ? 0 : pitch - key * 100) }), { disabled })),
-    field(t("sample_cents"), h("input", { type: "number", className: "ltr", min: -50, max: 50, step: 1, value: pitch === null ? "" : pitch - key * 100, disabled: disabled || pitch === null, onchange: (event) => setShape({ pitch: key * 100 + Math.max(-50, Math.min(50, Math.round(Number(event.target.value)))) }) }))),
-  h("div", { className: "actions" }, button(t(shaped.busy === "pitch" ? "sample_searching" : "sample_pitch_find"), () => findPitch(), "small", { symbol: "listen", disabled }),
-    pitch !== null && left !== 0 && button(t("sample_tune", keyName(Math.round((pitch + by) / 100))), () => setShape({ cents: by - left }, "exact"), "small", { symbol: "snap", disabled })),
-  knob(t("sample_steps"), () => shaped?.shape && Math.round(shaped.shape.cents / 100), (steps) => setShape({ cents: Math.max(-2400, Math.min(2400, steps * 100 + shaped.shape.cents - Math.round(shaped.shape.cents / 100) * 100)) }, "steps"), { min: -24, max: 24, step: 1, text: (value) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value)}`, rest: 0, disabled }),
-  knob(t("sample_fine"), () => shaped?.shape && shaped.shape.cents - Math.round(shaped.shape.cents / 100) * 100, (fine) => setShape({ cents: Math.max(-2400, Math.min(2400, whole * 100 + fine)) }, "fine"), { min: -49, max: 50, step: 1, text: (value) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value)}`, rest: 0, disabled }),
-  h("p", { className: "muted" }, by && pitch !== null ? t("sample_becomes", pitchWords(pitch + by)) : t("sample_pitch_help"))];
+  const disabled = Boolean(shaped.busy), pitches = () => shaped?.shape && [shaped.shape.pitch, shaped.shape.cents], signed = (value) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value)}`;
+  const steps = () => Math.round(shaped.shape.cents / 100), fine = () => shaped.shape.cents - steps() * 100, by = (cents) => ({ cents: Math.max(-2400, Math.min(2400, cents)) });
+  return [title, part("div", "columns", () => shaped?.shape?.pitch, () => {
+    const { pitch } = shaped.shape, key = pitch === null ? null : Math.round(pitch / 100);
+    return [field(t("sample_key"), choice(t("sample_key"), [["", t("sample_key_none")], ...Array.from({ length: 128 }, (_, number) => [number, keyName(number)])], key ?? "", (value) => setShape({ pitch: value === "" ? null : Number(value) * 100 + (pitch === null ? 0 : pitch - key * 100) }), { disabled })),
+      field(t("sample_cents"), h("input", { type: "number", className: "ltr", min: -50, max: 50, step: 1, value: pitch === null ? "" : pitch - key * 100, disabled: disabled || pitch === null, onchange: (event) => setShape({ pitch: key * 100 + Math.max(-50, Math.min(50, Math.round(Number(event.target.value)))) }) }))];
+  }), part("div", "actions", pitches, () => {
+    const { pitch, cents } = shaped.shape, key = Math.round((pitch + cents) / 100), left = pitch === null ? 0 : pitch + cents - key * 100;
+    return [button(t(shaped.busy === "pitch" ? "sample_searching" : "sample_pitch_find"), () => findPitch(), "small", { symbol: "listen", disabled }),
+      left !== 0 && button(t("sample_tune", keyName(key)), () => setShape({ cents: cents - left }, "exact"), "small", { symbol: "snap", disabled })];
+  }), knob(t("sample_steps"), () => shaped?.shape && steps(), (value) => setShape(by(value * 100 + fine()), "steps"), { min: -24, max: 24, step: 1, text: signed, rest: 0, disabled }),
+  knob(t("sample_fine"), () => shaped?.shape && fine(), (value) => setShape(by(steps() * 100 + value), "fine"), { min: -49, max: 50, step: 1, text: signed, rest: 0, disabled }),
+  part("p", "muted", pitches, () => { const { pitch, cents } = shaped.shape; return [cents && pitch !== null ? t("sample_becomes", pitchWords(pitch + cents)) : t("sample_pitch_help")]; })];
 }
 
 function sampleKeeping() {

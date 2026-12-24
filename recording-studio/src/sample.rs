@@ -2,10 +2,12 @@
 //! for as long as a key is held. The sound that it is made of stays as it came.
 
 use crate::dsp::{Between, product};
-use crate::files::Sound;
-use crate::wav::Marks;
+use crate::files::{self, Sound};
+use crate::wav::{self, Marks};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
+use std::fs::File;
+use std::path::Path;
 
 /// Longer ones are cut in a song. More would only be slow to draw.
 pub const LONGEST: u64 = 120;
@@ -40,6 +42,23 @@ impl Shape {
             && (-2400..=2400).contains(&self.cents)
             && self.pitch.is_none_or(|pitch| (0..=12_700).contains(&pitch))
     }
+}
+
+/// Reads a sound of the library, and what its file says about its pitch and its round.
+pub fn open(path: &Path) -> Result<(Sound, Marks), &'static str> {
+    let (kind, file) = (path.extension().and_then(|kind| kind.to_str()).unwrap_or(""), || File::open(path).map_err(|_| "file_missing"));
+    let sound = files::load(file()?, kind, RATE, LONGEST).map_err(|error| if error == "too_long" { "sample_long" } else { error })?;
+    let marks = if kind == "wav" { wav::marks(path).unwrap_or_default() } else { Marks::default() };
+    let around = match marks.around {
+        // The file counts at its own sample rate.
+        Some((from, to)) => {
+            let scale = sound.rate as f64 / files::measure(file()?, kind)?.1.unwrap_or(sound.rate) as f64;
+            let place = |frame: u64| (frame as f64 * scale).round() as u64;
+            Some((place(from), place(to).min(sound.frames() as u64))).filter(|(from, to)| from + 16 <= *to)
+        }
+        None => None,
+    };
+    Ok((sound, Marks { around, ..marks }))
 }
 
 /// So many frames from a place on, at another speed.

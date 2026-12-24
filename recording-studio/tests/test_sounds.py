@@ -1,4 +1,5 @@
-"""Sounds of the library that people shape: samples with a round. Standard library only, like test_whole.py."""
+"""Sounds of the library that people shape, and the instruments and drum kits that they make of them. Standard library
+only, like test_whole.py."""
 
 import array
 import io
@@ -6,13 +7,14 @@ import json
 import math
 import struct
 import sys
+import time
 import unittest
 import wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from client import Refused
-from test_whole import RATE, Studio, left_side
+from test_whole import PASSWORD, RATE, Studio, left_side
 
 
 def tone(hertz, seconds, rate=44100, before=0.0, level=0.5, fade=0.0, channels=1):
@@ -45,6 +47,12 @@ def pitch(samples, rate):
     """In cents, by the time between the first and the last way up through zero."""
     ways = [index + samples[index] / (samples[index] - samples[index + 1]) for index in range(len(samples) - 1) if samples[index] < 0 <= samples[index + 1]]
     return 6900 + 1200 * math.log2((len(ways) - 1) * rate / (ways[-1] - ways[0]) / 440)
+
+
+def share(samples, rate, hertz):
+    """How strong one pitch is in a sound."""
+    turn = 2 * math.pi * hertz / rate
+    return 2 * math.hypot(*(sum(sample * way(turn * index) for index, sample in enumerate(samples)) for way in (math.sin, math.cos))) / len(samples)
 
 
 class Samples(unittest.TestCase):
@@ -151,6 +159,164 @@ class Samples(unittest.TestCase):
         self.refused("not_found", lambda: client.post("library", {"do": "clip", "track": track["id"], "clip": 9999}))
         self.refused("already_there", lambda: client.post("library", {"do": "clip", "track": track["id"], "clip": clip["id"]}))
         self.assertEqual(list((self.studio.data / "incoming").iterdir()), [])
+
+
+class Instruments(unittest.TestCase):
+    """What people make of the sounds: an instrument for the keys, and a drum kit for the band."""
+
+    FASTER = 4
+
+    def setUp(self):
+        self.studio = Studio(18518, faster=self.FASTER)
+        self.client = self.studio.administrator()
+        self.codes = self.client.recovery
+
+    def tearDown(self):
+        self.studio.end()
+
+    def begin_again(self):
+        """The computer is turned on, and the same person signs in. A code of the phone would work only once."""
+        self.studio.start()
+        self.client = self.studio.client
+        ticket = self.client.post("login", {"name": "admin", "password": PASSWORD})["ticket"]
+        self.client.post("code", {"ticket": ticket, "code": self.codes.pop()})
+
+    def add(self, name, hertz, seconds=3.0, **more):
+        return self.client.upload("library-file", tone(hertz, seconds, **more), name=f"{name}.wav")["id"]
+
+    def keep(self, name, zones, **more):
+        zones = [{"low": 0, "high": 127, "pitch": 6000, "volume": 0, "pan": 0, "stroke": None, "name": "", **zone} for zone in zones]
+        return self.client.post("library", {"do": "instrument", "instrument": {"id": "", "name": name, "drums": False, "attack": 0, "release": 100, "zones": zones, **more}})
+
+    def choose(self, **more):
+        self.client.do("keys", keys={**self.client.whole()["keys"], **more})
+        time.sleep(0.2)     # the engine says how it is several times a second
+        self.client.until(lambda state: not state["now"]["loading"], 10, "the sounds")
+
+    def recorded(self, inputs, play):
+        """What the keys or the band give to a new song while play(live) goes on."""
+        client = self.client
+        song = client.do("create", name="שיר", client="", rate=RATE, tempo=120, beats=4)["id"]
+        client.do("desk", desk={**client.whole()["desk"], "count_in": 0})
+        client.do("add_track", name="קלידים")
+        client.do("track", track=1, name="קלידים", inputs=inputs, armed=True, monitor=False)
+        client.until(lambda state: (state["whole"]["card"] or {}).get("rate") == RATE and not state["now"]["loading"], 10, "the card")
+        client.do("record", **{"from": 0})
+        client.until(lambda state: state["now"].get("recording") and state["now"]["position"] > 0, 10, "recording")
+        live = client.live()
+        play(live)
+        client.do("stop")
+        client.until(lambda state: not state["recording"], 10, "the end")
+        live.close()
+        take = client.project()["tracks"][0]["takes"][-1]
+        samples, rate = left_side((self.studio.data / "projects" / song / "audio" / take["file"]).read_bytes())
+        first = next((index for index, sample in enumerate(samples) if abs(sample) > 0.01), None)
+        return ([] if first is None else samples[first:]), rate
+
+    def held(self, key, seconds=0.25):
+        def play(live):
+            live.say({"play": "on", "key": key, "strength": 1})
+            time.sleep(seconds)
+            live.say({"play": "off", "key": key})
+            time.sleep(0.1)
+        return play
+
+    def test_the_keys_play_an_instrument_of_ones_own(self):
+        low, high = self.add("עוד A3", 220), self.add("עוד A4", 440)
+        # The studio hears how high they are.
+        self.assertEqual([self.client.post("library", {"do": "pitch", "id": id})["pitch"] for id in (low, high)], [5700, 6900])
+        kept = self.keep("  העוד של סבא ", [{"sound": low, "high": 62, "pitch": 5700}, {"sound": high, "low": 63, "pitch": 6900, "volume": -6}])
+        self.assertEqual((kept["name"], len(kept["id"]), self.client.get("instruments")), ("העוד של סבא", 12, {"instruments": [kept]}))
+        tuning = [0.0] * 12
+        tuning[4] = -50.0       # mi is a quarter tone lower, as in rast
+        self.choose(own=kept["id"], tuning=tuning, split=None)
+        self.assertEqual(self.client.whole()["notes"], [])
+        for key, cents in ((60, 6000), (64, 6350)):
+            samples, rate = self.recorded([100, 101], self.held(key))
+            self.assertAlmostEqual(pitch(samples[2000:26000], rate), cents, delta=2)
+        # It is another sound now, while the same one goes on being chosen.
+        changed = self.keep(kept["name"], [{"sound": high, "pitch": 6900}], id=kept["id"])
+        self.assertEqual((changed["id"], self.client.get("instruments")["instruments"]), (kept["id"], [changed]))
+        self.choose()
+        # A sound that an instrument plays is not taken away from it.
+        self.refused("sound_used", lambda: self.client.post("library", {"do": "remove", "id": high}))
+        self.client.post("library", {"do": "remove", "id": low})
+
+        # It is still there after the computer was turned off, and the keys play it at once.
+        self.studio.stop()
+        self.begin_again()
+        self.assertEqual((self.client.get("instruments")["instruments"], self.client.whole()["keys"]["own"]), ([changed], kept["id"]))
+        samples, rate = self.recorded([100, 101], self.held(48))
+        self.assertAlmostEqual(pitch(samples[2000:26000], rate), 4800, delta=2)
+        # Without it the keys play a sound of the studio again.
+        self.client.post("library", {"do": "remove_instrument", "id": kept["id"]})
+        self.assertEqual((self.client.get("instruments")["instruments"], self.client.whole()["keys"]["own"]), ([], None))
+        samples, rate = self.recorded([100, 101], self.held(48))
+        self.assertGreater(max(samples), 0.05)
+        self.assertEqual([row["what"] for row in self.client.get("activity")["activity"] if row["what"].startswith("instrument")], ["instrument_removed", "instrument_added"])
+
+    def test_the_band_plays_a_kit(self):
+        # A deep bell for the dum and a high one for the tek. Everything else stays as it is.
+        dum, tek = self.add("דום", 500, 0.4, fade=8), self.add("טק", 1730, 0.4, fade=8)
+        kit = self.keep("ערכה", [{"sound": dum, "low": 36, "high": 36, "stroke": 0}, {"sound": tek, "low": 38, "high": 38, "stroke": 1}], drums=True)
+
+        def band(live):
+            live.say({"play": "start", "part": "one"})
+            time.sleep(4 / self.FASTER)
+            live.say({"play": "stop"})
+            time.sleep(0.1)
+        found = {}
+        for chosen in (None, kit["id"]):
+            self.choose(kit=chosen)
+            samples, rate = self.recorded([102, 103], band)
+            found[chosen] = [share(samples[:rate * 3], rate, hertz) for hertz in (500, 1730)]
+        for bell in range(2):
+            self.assertGreater(found[kit["id"]][bell], 5 * found[None][bell], found)
+        # A pad on the keys plays its sound as high as it is, whatever the maqam says.
+        self.choose(own=kit["id"], tuning=[-50.0] * 12, transpose=5)
+        samples, rate = self.recorded([100, 101], self.held(38, 0.02))
+        self.assertAlmostEqual(pitch(samples[200:8000], rate), 6900 + 1200 * math.log2(1730 / 440), delta=3)
+        samples, _ = self.recorded([100, 101], self.held(40, 0.02))
+        self.assertEqual(samples, [])       # no sound has this key
+
+    def test_what_is_no_instrument(self):
+        sound, midi = self.add("עוד", 220), self.client.upload("library-file", b"MThd" + bytes(20), name="x.mid")["id"]
+        for zone in ({"low": 5, "high": 4}, {"high": 128}, {"pitch": -1}, {"pitch": 12701}, {"volume": 25}, {"pan": 2}, {"stroke": 8}, {"name": "x" * 101}, {"name": "a\0b"}, {"low": -1}):
+            self.refused("bad_request", lambda zone=zone: self.keep("עוד", [{"sound": sound, **zone}]))
+        for zones, code in (([{"sound": midi}], "bad_sound"), ([{"sound": sound}] * 129, "bad_request")):
+            self.refused(code, lambda zones=zones: self.keep("עוד", zones))
+        for more in ({"release": 0}, {"attack": -1}, {"drums": "yes"}):
+            self.refused("bad_request", lambda more=more: self.keep("עוד", [], **more))
+        for name in ("", " ", "x" * 61, "a\nb"):
+            self.refused("bad_text", lambda name=name: self.keep(name, []))
+        self.refused("not_found", lambda: self.keep("עוד", [], id="0123456789ab"))
+        self.refused("not_found", lambda: self.client.post("library", {"do": "remove_instrument", "id": "0123456789ab"}))
+        self.assertEqual(self.client.get("instruments"), {"instruments": []})
+        # A sound that is not in the library is only silent. What is asked for is never the name of a file.
+        odd = self.keep("עוד", [{"sound": "../../users"}])
+        self.choose(own=odd["id"], split=None)
+        self.assertEqual([(note["code"], note["more"]) for note in self.client.whole()["notes"]], [("sounds_missing", 1)])
+        self.assertEqual(self.recorded([100, 101], self.held(60))[0], [])
+
+    def test_files_that_are_gone(self):
+        here, gone = self.add("עוד A3", 220), self.add("עוד A4", 440)
+        kept = self.keep("עוד", [{"sound": here, "high": 62, "pitch": 5700}, {"sound": gone, "low": 63, "pitch": 6900}])
+        self.choose(own=kept["id"], split=None)
+        self.studio.stop()
+        (self.studio.data / "library" / "files" / f"{gone}.wav").unlink()      # by hand, as people do
+        self.begin_again()
+        note = self.client.until(lambda state: next((note for note in state["whole"]["notes"] if note["code"] == "sounds_missing"), None), 10, "what is missing")
+        self.assertEqual(note["more"], 1)
+        # What is there goes on being played.
+        samples, rate = self.recorded([100, 101], self.held(57))
+        self.assertAlmostEqual(pitch(samples[2000:26000], rate), 5700, delta=2)
+        self.studio.stop()
+        (self.studio.data / "library" / "instruments.json").write_text('[{"id": "12')
+        self.begin_again()
+        self.assertEqual((self.client.get("instruments"), len(self.client.get("library")["items"])), ({"instruments": []}, 2))
+        self.assertEqual(len(list((self.studio.data / "library").glob("instruments.*.damaged"))), 1)
+
+    refused = Samples.refused
 
 
 def tone24(hertz, seconds):

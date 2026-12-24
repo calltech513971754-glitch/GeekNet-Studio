@@ -3,6 +3,8 @@
 
 use crate::disk::{hex, now, private_folder, random, read_or_aside, write_json};
 use crate::files;
+use crate::instruments::{Instrument, Own};
+use crate::sample;
 use crate::wav::{self, Marks};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,6 +16,9 @@ use std::path::{Path, PathBuf};
 type Answer<T> = Result<T, &'static str>;
 
 const MOST: usize = 20_000;
+const MOST_INSTRUMENTS: usize = 500;
+/// So many seconds the sounds of one instrument may last together. That is half a gigabyte of memory.
+const MOST_SECONDS: f64 = 1400.0;
 const SOUNDS: [&str; 8] = ["wav", "aif", "aiff", "flac", "mp3", "m4a", "ogg", "aac"];
 /// What KORG's manuals say that lies in a set. Their inside is not read.
 const KORGS: [&str; 17] = ["sty", "pad", "pcg", "pcm", "kmp", "ksf", "prf", "sbd", "sbl", "jbx", "qtp", "mpr", "voc", "gbl", "bkp", "mxp", "kst"];
@@ -68,6 +73,7 @@ pub struct Item {
 pub struct Library {
     folder: PathBuf,
     items: Vec<Item>,
+    instruments: Vec<Instrument>, // that people made of the sounds
 }
 
 /// "Dabke 110 BPM" says its own tempo.
@@ -83,11 +89,15 @@ impl Library {
         for part in ["", "files", "removed"] {
             private_folder(&folder.join(part))?;
         }
-        Ok(Library { folder: folder.to_path_buf(), items: read_or_aside(&folder.join("list.json")).unwrap_or_default() })
+        Ok(Library { folder: folder.to_path_buf(), items: read_or_aside(&folder.join("list.json")).unwrap_or_default(), instruments: read_or_aside(&folder.join("instruments.json")).unwrap_or_default() })
     }
 
     pub fn list(&self) -> Value {
         json!({"items": self.items, "kinds": KINDS, "categories": CATEGORIES, "maqams": MAQAMS, "licenses": LICENSES})
+    }
+
+    pub fn instruments(&self) -> Value {
+        json!({"instruments": self.instruments})
     }
 
     fn save(&self) -> Answer<()> {
@@ -186,6 +196,9 @@ impl Library {
 
     /// Moved aside, not deleted. Gives back what it was called.
     pub fn remove(&mut self, id: &str) -> Answer<String> {
+        if self.instruments.iter().flat_map(|instrument| &instrument.zones).any(|zone| zone.sound == id) {
+            return Err("sound_used");
+        }
         let (item, index) = (self.find(id)?.clone(), self.items.iter().position(|item| item.id == id).ok_or("not_found")?);
         self.items.remove(index);
         if let Err(error) = self.save() {
@@ -194,6 +207,67 @@ impl Library {
         }
         let _ = std::fs::rename(self.place(&item), self.folder.join("removed").join(format!("{}-{}.{}", item.id, now(), item.kind)));
         Ok(item.about.name)
+    }
+
+    /// Keeps an instrument as it is now, or a new one, which has no number yet.
+    pub fn keep_instrument(&mut self, mut instrument: Instrument) -> Answer<Instrument> {
+        instrument.name = instrument.name.trim().into();
+        if instrument.name.is_empty() || instrument.name.chars().count() > 60 || instrument.name.chars().any(char::is_control) {
+            return Err("bad_text");
+        }
+        if !instrument.valid() {
+            return Err("bad_request");
+        }
+        let mut long = 0.0;
+        for (index, zone) in instrument.zones.iter().enumerate() {
+            // One that is not there any more is only silent. The page shows it.
+            let Ok(item) = self.find(&zone.sound) else { continue };
+            if !Library::is_sound(item) {
+                return Err("bad_sound");
+            }
+            let seconds = item.seconds.unwrap_or(0.0);
+            if seconds > sample::LONGEST as f64 {
+                return Err("sample_long");
+            }
+            if instrument.zones[..index].iter().all(|other| other.sound != zone.sound) {
+                long += seconds;
+            }
+        }
+        if long > MOST_SECONDS {
+            return Err("instrument_long");
+        }
+        let mut instruments = self.instruments.clone();
+        if instrument.id.is_empty() {
+            if instruments.len() >= MOST_INSTRUMENTS {
+                return Err("too_many");
+            }
+            instrument.id = random(6);
+            instruments.push(instrument.clone());
+        } else {
+            *instruments.iter_mut().find(|other| other.id == instrument.id).ok_or("not_found")? = instrument.clone();
+        }
+        self.save_instruments(instruments)?;
+        Ok(instrument)
+    }
+
+    /// Gives back what it was called. Its sounds stay in the library.
+    pub fn remove_instrument(&mut self, id: &str) -> Answer<String> {
+        let name = self.instruments.iter().find(|instrument| instrument.id == id).ok_or("not_found")?.name.clone();
+        self.save_instruments(self.instruments.iter().filter(|instrument| instrument.id != id).cloned().collect())?;
+        Ok(name)
+    }
+
+    fn save_instruments(&mut self, instruments: Vec<Instrument>) -> Answer<()> {
+        write_json(&self.folder.join("instruments.json"), &instruments).map_err(|_| "disk")?;
+        self.instruments = instruments;
+        Ok(())
+    }
+
+    /// An instrument as the engine needs it, with the places of its sounds.
+    pub fn own(&self, id: &str) -> Option<Own> {
+        let instrument = self.instruments.iter().find(|instrument| instrument.id == id)?.clone();
+        let files = instrument.zones.iter().filter_map(|zone| Some((zone.sound.clone(), self.place(self.find(&zone.sound).ok()?).to_str()?.to_string()))).collect();
+        Some(Own { instrument, files })
     }
 
     /// What was made of a sound here, with what is known about the sound that it was made of. speed: how much faster it is.
@@ -235,6 +309,48 @@ mod tests {
     #[test]
     fn a_name_tells_the_tempo() {
         assert_eq!(["דבקה 112.5bpm", "x-90 BPM", "v.110bpm", "5000 bpm", "bpm"].map(tempo_in), [Some(112.5), Some(90.0), Some(110.0), None, None]);
+    }
+
+    #[test]
+    fn instruments_are_made_of_the_sounds() {
+        use crate::instruments::Zone;
+        let folder = std::env::temp_dir().join(format!("library-{}", random(4)));
+        let mut library = Library::load(&folder).unwrap();
+        let mut add = |library: &mut Library, seconds: usize, level: f32, name: &str| library.add(&sound(&folder, seconds, level), Item { seconds: Some(seconds as f64), ..Library::look(&sound(&folder, seconds, level), name).unwrap() }).unwrap();
+        let (one, two, long) = (add(&mut library, 1, 0.5, "a.wav"), add(&mut library, 1, 0.2, "b.wav"), add(&mut library, 121, 0.1, "c.wav"));
+        let zone = |item: &Item, low: u8, high: u8| Zone { sound: item.id.clone(), low, high, pitch: 6000, ..Zone::default() };
+        let new = Instrument { name: " עוד של אבי ".into(), zones: vec![zone(&one, 0, 60), zone(&two, 61, 127)], ..Instrument::default() };
+        let kept = library.keep_instrument(new.clone()).unwrap();
+        assert_eq!((kept.name.as_str(), kept.id.len(), &kept.zones), ("עוד של אבי", 12, &new.zones));
+        let changed = Instrument { release: 300.0, ..kept.clone() };
+        assert_eq!(library.keep_instrument(changed.clone()).unwrap(), changed);
+        for (wrong, error) in [
+            (Instrument { name: " ".into(), ..new.clone() }, "bad_text"),
+            (Instrument { id: "0123".into(), ..new.clone() }, "not_found"),
+            (Instrument { release: 0.0, ..new.clone() }, "bad_request"),
+            (Instrument { zones: vec![zone(&long, 0, 1)], ..new.clone() }, "sample_long"),
+        ] {
+            assert_eq!(library.keep_instrument(wrong), Err(error));
+        }
+        let own = library.own(&kept.id).unwrap();
+        assert_eq!(own.instrument, changed);
+        assert!(own.files.len() == 2 && own.files.values().all(|path| Path::new(path).exists()));
+        // A sound that is played by an instrument is not taken away from it.
+        assert_eq!(library.remove(&one.id), Err("sound_used"));
+        assert_eq!(Library::load(&folder).unwrap().instruments, [changed]);
+        assert_eq!(library.remove_instrument(&kept.id).unwrap(), "עוד של אבי");
+        assert!(library.own(&kept.id).is_none() && library.remove_instrument(&kept.id).is_err());
+        library.remove(&one.id).unwrap();
+        // More than there is room for in memory.
+        for item in &mut library.items {
+            item.seconds = Some(100.0);
+        }
+        let items: Vec<Item> = (0..15).map(|index| Item { id: format!("x{index}"), ..library.items[0].clone() }).collect();
+        library.items.extend(items.clone());
+        let many = |count: usize| Instrument { zones: items[..count].iter().map(|item| zone(item, 0, 1)).collect(), ..new.clone() };
+        assert!(library.keep_instrument(many(14)).is_ok());
+        assert_eq!(library.keep_instrument(many(15)), Err("instrument_long"));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

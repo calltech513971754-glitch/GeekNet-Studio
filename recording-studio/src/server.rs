@@ -7,6 +7,7 @@ use crate::disk;
 use crate::engine::Touch;
 use crate::files::Sound;
 use crate::korg::{self, Korg, Plan};
+use crate::instruments::Instrument;
 use crate::library::{self, Library};
 use crate::sample::{self, Shape};
 use crate::studio::{self, Act, Shared, lock};
@@ -83,6 +84,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/import", post(import).layer(DefaultBodyLimit::disable()))
         .route("/api/library", get(library_list).post(library_do))
         .route("/api/library/{id}", get(library_file))
+        .route("/api/instruments", get(instruments))
         .route("/api/sample/{id}", get(sample_open).post(sample_do))
         .route("/api/library-file", post(library_add).layer(DefaultBodyLimit::disable()))
         .route("/api/pack", post(pack))
@@ -384,11 +386,14 @@ async fn act(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body:
     let user = signed_in(&app, &headers, act.role())?;
     let from = address(&from);
     let answer = work(move || {
-        let noted = act.noted();
+        let (noted, keys) = (act.noted(), matches!(act, Act::Keys { .. }));
         let answer = match act {
             Act::Export { stems, format, peak } => studio::export(&app.studio, stems, format, peak).map(|_| Value::Null),
             act => lock(&app.studio).act(act),
         }?;
+        if keys {
+            furnish(&app);
+        }
         if let Some((what, more)) = noted {
             app.activity.add(&user.name, &from, what, more);
         }
@@ -724,9 +729,24 @@ fn sounds(app: &App) -> std::sync::MutexGuard<'_, Library> {
     app.library.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
+/// Tells the engine of which sounds the instrument of the keys and the kit of the band are made, when they are own ones.
+pub fn furnish(app: &App) {
+    let chosen = lock(&app.studio).chosen();
+    let own = {
+        let library = sounds(app);
+        [0, 1].map(|slot| chosen[slot].as_ref().and_then(|id| library.own(id)))
+    };
+    lock(&app.studio).furnish(chosen, own);
+}
+
 async fn library_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
     signed_in(&app, &headers, Role::Musician)?;
     reply(work(move || Ok(sounds(&app).list())).await?)
+}
+
+async fn instruments(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
+    signed_in(&app, &headers, Role::Musician)?;
+    reply(work(move || Ok(sounds(&app).instruments())).await?)
 }
 
 #[derive(Deserialize)]
@@ -738,6 +758,11 @@ enum LibraryDo {
     Use { id: String, at: i64 },
     /// And from the open song.
     Clip { track: u32, clip: u32 },
+    /// The pitch of a sound: what its file says, or what is heard in it.
+    Pitch { id: String },
+    /// An instrument or a drum kit as it is now. Without a number it is a new one.
+    Instrument { instrument: Instrument },
+    RemoveInstrument { id: String },
 }
 
 async fn library_do(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body: Bytes) -> Reply {
@@ -753,6 +778,31 @@ async fn library_do(State(app): State<Arc<App>>, from: Where, headers: HeaderMap
                 return Ok(answer);
             }
             LibraryDo::Remove { id } => ("library_removed", sounds(&app).remove(&id)?),
+            LibraryDo::Pitch { id } => {
+                let (path, item) = sounds(&app).file(&id)?;
+                if !Library::is_sound(&item) {
+                    return Err("bad_sound");
+                }
+                let (sound, marks) = sample::open(&path)?;
+                // A few seconds are enough to hear it.
+                let end = sound.frames().min(sound.rate as usize * 8);
+                return Ok(json!({"pitch": marks.pitch.or_else(|| sample::pitch(&sound, 0, end).map(|pitch| pitch.round() as i32))}));
+            }
+            LibraryDo::Instrument { instrument } => {
+                let new = instrument.id.is_empty();
+                let kept = sounds(&app).keep_instrument(instrument)?;
+                furnish(&app);
+                answer = json!(kept);
+                if !new {
+                    return Ok(answer); // every change of a hand is kept, and that would fill the list
+                }
+                ("instrument_added", kept.name)
+            }
+            LibraryDo::RemoveInstrument { id } => {
+                let name = sounds(&app).remove_instrument(&id)?;
+                furnish(&app);
+                ("instrument_removed", name)
+            }
             LibraryDo::Use { id, at } => {
                 let (path, item) = sounds(&app).file(&id)?;
                 if !Library::is_sound(&item) {
@@ -829,12 +879,8 @@ fn opened(app: &App, id: &str) -> Result<(Arc<Opened>, library::Item), &'static 
         return Err("bad_sound");
     }
     *last = None;
-    let sound = crate::files::load(std::fs::File::open(&path).map_err(|_| "file_missing")?, &item.kind, sample::RATE, sample::LONGEST).map_err(|error| if error == "too_long" { "sample_long" } else { error })?;
-    // What the file says is counted at its own sample rate.
-    let scale = |place: u64| (place as f64 * sound.rate as f64 / item.rate.unwrap_or(sound.rate) as f64).round() as u64;
-    let marks = if item.kind == "wav" { crate::wav::marks(&path).unwrap_or_default() } else { Marks::default() };
-    let around = marks.around.map(|(from, to)| (scale(from), scale(to).min(sound.frames() as u64))).filter(|(from, to)| from + 16 <= *to);
-    let opened = Arc::new(Opened { id: id.into(), sound, marks: Marks { around, ..marks } });
+    let (sound, marks) = sample::open(&path)?;
+    let opened = Arc::new(Opened { id: id.into(), sound, marks });
     *last = Some(opened.clone());
     Ok((opened, item))
 }

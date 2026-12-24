@@ -66,7 +66,8 @@
 
 * { box-sizing: border-box; }
 /* Everything that has a size to read or to touch is in rem, so that the size of the text can be chosen. */
-html { -webkit-font-smoothing: antialiased; font: calc(14px * var(--size, 1))/1.5 Heebo, "Segoe UI", Roboto, "Noto Sans Arabic", "Noto Sans", "DejaVu Sans", sans-serif; }
+/* Whoever goes on with the Tab key sees where they are, and not the bar below it. */
+html { scroll-padding-block: 5rem 9rem; -webkit-font-smoothing: antialiased; font: calc(14px * var(--size, 1))/1.5 Heebo, "Segoe UI", Roboto, "Noto Sans Arabic", "Noto Sans", "DejaVu Sans", sans-serif; }
 body { margin: 0; min-height: 100vh; color: var(--ink); background: var(--page); }
 * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--text) 22%, transparent) transparent; }
 h1, h2, h3, p, ul { margin: 0; }
@@ -143,6 +144,10 @@ progress { accent-color: var(--line); }
 .page-head h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .page-head .space { flex: 1; }
 .page-head .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.page-tabs { display: flex; gap: 4px; padding-inline: 14px; background: var(--bar); border-bottom: 1px solid var(--hairline); }
+.page-tabs button { position: relative; padding-inline: 10px; border: 0; border-radius: 0; background: none; font-weight: 500; }
+.page-tabs button[aria-current=true] { font-weight: 700; }
+.page-tabs button[aria-current=true]::after { content: ""; position: absolute; inset-inline: 8px; bottom: -1px; height: 3px; border-radius: 3px 3px 0 0; background: var(--line); }
 .page-body { width: 100%; max-width: 1240px; margin-inline: auto; padding: 20px 24px 40px; display: grid; gap: 24px; align-content: start; }
 .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .toolbar .space { flex: 1; }
@@ -310,6 +315,15 @@ input.bank { width: 5rem; }
 .keyboard .quarter::after { width: 1.6rem; height: 1.15rem; margin-left: -.8rem; border-radius: 4px; content: "¼♭"; background: #7a3cff; color: #ffffff; font-size: .72rem; line-height: 1.15rem; text-align: center; font-weight: 700; }
 .keyboard .root span { text-decoration: underline 2px; text-underline-offset: 3px; }
 .sounds { display: flex; flex-wrap: wrap; gap: 6px; }
+.pads { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.6rem, 1fr)); gap: 8px; touch-action: none; user-select: none; -webkit-user-select: none; }
+/* Where there are many, a finger has to be able to move the page. */
+.build .pads, .pads:has(> :nth-child(17)) { touch-action: pan-y; }
+.pad { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 1px; min-height: 5.6rem; padding: 10px 12px; background: var(--surface); text-align: start; }
+.pad b { max-width: 100%; margin-bottom: auto; overflow-wrap: anywhere; }
+.pad .muted { font-weight: 500; }
+.pad .muted::first-letter { text-transform: uppercase; }
+.pad.chosen { border-color: var(--line); box-shadow: 0 0 0 1px var(--line); }
+.pad.down, .pad.down:hover:not(:disabled) { background: color-mix(in srgb, var(--line) 42%, var(--solid)); }
 .sounds button { min-height: 2.3rem; padding-inline: .8rem; font-weight: 500; }
 .sounds button[aria-pressed=true] { font-weight: 700; }
 .quarters { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; direction: ltr; }
@@ -372,6 +386,43 @@ form { display: grid; gap: 14px; }
 .sample .strip .muted { font-size: .9rem; }
 /* Where all of the page is seen at once, the button above is enough. */
 @media (min-width: 1400px) { .sample .again { display: none; } }
+/* An instrument of one's own: all the keys, and above them the sounds that they play. */
+.build { display: flex; flex-direction: column; min-width: 0; }
+.build > .toolbar { padding: 10px 20px; border-bottom: 1px solid var(--hairline); }
+.build .empty { max-width: 62ch; padding: 24px 20px; }
+.build .pads { padding: 16px 20px 6px; }
+.build .strip { grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 20px 32px; }
+.build .strip section { gap: 12px; }
+.build .strip section .columns { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.build .list { max-height: 19rem; overflow-y: auto; }
+.build .list > li { padding: 0; }
+.build .list button { flex: 1; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; padding: 6px 14px; border: 0; border-radius: 0; background: none; font-weight: 600; text-align: start; }
+.build .list button[aria-pressed=true] { background: var(--selected); box-shadow: inset 3px 0 0 var(--line); color: var(--ink); }
+[dir=rtl] .build .list button[aria-pressed=true] { box-shadow: inset -3px 0 0 var(--line); }
+.map-scroll { overflow-x: auto; direction: ltr; background: var(--surface); border-bottom: 1px solid var(--border); }
+.map { position: relative; min-width: 72rem; user-select: none; -webkit-user-select: none; }
+.map .zones { position: relative; height: 3.9rem; }
+.zone { position: absolute; inset-block: 8px 6px; display: block; min-height: 0; padding: 0 4px; border-radius: 4px; font-size: .79rem; font-weight: 500; line-height: 1.4; text-align: left; white-space: nowrap; overflow: clip; }
+/* The name of a wide sound stays in sight while the keys are moved. */
+.zone :is(b, bdi) { position: sticky; left: 4px; display: block; width: max-content; max-width: 100%; overflow: hidden; }
+.zone bdi { text-overflow: ellipsis; }
+.edge { position: absolute; inset-block: 0; z-index: 1; width: 12px; cursor: ew-resize; touch-action: none; }
+.edge.low { transform: translateX(-100%); }
+.edge::before { content: ""; position: absolute; inset-block: 8px 6px; left: 0; width: 4px; border-radius: 3px; background: var(--ink); }
+.edge.low::before { left: auto; right: 0; }
+.map .keyboard { display: block; height: 8.4rem; border-width: 1px 0 0; border-radius: 0; background: #9a9aa2; }
+.map .keyboard > div { position: absolute; top: 0; height: 100%; }
+.map .keyboard > .black { height: 60%; transform: none; }
+.map .keyboard span { inset-inline: auto; left: 50%; z-index: 2; transform: translateX(-50%); white-space: nowrap; }
+/* The key on which a sound is as it was recorded. */
+.map .keyboard > :first-child span { left: 2px; transform: none; }
+.map .origin::after { content: ""; position: absolute; left: 50%; bottom: 1.9rem; width: 8px; height: 8px; margin-left: -4px; border-radius: 50%; background: #7a3cff; pointer-events: none; }
+.map .black.origin::after { bottom: 8px; background: #c3a5ff; }
+.find input { flex: 1 1 14rem; width: auto; }
+.pick .list { max-height: min(24rem, 44vh); overflow-y: auto; }
+.pick .list > li { flex-wrap: nowrap; padding: 2px 14px; }
+.pick label { flex: 1; min-width: 0; }
+.pick .what { flex-basis: auto; }
 .seam { direction: ltr; height: 4.6rem; border: 1px solid var(--hairline); border-radius: 6px; overflow: hidden; }
 .seam canvas { display: block; width: 100%; height: 100%; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -388,7 +439,8 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
 #toast { position: fixed; bottom: 5.6rem; inset-inline-end: 20px; max-width: min(360px, calc(100vw - 40px)); padding: 11px 18px; background: var(--solid); color: var(--ink); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 36px rgb(0 0 0 / .5); font-size: .93rem; font-weight: 500; z-index: 9; }
 #toast:empty { display: none; }
 
-@media (pointer: coarse) { button, a.button, input:not([type=checkbox], [type=range]), select { min-height: 44px; } button.small, .switches button { min-height: 40px; min-width: 40px; } .lane-head, .lane { height: 6.6rem; } .lane-head .meters { grid-column: 1 / -1; width: auto; } table.data th button.sort { min-height: 44px; } }
+@media (pointer: coarse) { .map { min-width: 160rem; } .edge { width: 28px; } .map .keyboard { height: 9.6rem; } .build .list button { min-height: 48px; }
+  button, a.button, input:not([type=checkbox], [type=range]), select { min-height: 44px; } button.small, .switches button { min-height: 40px; min-width: 40px; } .lane-head, .lane { height: 6.6rem; } .lane-head .meters { grid-column: 1 / -1; width: auto; } table.data th button.sort { min-height: 44px; } }
 /* The song and the panel under it share the window: only the tracks move. */
 @media (min-width: 761px) and (min-height: 600px) { .on-song { height: 100vh; height: 100dvh; } .on-song > main { min-height: 0; } }
 @media (max-width: 1000px) {

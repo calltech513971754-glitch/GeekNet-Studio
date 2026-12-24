@@ -97,7 +97,10 @@ function upload(path, file, part, signal) {
     request.setRequestHeader("Content-Type", "application/octet-stream");
     request.responseType = "json";
     request.upload.onprogress = (event) => { if (event.lengthComputable) part?.(event.loaded / event.total); };
-    request.onload = () => request.status < 300 ? resolve(request.response) : reject(new Error(problem(request.response?.error ?? "internal")));
+    request.onload = () => {
+      const code = request.response?.error ?? "internal";
+      if (request.status < 300) resolve(request.response); else reject(Object.assign(new Error(problem(code)), { code }));
+    };
     request.onerror = request.onabort = () => reject(new Error(t("connection_lost")));
     signal?.addEventListener("abort", () => request.abort());
     request.send(file);
@@ -134,6 +137,25 @@ function size(bytes) {
   return `${bytes.toFixed(step && bytes < 10 ? 1 : 0)} ${steps[step]}`;
 }
 const decibels = (value, lowest = -60) => value <= lowest ? "−∞ dB" : `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value).toFixed(1)} dB`;
+
+// ---------------------------------------------------------------- taking changes back
+
+/** Before a change of something that keeps its steps in {back, ahead, last}. One movement of a hand is one step. */
+function remember(owner, state, kind) {
+  const time = Date.now(), { back, last } = owner;
+  if (last?.kind !== kind || time - last.time > 800) back.push(JSON.stringify(state));
+  if (back.length > 200) back.shift();
+  Object.assign(owner, { ahead: [], last: { kind, time } });
+}
+/** The state before the last change, or after it again. Null: there is none. */
+function stepped(owner, state, again) {
+  const [from, to] = again ? [owner.ahead, owner.back] : [owner.back, owner.ahead];
+  if (!from.length) return null;
+  to.push(JSON.stringify(state));
+  owner.last = null;
+  return JSON.parse(from.pop());
+}
+const stepButtons = (owner, step) => [small("undo", t("undo"), () => step(false), "small", { disabled: !owner.back.length }), small("redo", t("redo"), () => step(true), "small", { disabled: !owner.ahead.length })];
 
 // ---------------------------------------------------------------- windows over the page
 
@@ -281,7 +303,7 @@ function listen() {
       if (whole?.current?.id !== before) { forgetSong(); if (["song", "projects"].includes(page)) draw(); }
       refresh();
     }
-    const flags = JSON.stringify([recording, now.playing, now.card, now.band?.playing, now.band?.part]);
+    const flags = JSON.stringify([recording, now.playing, now.card, now.loading, now.band?.playing, now.band?.part]);
     if (flags !== shown) { shown = flags; refresh(); }
     followers = followers.filter((follower) => follower.element.isConnected);
     for (const follower of followers) follower.move();
@@ -339,11 +361,12 @@ function follow(element, move) {
   return element;
 }
 
-const PAGES = { projects: projectsPage, song: () => songPage(), keys: () => keysPage(), library: () => libraryPage(), sample: () => samplePage(), korg: () => korgPage(), settings: settingsPage, guide: () => guidePage() };
+const PAGES = { projects: projectsPage, song: () => songPage(), keys: () => keysPage(), library: () => libraryPage(), sample: () => samplePage(), instrument: () => instrumentPage(), korg: () => korgPage(), settings: settingsPage, guide: () => guidePage() };
 
 function show(name) {
   if (name !== "library") hush();
   if (name !== "sample") hushSample();
+  if (down.size) quiet();
   page = name;
   history.replaceState(null, "", `#${name}`);
   draw();
@@ -360,7 +383,7 @@ function draw() {
 }
 
 function rail() {
-  const item = (name, symbol) => h("button", { type: "button", className: "item", onclick: () => show(name), "aria-current": page === name || page === "sample" && name === "library" ? "page" : null }, icon(symbol), t(`page_${name}`));
+  const item = (name, symbol) => h("button", { type: "button", className: "item", onclick: () => show(name), "aria-current": page === name || ["sample", "instrument"].includes(page) && name === "library" ? "page" : null }, icon(symbol), t(`page_${name}`));
   return h("nav", { className: "rail", "aria-label": t("main_menu") },
     h("a", { className: "home", href: "#projects", onclick: (event) => { event.preventDefault(); show("projects"); } }, h("img", { src: "/icon.png", alt: "GeekNet Recording Studio" })),
     item("projects", "projects"), item("song", "studio"), item("keys", "keys"), is("musician") && item("library", "library"), item("korg", "korg"), h("span", { className: "space" }),
@@ -373,7 +396,7 @@ const pageHead = (title, ...more) => h("header", { className: "page-head" }, h("
 // ---------------------------------------------------------------- what the studio has to say
 
 let dismissed = 0;
-const BAD_NOTES = ["card_lost", "refused", "samples_lost", "card_gaps", "recording_stopped", "disk", "damaged", "card_rate", "engine_failed", "engine_fell", "disk_full"];
+const BAD_NOTES = ["card_lost", "refused", "samples_lost", "card_gaps", "recording_stopped", "disk", "damaged", "card_rate", "engine_failed", "engine_fell", "disk_full", "sounds_missing"];
 function noteText({ code, more }) {
   if (code === "refused" || code === "recording_stopped") return t(`note_${code}`, problem(more));
   if (code === "measured") return t("note_measured", `${more.latency?.toFixed?.(1) ?? "?"} ms`);

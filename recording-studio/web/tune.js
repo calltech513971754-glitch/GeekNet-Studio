@@ -5,7 +5,7 @@
 
 const tunes = new Map();       // take → its voice: {take, state, error, curve, notes, how, saved, kept, asked}
 const wishes = new Map();      // track → the maqam, and how near to it and to the beat
-const tuneSteps = new Map();   // track → what can be taken back here, before it is in the song: {back, ahead, kind, time}
+const tuneSteps = new Map();   // track → what can be taken back here, before it is in the song: {back, ahead, last}
 let picked = [];               // the notes that are chosen
 let tuneBoxes = [];            // where every note was drawn: {note, x, y, wide, tall}
 let tuneFrame = null;          // what a hand draws around notes
@@ -185,23 +185,20 @@ function fillBetween(notes, key, set) {
 
 // ---------------------------------------------------------------- changes, and the way back
 
-const tuneState = (id) => JSON.stringify([wishes.get(id), voicesOf(trackOf(id)).map((voice) => [voice.take, asPlan(voice.notes)])]);
+const tuneState = (id) => [wishes.get(id), voicesOf(trackOf(id)).map((voice) => [voice.take, asPlan(voice.notes)])];
 
 /** Keeps how everything is, before a hand changes it. What goes on in one movement is one step. */
-function remember(id, kind) {
-  const steps = tuneSteps.get(id) ?? { back: [] }, time = Date.now();
-  if (kind !== steps.kind || time - steps.time > 1000) steps.back = [...steps.back.slice(-99), tuneState(id)];
-  tuneSteps.set(id, Object.assign(steps, { ahead: [], kind, time }));
+function rememberTune(id, kind) {
+  if (!tuneSteps.has(id)) tuneSteps.set(id, { back: [], ahead: [], last: null });
+  remember(tuneSteps.get(id), tuneState(id), kind);
 }
 
 const canStep = (again = false) => page === "song" && panel === "tune" && !tuneBusy && Boolean(tuneSteps.get(chosenTrack()?.id)?.[again ? "ahead" : "back"].length);
 /** Takes back the last change that is not in the song yet. The song itself has its own steps, further back. */
 function stepTune(again) {
   if (!canStep(again)) return false;
-  const id = chosenTrack().id, steps = tuneSteps.get(id), chosenNow = new Map(voicesOf(trackOf(id)).map((voice) => [voice, voice.notes.filter((note) => picked.includes(note)).map((note) => note.from)]));
-  const [how, plans] = JSON.parse((again ? steps.ahead : steps.back).pop());
-  (again ? steps.back : steps.ahead).push(tuneState(id));
-  steps.kind = null;
+  const id = chosenTrack().id, chosenNow = new Map(voicesOf(trackOf(id)).map((voice) => [voice, voice.notes.filter((note) => picked.includes(note)).map((note) => note.from)]));
+  const [how, plans] = stepped(tuneSteps.get(id), tuneState(id), again);
   wishes.set(id, how);
   for (const [take, plan] of plans) if (tunes.has(take)) tunes.get(take).notes = plan.map(asNote);
   picked = [...chosenNow].flatMap(([voice, places]) => voice.notes.filter((note) => places.some((place) => place >= note.from && place < note.to)));
@@ -211,7 +208,7 @@ function stepTune(again) {
 }
 
 function setWish(id, change, kind = Object.keys(change)[0]) {
-  remember(id, kind);
+  rememberTune(id, kind);
   wishes.set(id, { ...wishes.get(id), ...change });
   showTune(id);
 }
@@ -224,7 +221,7 @@ function showTune(id) {
 /** Changes the chosen notes by hand. 1 is their pitch and 2 their place: from then on, that stays whatever the page is set to. */
 function setPicked(kind, change, hand = 0) {
   const id = chosenTrack().id;
-  remember(id, kind);
+  rememberTune(id, kind);
   for (const note of picked) Object.assign(note, typeof change === "function" ? change(note) : change, { hand: note.hand | hand });
   showTune(id);
 }
@@ -333,7 +330,7 @@ function tuneSending(id, off) {
 
 /** Everything as it was sung. What was made before stays in the song until it is updated. */
 function resetTune(id) {
-  remember(id, "reset");
+  rememberTune(id, "reset");
   for (const voice of voicesOf(trackOf(id))) for (const note of voice.notes) Object.assign(note, { shift: 0, steady: 0, moved: 0, hand: 0 });
   wishes.set(id, { ...wishes.get(id), near: 0, grid: 0 });
   showTune(id);
@@ -375,7 +372,7 @@ const shiftPicked = (by) => setPicked("shift", (note) => ({ shift: limited(note.
 /** Puts other notes in the place of some that stand one after the other. */
 function replaceNotes(kind, first, count, make) {
   const track = chosenTrack(), voice = voicesOf(track).find((other) => other.notes.includes(first)), at = voice.notes.indexOf(first);
-  remember(track.id, kind);
+  rememberTune(track.id, kind);
   const made = make(voice.notes.slice(at, at + count)).map((note) => ({ ...note, slide: false, pitch: pitchOf(voice.curve, note) }));
   voice.notes.splice(at, count, ...made);
   picked = made.slice(-1);
@@ -561,7 +558,7 @@ function tunePressed(event) {
     if (!way) {
       if (Math.hypot(across, down) < 5) return;
       way = !note ? event.pointerType === "touch" ? "picture" : "frame" : !engineer() || !picked.includes(note) ? "none" : Math.abs(across) > Math.abs(down) ? "time" : "pitch";
-      if (["time", "pitch"].includes(way)) remember(track.id, event.timeStamp);
+      if (["time", "pitch"].includes(way)) rememberTune(track.id, event.timeStamp);
     }
     if (way === "picture") return lookFrom(from - across / view.scale);
     if (way === "frame") {

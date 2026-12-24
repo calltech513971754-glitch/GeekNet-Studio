@@ -11,6 +11,7 @@
 use crate::band::{self, Band, Part, Play, Style};
 use crate::card::{self, Faults, Open, Wish};
 use crate::dsp::{BLOCK, Cue, Mixer, QUIET, Stereo, amplitude};
+use crate::instruments::{Loaded, Own};
 use crate::midi::{self, Beat, Wires};
 use crate::model::{MAX_TRACKS, Master, OWN, Strip};
 use crate::tape::{Piece, Tape};
@@ -65,6 +66,8 @@ pub struct Reel {
 pub enum Ask {
     /// The sounds, the scale and the band.
     Keys(Keys),
+    /// The instrument that the keys play and the drums of the band, when people made them of their own sounds.
+    Own { keys: Option<Own>, kit: Option<Own> },
     Touch { touch: Touch },
     /// Which MIDI devices are used.
     Wires(midi::Wish),
@@ -122,6 +125,8 @@ impl Phones {
 #[serde(default)]
 pub struct Keys {
     pub sound: usize,
+    pub own: Option<String>, // the number of an instrument of one's own, which is played instead of the sound
+    pub kit: Option<String>, // and of a drum kit, instead of the drums of the band
     pub scale: String,
     pub root: u8,
     pub tuning: [f32; 12], // cents for each of the twelve keys
@@ -138,13 +143,14 @@ pub struct Keys {
 impl Default for Keys {
     fn default() -> Self {
         let style = band::styles().swap_remove(0);
-        Keys { sound: 0, scale: "piano".into(), root: 2, tuning: [0.0; 12], transpose: 0, split: Some(60), volume: 0.0, band_volume: -3.0, tempo: style.tempo, style, with_song: false, part: Part::One }
+        Keys { sound: 0, own: None, kit: None, scale: "piano".into(), root: 2, tuning: [0.0; 12], transpose: 0, split: Some(60), volume: 0.0, band_volume: -3.0, tempo: style.tempo, style, with_song: false, part: Part::One }
     }
 }
 
 impl Keys {
     pub fn valid(&self) -> bool {
         self.sound < band::SOUNDS.len()
+            && [&self.own, &self.kit].iter().all(|id| id.as_ref().is_none_or(|id| id.len() <= 40))
             && self.scale.len() <= 20
             && self.root < 12
             && self.tuning.iter().all(|cents| (-100.0..=100.0).contains(cents))
@@ -191,6 +197,8 @@ impl Keys {
 pub enum Touch {
     On { key: u8, strength: f32 },
     Off { key: u8 },
+    /// A key of the instrument that somebody is making, as it is: no scale, no chords. Strength 0 lets it go.
+    Try { key: u8, strength: f32 },
     Pedal { down: bool },
     Bend { cents: f32 },
     Quiet,
@@ -206,6 +214,7 @@ impl Touch {
         match self {
             Touch::On { key, strength } => Play::On(key.min(127), if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.7 }),
             Touch::Off { key } => Play::Off(key.min(127)),
+            Touch::Try { key, strength } => Play::Try(key.min(127), if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.0 }),
             Touch::Pedal { down } => Play::Pedal(down),
             Touch::Bend { cents } => Play::Bend(if cents.is_finite() { cents.clamp(-1200.0, 1200.0) } else { 0.0 }),
             Touch::Quiet => Play::Quiet,
@@ -1024,6 +1033,22 @@ struct Device {
     inputs: u16,
 }
 
+/// An instrument or a drum kit that somebody made. It is read by a thread of its own, which can take a moment.
+#[derive(Default)]
+struct OwnSounds {
+    asked: Option<Own>,
+    number: u64, // of the last time it was asked for
+    ready: Option<Arc<Loaded>>,
+    loading: bool,
+}
+
+struct Ready {
+    slot: usize,
+    number: u64,
+    loaded: Loaded,
+    missing: usize, // sounds that could not be read
+}
+
 pub struct Engine {
     faster: f64,
     test: bool,
@@ -1045,9 +1070,16 @@ pub struct Engine {
     recording: Option<Recording>,
     said: Instant,
     keys: Keys,
+    own: [OwnSounds; 2], // of the keys and of the drums
+    used: Vec<Arc<Loaded>>, // all that the sound card's thread may still hold
+    loads: (mpsc::Sender<Ready>, mpsc::Receiver<Ready>),
     band: bool, // it goes with what is played now
     wires: Option<Wires>,
     beat: Arc<Beat>,
+}
+
+fn chosen(slot: usize, loaded: Option<Arc<Loaded>>) -> Play {
+    if slot == 0 { Play::Own(loaded) } else { Play::Kit(loaded) }
 }
 
 impl Engine {
@@ -1076,6 +1108,9 @@ impl Engine {
             recording: None,
             said: Instant::now(),
             keys: Keys::default(),
+            own: Default::default(),
+            used: vec![],
+            loads: mpsc::channel(),
             band: false,
             wires: None,
             beat: Arc::default(),
@@ -1102,6 +1137,11 @@ impl Engine {
                     self.tell(tell);
                 }
                 self.keys = keys;
+                Ok(())
+            }
+            Ask::Own { keys, kit } => {
+                self.load(0, keys);
+                self.load(1, kit);
                 Ok(())
             }
             Ask::Touch { touch } => {
@@ -1195,6 +1235,42 @@ impl Engine {
         }
     }
 
+    /// Reads an instrument, or goes back to the sounds of the studio. Until it is ready the one before is played.
+    fn load(&mut self, slot: usize, asked: Option<Own>) {
+        let own = &mut self.own[slot];
+        if own.asked == asked {
+            return;
+        }
+        (own.number, own.loading) = (own.number + 1, asked.is_some());
+        own.asked = asked.clone();
+        let Some(asked) = asked else {
+            own.ready = None;
+            return self.tell(Tell::Play(chosen(slot, None)));
+        };
+        let (number, known, ready) = (own.number, self.used.clone(), self.loads.0.clone());
+        std::thread::spawn(move || {
+            let (loaded, missing) = Loaded::new(&asked, &known);
+            let _ = ready.send(Ready { slot, number, loaded, missing });
+        });
+    }
+
+    fn loaded(&mut self) {
+        while let Ok(Ready { slot, number, loaded, missing }) = self.loads.1.try_recv() {
+            if number != self.own[slot].number {
+                continue; // another one was chosen meanwhile
+            }
+            let loaded = Arc::new(loaded);
+            self.used.push(loaded.clone());
+            (self.own[slot].ready, self.own[slot].loading) = (Some(loaded.clone()), false);
+            self.tell(Tell::Play(chosen(slot, Some(loaded))));
+            if missing > 0 {
+                (self.say)(json!({"is": "sounds_missing", "count": missing}));
+            }
+        }
+        // Whatever nobody else holds any more is thrown away here, and not in the sound card's thread.
+        self.used.retain(|loaded| Arc::strong_count(loaded) > 1);
+    }
+
     fn tell(&mut self, told: Tell) {
         if let Some(device) = &mut self.device {
             // The ring holds a thousand; it is only full when the card stopped, and that is seen elsewhere.
@@ -1239,7 +1315,8 @@ impl Engine {
         let (out_stamps, stamps_b) = RingBuffer::new(4096);
         let (scene, rate) = (Box::new(self.scene(wish.rate, vec![], false)), wish.rate as f64);
         let (calls, click, phones, talking) = ((faults.clone(), shared.clone()), self.click, self.phones, self.talking);
-        let (band, settings, part) = (Band::new(wish.rate), self.keys.plays(None), self.keys.part);
+        let (band, mut settings, part) = (Band::new(wish.rate), self.keys.plays(None), self.keys.part);
+        settings.extend(self.own.iter().enumerate().map(|(slot, own)| Tell::Play(chosen(slot, own.ready.clone()))));
         let opened = card::open(&wish, faults.clone(), self.faster, move |inputs, outputs| {
             let ins = inputs as usize;
             let (to_monitor, monitor) = RingBuffer::new((ins * 8192 * 4).max(1));
@@ -1563,6 +1640,7 @@ impl Engine {
     pub fn tick(&mut self) {
         self.rolling();
         self.shift();
+        self.loaded();
         let mut gone = None;
         if let Some(device) = &mut self.device {
             for trash in &mut device.trash {
@@ -1638,6 +1716,7 @@ impl Engine {
         let band = shared.band.load(Relaxed);
         let chord = if band >> 4 & 15 < 12 { json!([band >> 4 & 15, band >> 8 & 15]) } else { Value::Null };
         let now = json!({
+            "loading": self.own.iter().any(|own| own.loading),
             "band": {"playing": band & 1 == 1, "part": PARTS[(band >> 1 & 7) as usize], "chord": chord, "beat": (f64::from_bits(shared.beat.load(Relaxed)) * 100.0).round() / 100.0},
             "is": "now",
             "card": true,
@@ -2055,6 +2134,55 @@ mod tests {
         for index in 0..45000 {
             assert!((samples[start + index] - sound(1000 + index as i64)).abs() < 1e-5, "{index}");
         }
+    }
+
+    #[test]
+    fn an_instrument_of_ones_own_is_read_beside_the_music_and_thrown_away_after_it() {
+        use crate::instruments::{Zone, tests::made};
+        let mut bench = Bench::new("own", 4.0, 48000, 256);
+        let own = |level: f32| made(false, vec![(vec![vec![level; 4800]], 48000, crate::wav::Marks { pitch: None, around: Some((0, 4800)) }, Zone { low: 0, high: 127, pitch: 6900, ..Zone::default() })]);
+        let (one, two) = (own(0.2), own(0.8));
+        // The second one is chosen before the first one was read. Only the second one is played.
+        bench.engine.ask(Ask::Own { keys: Some(one.0.clone()), kit: None });
+        bench.engine.ask(Ask::Own { keys: Some(two.0.clone()), kit: None });
+        assert!(bench.engine.own[0].loading && !bench.engine.own[1].loading);
+        let ready = |bench: &mut Bench| {
+            let end = Instant::now() + Duration::from_secs(3);
+            while bench.engine.own.iter().any(|own| own.loading) && Instant::now() < end {
+                bench.engine.tick();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(bench.engine.own.iter().all(|own| !own.loading));
+        };
+        ready(&mut bench);
+        let reel = || vec![Reel { track: 0, path: bench.path("keys.wav"), inputs: vec![OWN] }];
+        let reels = reel();
+        bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels });
+        bench.engine.ask(Ask::Touch { touch: Touch::On { key: 69, strength: 1.0 } });
+        bench.run_to(48000);
+        bench.engine.ask(Ask::Stop);
+        bench.until("recorded", 3.0);
+        let keys = whole(&bench.path("keys.wav"));
+        assert!((keys[keys.len() - 100] - 0.8 * 0.45).abs() < 1e-3, "{}", keys[keys.len() - 100]);
+        // Another card plays it as well. Then it is not chosen any more, and when its last sound is over it is gone.
+        bench.engine.ask(Ask::Open { input: Some("test".into()), output: "test".into(), outputs: 4, rate: 96000, buffer: 256, extra: 0 });
+        assert!(bench.engine.own[0].ready.is_some());
+        bench.engine.ask(Ask::Touch { touch: Touch::On { key: 69, strength: 1.0 } });
+        bench.engine.ask(Ask::Own { keys: None, kit: Some(one.0.clone()) });
+        ready(&mut bench);
+        assert_eq!(bench.engine.used.len(), 2);
+        bench.engine.ask(Ask::Touch { touch: Touch::Quiet });
+        let end = Instant::now() + Duration::from_secs(3);
+        while bench.engine.used.len() > 1 && Instant::now() < end {
+            bench.engine.tick();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(bench.engine.used.len(), 1);
+        // Files that are gone are told about, and nothing stops because of them.
+        std::fs::remove_dir_all(one.1).unwrap();
+        std::fs::remove_dir_all(two.1).unwrap();
+        bench.engine.ask(Ask::Own { keys: Some(two.0), kit: None });
+        assert_eq!(bench.until("sounds_missing", 3.0)["count"], 1);
     }
 
     #[test]

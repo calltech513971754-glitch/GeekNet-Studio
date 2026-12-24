@@ -555,7 +555,7 @@ class Strangers(unittest.TestCase):
 
     def test_nobody_comes_in_without_signing_in(self):
         nobody = Client(self.client.address)
-        paths = [("GET", path) for path in ("state", "projects", "users", "exports", "exports/x.wav", "activity", "me", "korg", "korg/0123456789ab", "korg/0123456789ab/zip", "wave?track=1&take=1", "voice?track=1&take=1", "library", "library/0123456789ab", "sample/0123456789ab", "live")]
+        paths = [("GET", path) for path in ("state", "projects", "users", "exports", "exports/x.wav", "activity", "me", "korg", "korg/0123456789ab", "korg/0123456789ab/zip", "wave?track=1&take=1", "voice?track=1&take=1", "library", "library/0123456789ab", "instruments", "sample/0123456789ab", "live")]
         paths += [("POST", path) for path in ("do", "voice", "users", "password", "korg", "rhythm", "library", "sample/0123456789ab", "library-file?name=x.wav", "import?name=x.wav", "korg-file?id=x&path=y", "korg-zip?name=x&model=")]
         for method, path in paths:
             headers = {"Content-Type": "application/json"} if method == "POST" else {}
@@ -569,7 +569,7 @@ class Strangers(unittest.TestCase):
         track = self.client.project()["tracks"][0]
         may = {     # the least that is needed
             "preview": [("GET", "state", None), ("GET", "projects", None), ("GET", "exports", None), ("GET", "korg", None)],
-            "musician": [("GET", "library", None), ("POST", "do", {"do": "stop"}), ("POST", "do", {"do": "play", "from": 0}), ("POST", "do", {"do": "desk", "desk": self.client.whole()["desk"]}), ("POST", "do", {"do": "keys", "keys": self.client.whole()["keys"]}),
+            "musician": [("GET", "library", None), ("GET", "instruments", None), ("POST", "do", {"do": "stop"}), ("POST", "do", {"do": "play", "from": 0}), ("POST", "do", {"do": "desk", "desk": self.client.whole()["desk"]}), ("POST", "do", {"do": "keys", "keys": self.client.whole()["keys"]}),
                          ("POST", "do", {"do": "cue", "track": track["id"], "level": None}), ("POST", "do", {"do": "phones_volume", "volume": 0})],
             "engineer": [("POST", "do", {"do": "strip", "track": track["id"], "strip": track["strip"]}), ("POST", "do", {"do": "add_track", "name": "חדש"}), ("POST", "do", {"do": "undo"}), ("POST", "do", {"do": "keep", "name": "x"}), ("POST", "korg", {"do": "begin"}),
                          ("POST", "do", {"do": "phones", "phones": self.client.whole()["phones"]})],
@@ -586,7 +586,8 @@ class Strangers(unittest.TestCase):
             self.assertEqual(self.people["engineer"].send("POST", "/api/do", json.dumps(body), {"Content-Type": "application/json"})[0], 403)
         for path in (f"voice?track={track['id']}&take=1", "sample/0123456789ab"):
             self.assertEqual(self.people["musician"].send("GET", f"/api/{path}")[0], 403, path)
-        for path, body in (("voice", {"track": track["id"], "plans": [], "how": {}}), ("pack", {"do": "make", "project": self.song, "password": PASSWORD}), ("pack", {"do": "open", "file": "x", "password": PASSWORD}), ("library", {"do": "remove", "id": "x"}), ("library", {"do": "clip", "track": 1, "clip": 1}), ("sample/0123456789ab", {"do": "pitch", "shape": {}})):
+        for path, body in (("voice", {"track": track["id"], "plans": [], "how": {}}), ("pack", {"do": "make", "project": self.song, "password": PASSWORD}), ("pack", {"do": "open", "file": "x", "password": PASSWORD}), ("library", {"do": "remove", "id": "x"}), ("library", {"do": "clip", "track": 1, "clip": 1}),
+                           ("library", {"do": "pitch", "id": "x"}), ("library", {"do": "instrument", "instrument": {"name": "x"}}), ("library", {"do": "remove_instrument", "id": "x"}), ("sample/0123456789ab", {"do": "pitch", "shape": {}})):
             self.assertEqual(self.people["musician"].send("POST", f"/api/{path}", json.dumps(body), {"Content-Type": "application/json"})[0], 403, body)
         for path in ("unpack", "library-file?name=x.wav"):
             self.assertEqual(self.people["musician"].send("POST", f"/api/{path}", b"x", {"Content-Type": "application/octet-stream"})[0], 403, path)

@@ -9,6 +9,7 @@ use crate::card::{self, Found};
 use crate::disk::{now, private_folder, random, read_json, read_or_aside, write_json};
 use crate::dsp::BLOCK;
 use crate::engine::{Ask, Keys, Line, Phones, Reel, Route, Song, Touch};
+use crate::instruments::Own;
 use crate::files;
 use crate::midi;
 use crate::model::{Clip, MAX_TRACKS, Master, OWN, Project, RATES, STAGES, Strip, Take, Track, Tuned, new_id};
@@ -268,6 +269,7 @@ pub struct Studio {
     swept: Instant,
     closing: bool,
     unsaved: bool, // the settings
+    own: [Option<Own>; 2], // the instrument of the keys and the kit of the band, as the engine was told
 }
 
 pub type Shared = Arc<Mutex<Studio>>;
@@ -421,6 +423,7 @@ impl Studio {
             swept: Instant::now(),
             closing: false,
             unsaved: false,
+            own: [None, None],
         })
     }
 
@@ -473,6 +476,30 @@ impl Studio {
     /// The keys. They do not wait for anything else.
     pub fn touch(&mut self, touch: Touch) {
         self.tell(&Ask::Touch { touch });
+    }
+
+    /// The numbers of the instrument and of the drum kit that were chosen, when they are people's own.
+    pub fn chosen(&self) -> [Option<String>; 2] {
+        [self.settings.keys.own.clone(), self.settings.keys.kit.clone()]
+    }
+
+    /// Tells the engine what these two are made of.
+    pub fn furnish(&mut self, chosen: [Option<String>; 2], own: [Option<Own>; 2]) {
+        if self.chosen() != chosen {
+            return; // others were chosen meanwhile, and whoever did that tells the engine
+        }
+        // What is not there any more is not chosen any more.
+        let there = [0, 1].map(|slot| chosen[slot].clone().filter(|_| own[slot].is_some()));
+        if there != chosen {
+            [self.settings.keys.own, self.settings.keys.kit] = there;
+            self.unsaved = true;
+            self.version += 1;
+        }
+        if own != self.own {
+            self.own = own.clone();
+            let [keys, kit] = own;
+            self.tell(&Ask::Own { keys, kit });
+        }
     }
 
     /// The desk speaks to the singer, as long as somebody holds the button.
@@ -627,6 +654,7 @@ impl Studio {
                 }
             }
             "recorded" => self.recorded(&said),
+            "sounds_missing" => self.note("sounds_missing", said["count"].clone()),
             "midi" => {
                 self.midi = said;
                 self.version += 1;
@@ -1376,6 +1404,8 @@ pub fn run_engine(studio: &Shared, program: PathBuf) {
                 (studio.engine, studio.child) = (child.stdin.take(), Some(child));
                 let (keys, wires) = (studio.settings.keys.clone(), studio.settings.wires.clone());
                 studio.tell(&Ask::Keys(keys));
+                let [keys, kit] = studio.own.clone();
+                studio.tell(&Ask::Own { keys, kit });
                 studio.tell(&Ask::Wires(wires));
                 studio.tell(&Ask::Cards);
             }

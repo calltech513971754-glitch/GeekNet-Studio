@@ -1,11 +1,13 @@
 //! The keys on the screen and the band that plays with them: sounds, scales with quarter tones, rhythms and
 //! accompaniment. Every sound is computed here. Nothing is a recording of an instrument, and nothing comes from
-//! another maker's keyboard.
+//! another maker's keyboard. People can play instruments and drum kits of their own as well: see instruments.rs.
 //!
 //! It runs in the sound card's own thread, so nothing here allocates or waits after `Band::new`.
 
+use crate::instruments::{Loaded, Sampler};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
+use std::sync::Arc;
 
 // ---------------------------------------------------------------- the same noise every time
 
@@ -485,8 +487,9 @@ struct Drum {
     again: &'static [f32],
 }
 
-/// In this order: dum, tek, ka, slap, riq, shaker, kick and clap.
-static DRUM_KINDS: [Drum; 8] = [
+pub const DRUMS: [&str; 8] = ["dum", "tek", "ka", "slap", "riq", "shaker", "kick", "clap"];
+/// In the same order.
+static DRUM_KINDS: [Drum; DRUMS.len()] = [
     Drum { level: 0.85, pan: 0.0, seconds: 0.6, tones: &[(150.0, 88.0, 1.0, 0.16), (300.0, 205.0, 0.25, 0.05)], noise: Some((300.0, 2500.0, 0.14, 0.008)), again: &[0.0] },
     Drum { level: 0.55, pan: 0.1, seconds: 0.25, tones: &[(960.0, 930.0, 0.4, 0.028), (1880.0, 1850.0, 0.42, 0.02), (3060.0, 3020.0, 0.25, 0.014)], noise: Some((2200.0, 9000.0, 0.6, 0.016)), again: &[0.0] },
     Drum { level: 0.38, pan: -0.1, seconds: 0.2, tones: &[(830.0, 810.0, 0.4, 0.022), (1650.0, 1630.0, 0.3, 0.016)], noise: Some((1800.0, 7000.0, 0.55, 0.012)), again: &[0.0] },
@@ -704,6 +707,7 @@ pub fn layers(part: Part, pad: bool) -> Layers {
 pub enum Play {
     On(u8, f32),
     Off(u8),
+    Try(u8, f32), // the same on an instrument of one's own, as it is: without the scale, and without chords
     Pedal(bool),
     Bend(f32), // cents
     Quiet,
@@ -718,6 +722,10 @@ pub enum Play {
     Stop,
     Wait(bool), // start with the first chord
     Chord(u8, u8),
+    /// What the keys play instead of a sound of the studio, and the drums of the band. Whoever sends one keeps another
+    /// one until it is not used any more, so that nothing is thrown away here.
+    Own(Option<Arc<Loaded>>),
+    Kit(Option<Arc<Loaded>>),
 }
 
 const VOICES: usize = 48;
@@ -729,8 +737,10 @@ pub struct Band {
     order: u64,
     drums: Vec<Vec<f32>>,
     hits: [Option<(usize, usize, f32)>; HITS], // which drum, how far, how loud
+    sampler: Sampler,
     // the keys
     sound: usize,
+    own: Option<Arc<Loaded>>,
     tuning: [f32; 12],
     transpose: i8,
     split: Option<u8>,
@@ -738,6 +748,7 @@ pub struct Band {
     bend: f32,
     down: u128, // the keys that choose the chord
     // the band
+    kit: Option<Arc<Loaded>>,
     style: Box<Style>,
     tempo: f32,
     pub playing: bool,
@@ -767,13 +778,16 @@ impl Band {
             order: 0,
             drums: DRUM_KINDS.iter().enumerate().map(|(index, recipe)| drum(recipe, 7919 * (index as u32 + 3), rate)).collect(),
             hits: [None; HITS],
+            sampler: Sampler::new(rate),
             sound: 0,
+            own: None,
             tuning: [0.0; 12],
             transpose: 0,
             split: None,
             pedal: false,
             bend: 0.0,
             down: 0,
+            kit: None,
             style: Box::new(styles().swap_remove(0)),
             tempo: 104.0,
             playing: false,
@@ -802,15 +816,21 @@ impl Band {
         match play {
             Play::On(key, strength) => self.press(key, strength),
             Play::Off(key) => self.release(key),
+            Play::Try(key, strength) => match &self.own {
+                Some(own) if strength > 0.0 => self.sampler.press(own, key, 0.0, strength),
+                _ => self.sampler.release(key, false),
+            },
             Play::Pedal(down) => {
                 self.pedal = down;
                 if !down {
                     self.voices.iter_mut().filter(|voice| voice.kept).for_each(Voice::let_go);
+                    self.sampler.pedal_up();
                 }
             }
             Play::Bend(cents) => self.bend = cents,
             Play::Quiet => {
                 self.voices.iter_mut().for_each(Voice::let_go);
+                self.sampler.quiet();
                 (self.down, self.pedal, self.bend) = (0, false, 0.0);
             }
             Play::Sound(sound) => self.sound = sound.min(SOUNDS.len() - 1),
@@ -830,11 +850,18 @@ impl Band {
             }
             Play::Wait(on) => self.waiting = on && !self.playing,
             Play::Chord(root, kind) => self.choose_chord((root % 12, kind.min(CHORDS.len() as u8 - 1))),
+            Play::Own(own) => self.own = own,
+            Play::Kit(kit) => self.kit = kit,
         }
         None
     }
 
     fn press(&mut self, key: u8, strength: f32) {
+        let strength = strength.clamp(0.05, 1.0);
+        // All the keys are drums, so none is left for chords.
+        if let Some(kit) = self.own.as_ref().filter(|own| own.drums) {
+            return self.sampler.press(kit, key, 0.0, strength);
+        }
         if self.split.is_some_and(|split| key < split) {
             self.down |= 1 << (key & 127);
             if let Some(chord) = chord_of(self.down) {
@@ -844,8 +871,11 @@ impl Band {
         }
         let cents = self.tuning[(key % 12) as usize];
         let key = (key as i16 + self.transpose as i16).clamp(0, 127) as u8;
+        if let Some(own) = &self.own {
+            return self.sampler.press(own, key, cents, strength);
+        }
         let sound = self.sound;
-        self.voice(false, sound, key, cents, strength.clamp(0.05, 1.0));
+        self.voice(false, sound, key, cents, strength);
     }
 
     fn release(&mut self, key: u8) {
@@ -858,6 +888,7 @@ impl Band {
         for voice in self.voices.iter_mut().filter(|voice| voice.on && !voice.band && voice.held && voice.key == key) {
             if self.pedal { (voice.held, voice.kept) = (false, true) } else { voice.let_go() }
         }
+        self.sampler.release(key, self.pedal);
     }
 
     fn choose_chord(&mut self, chord: (u8, u8)) {
@@ -902,6 +933,9 @@ impl Band {
     }
 
     fn hit(&mut self, drum: usize, strength: f32) {
+        if self.kit.as_ref().is_some_and(|kit| self.sampler.strike(kit, drum, strength)) {
+            return;
+        }
         let place = (0..HITS).max_by_key(|index| self.hits[*index].map_or(usize::MAX, |(_, at, _)| at)).unwrap_or(0);
         self.hits[place] = Some((drum, 0, strength));
     }
@@ -934,6 +968,8 @@ impl Band {
                 low[done + index] += two[index];
                 high[done + index] += two[index];
             }
+            self.sampler.run(false, self.bend, &mut left[done..done + count], &mut right[done..done + count]);
+            self.sampler.run(true, 0.0, &mut low[done..done + count], &mut high[done..done + count]);
             for hit in &mut self.hits {
                 if let Some((drum, at, strength)) = hit {
                     let (sound, pan) = (&self.drums[*drum], DRUM_KINDS[*drum].pan);
@@ -1140,6 +1176,69 @@ mod tests {
         for step in [6, 12, 16 + 6, 16 + 12] {
             assert!(loud(step * 7200) > quiet(step * 7200) * 1.5, "{step}: {} {}", quiet(step * 7200), loud(step * 7200));
         }
+    }
+
+    #[test]
+    fn keys_and_drums_of_ones_own_are_played_instead() {
+        use crate::instruments::{Loaded, Zone, tests::made};
+        use crate::wav::Marks;
+        let load = |(own, folder): (crate::instruments::Own, std::path::PathBuf)| {
+            let loaded = Arc::new(Loaded::new(&own, &[]).0);
+            std::fs::remove_dir_all(folder).unwrap();
+            loaded
+        };
+        let tone = |level: f32| vec![vec![level; 4800]];
+        let piano = load(made(false, vec![(tone(0.5), 48000, Marks { pitch: None, around: Some((0, 4800)) }, Zone { low: 0, high: 127, pitch: 6900, ..Zone::default() })]));
+        let kit = load(made(true, vec![(tone(0.5), 48000, Marks::default(), Zone { low: 40, high: 40, stroke: Some(0), ..Zone::default() })]));
+        let peak = |sound: &[f32]| sound.iter().fold(0f32, |peak, sample| peak.max(sample.abs()));
+        let mut band = Band::new(48000);
+        band.obey(Play::Split(Some(60)));
+        band.obey(Play::Own(Some(piano.clone())));
+        for key in [45, 69] {
+            band.obey(Play::On(key, 1.0)); // one for the chord, and one that is heard
+        }
+        let one = play(&mut band, 9600, 256, None);
+        assert!(one[0][100..].iter().all(|sample| (sample - 0.225).abs() < 1e-4) && peak(&one[1]) == 0.0);
+        assert_eq!(band.chord(), Some((9, 0)));
+        band.obey(Play::Pedal(true));
+        band.obey(Play::Off(69));
+        assert!((peak(&play(&mut band, 9600, 256, None)[0]) - 0.225).abs() < 1e-4);
+        // While it is made it is played as it is, also where the chords are.
+        band.obey(Play::Tuning([-50.0; 12]));
+        band.obey(Play::Try(40, 0.5));
+        assert!((play(&mut band, 9600, 256, None)[0][9000] - 0.225 * 1.5).abs() < 1e-4);
+        band.obey(Play::Try(40, 0.0));
+        play(&mut band, 48000, 256, None);
+        assert!((peak(&play(&mut band, 9600, 256, None)[0]) - 0.225).abs() < 1e-4 && band.chord() == Some((9, 0)));
+        // Another sound is chosen while this one rings: it ends as it would have, and the next one is the other.
+        band.obey(Play::Own(None));
+        band.obey(Play::Pedal(false));
+        assert!(play(&mut band, 48000, 256, None)[0][40000..].iter().all(|sample| *sample == 0.0));
+        assert_eq!(Arc::strong_count(&piano), 1);
+        // On a drum kit no key is left for chords.
+        band.obey(Play::Own(Some(kit.clone())));
+        band.obey(Play::On(40, 1.0));
+        band.obey(Play::Off(40));
+        let drum = play(&mut band, 9600, 256, None);
+        assert!(drum[0][..4800].iter().all(|sample| (sample - 0.225).abs() < 1e-4) && peak(&drum[0][4800..]) == 0.0);
+        assert_eq!(band.chord(), Some((9, 0)));
+        // The band plays its dums with the kit, exactly in their place. The rest is computed as before.
+        let run = |kit: Option<Arc<Loaded>>, block: usize| {
+            let mut band = Band::new(48000);
+            let only = |row: &str| [row.to_string(), row.to_string()];
+            let none = || only("");
+            band.obey(Play::Style(Box::new(Style { drum: only("D...T...D......."), riq: none(), kick: none(), clap: none(), ..styles().swap_remove(0) })));
+            band.obey(Play::Kit(kit));
+            band.obey(Play::Start(Part::One));
+            play(&mut band, 16 * 6000, block, Some((0.0, 120.0 / 60.0 / 48000.0)))[1].clone()
+        };
+        let (own, other, before) = (run(Some(kit.clone()), 256), run(Some(kit.clone()), 97), run(None, 256));
+        assert!(own.iter().zip(&other).all(|(one, two)| (one - two).abs() < 1e-6));
+        for at in [0, 8 * 6000] {
+            assert!(own[at..at + 4800].iter().all(|sample| (0.19..=0.225).contains(sample)) && own[at + 4800] == 0.0);
+        }
+        // The computed dum rings a little into the tek after it.
+        assert!(own[29_000..36_000].iter().zip(&before[29_000..]).all(|(one, two)| (one - two).abs() < 1e-6) && peak(&own[24_000..24_200]) > 0.1);
     }
 
     #[test]

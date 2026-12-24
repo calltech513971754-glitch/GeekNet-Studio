@@ -8,6 +8,7 @@ mod disk;
 mod dsp;
 mod engine;
 mod files;
+mod instruments;
 mod korg;
 mod library;
 #[cfg(target_os = "linux")]
@@ -236,6 +237,7 @@ fn run(folder: &Path, open: bool) -> Result<(), Box<dyn Error>> {
         setup_done: Box::new(move || show_on_console(net.network, port, None)),
         names: names.clone(),
     });
+    server::furnish(&app);
     run_engine(&studio, std::env::current_exe()?);
     look_after(&studio, folder);
     let tls = if net.network { Some(certificate(folder, &names)?) } else { None };
