@@ -103,8 +103,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "mac-$(date -u +%Y.%m.%d)-$GITHUB_RUN_NUMBER" GeekNet-Recording-Mac.zip GeekNet-Recording-Mac.zip.sha256 \
-            --target "$GITHUB_SHA" --prerelease --latest=false --title "GeekNet Recording Studio for Mac $(date -u +%d.%m.%Y)" \
-            --notes "A preview. For Macs with Apple silicon or an Intel processor, macOS 13 and later. It is not signed with a paid Apple account, so macOS asks before it opens it the first time: System Settings, Privacy & Security. It has not been tried with a real sound card on a Mac yet."
+            --target main --prerelease --latest=false --title "GeekNet Recording Studio for Mac $(date -u +%d.%m.%Y)" \
+            --notes "A preview. For Macs with Apple silicon or an Intel processor, macOS 13 and later. It is not signed with a paid Apple account, so macOS asks before it opens it the first time: System Settings, Privacy & Security. It has not been tried with a real sound card on a Mac yet. Built from $GITHUB_SHA of $GITHUB_REF_NAME."
 
   # The same tests on Apple silicon, when such a Mac is free.
   silicon:
@@ -171,11 +171,19 @@ jobs:
           path: |
             /mnt/disc/try/*.png
             /mnt/disc/try-bios/*.png
-      # Every disc gets a tag of its own, so none that somebody is trying is ever replaced.
+      # Every disc gets a tag of its own, so none that somebody is trying is ever replaced. The tags stand on main, because
+      # GitHub refuses one on a commit that a newer push has overtaken when that commit changes a workflow.
       - name: Release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "disc-all-$(date -u +%Y.%m.%d)-$GITHUB_RUN_NUMBER" geeknet-all.iso geeknet-all.iso.sha256 \
-            --target "$GITHUB_SHA" --prerelease --latest=false --title "Both studios on one disc $(date -u +%d.%m.%Y)" \
-            --notes "A preview. Installs Ubuntu Server 24.04 without a desktop, with GeekNet Studio and GeekNet Recording Studio inside. For Intel and AMD computers. **It erases the disk that you choose.**"
+            --target main --prerelease --latest=false --title "Both studios on one disc $(date -u +%d.%m.%Y)" \
+            --notes "A preview. Installs Ubuntu Server 24.04 without a desktop, with GeekNet Studio and GeekNet Recording Studio inside. For Intel and AMD computers. **It erases the disk that you choose.** Built from $GITHUB_SHA of $GITHUB_REF_NAME, with GeekNet Studio from $STUDIO."
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() && steps.release.outcome == 'failure' }}
+        with:
+          name: disc
+          path: geeknet-all.iso*
+          compression-level: 0
