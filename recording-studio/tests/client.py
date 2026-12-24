@@ -42,7 +42,10 @@ class Client:
         """Gives back the status, the headers and the body, whatever they are."""
         connection = self.connect()
         try:
-            connection.request(method, path, body, {**({"Cookie": self.cookie} if self.cookie else {}), **(headers or {})})
+            try:
+                connection.request(method, path, body, {**({"Cookie": self.cookie} if self.cookie else {}), **(headers or {})})
+            except (BrokenPipeError, ConnectionResetError):
+                pass      # it was refused before all of it was sent: the answer is there already
             response = connection.getresponse()
             return response.status, response.headers, response.read()
         finally:

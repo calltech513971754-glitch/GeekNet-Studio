@@ -3,7 +3,7 @@
 // The studio finds the notes and moves them. Where a note belongs is decided here, by the people who hear it.
 // Pitch is in cents: 100 is a half tone, 50 a quarter tone, and 6000 is middle C. The steps of a voice are 10 ms long.
 
-const tunes = new Map();       // take → its voice: {take, state, error, curve, notes, how, saved, kept}
+const tunes = new Map();       // take → its voice: {take, state, error, curve, notes, how, saved, kept, asked}
 const wishes = new Map();      // track → the maqam, and how near to it and to the beat
 const tuneSteps = new Map();   // track → what can be taken back here, before it is in the song: {back, ahead, kind, time}
 let picked = [];               // the notes that are chosen
@@ -123,7 +123,7 @@ function guessScale(track, names = Object.keys(SCALES).filter(hasRoot), tuning =
       let off = 0;
       for (let place = 0; place < 240; place += 1) if (sung[place]) off += sung[place] * far[step(place * 5 - root * 100 - offset)];
       // The last long note is mostly the root, and most songs are where the maqam usually is.
-      const last = Math.abs(nearestDegree(held.at(-1).pitch, [(root * 100 + offset + 1200) % 1200]).off) > 50, cost = off + 4 * last + (root !== SCALES[scale][0]) + (tuning ? 0 : Math.abs(offset) * 0.15);
+      const last = Math.abs(nearestDegree(held.at(-1).pitch, [degrees[0] + root * 100 + offset]).off) > 50, cost = off + 4 * last + (root !== SCALES[scale][0]) + (tuning ? 0 : Math.abs(offset) * 0.15);
       if (cost < best.cost) best = { cost, off, scale, root, offset };
     }
   }
@@ -237,7 +237,7 @@ function updateSong(id) {
       const { takes } = await ask("voice", { track: id, how, plans: voices.map((voice) => [voice.take, voice.notes.some(isMoved) ? asPlan(voice.notes) : []]) });
       voices.forEach((voice, index) => {
         tunes.set(takes[index], keep({ ...voice, take: takes[index], how: voice.notes.some(isMoved) ? how : null }));
-        voice.notes = JSON.parse(voice.saved).map(asNote);      // the take from before is as it was, for whoever goes back to it
+        Object.assign(voice, { notes: JSON.parse(voice.saved).map(asNote), asked: false });      // the take from before is as it was, for whoever goes back to it
       });
       tuneSteps.delete(id);
       toast(t("tune_done"));
@@ -321,14 +321,14 @@ function tuneSettings(id, off, set) {
 /** Whether there is a recording that the settings have not touched, beside others that they have. */
 function isBehind(track) {
   const how = wishes.get(track?.id), voices = voicesOf(track).filter((voice) => voice.state === "ready");
-  return Boolean(how && (how.near || how.grid) && voices.some((voice) => !voice.how && voice.notes.length && !voice.notes.some(isMoved)) && !waiting(track));
+  return Boolean(how && (how.near || how.grid) && voices.some((voice) => !voice.how && !voice.asked && voice.notes.length && !voice.notes.some(isMoved)) && !waiting(track));
 }
 
 function tuneSending(id, off) {
   const waits = waiting(trackOf(id)), voices = voicesOf(trackOf(id));
   if (!wishes.has(id) || !voices.some((voice) => voice.notes.length)) return [];
   return [h("p", { className: "muted", role: "status" }, tuneBusy ? t("tune_making") : waits ? t("tune_waits", waits) : t(isBehind(trackOf(id)) ? "tune_behind" : "tune_same")),
-    isBehind(trackOf(id)) ? button(t("tune_apply"), () => { for (const voice of voices) voice.how ??= wishes.get(id); setWish(id, {}, "apply"); }, "main", { disabled: off }) : button(t("tune_send"), () => updateSong(id), "main", { disabled: off || !waits })];
+    isBehind(trackOf(id)) ? button(t("tune_apply"), () => { for (const voice of voices) voice.asked = true; setWish(id, {}, "apply"); }, "main", { disabled: off }) : button(t("tune_send"), () => updateSong(id), "main", { disabled: off || !waits })];
 }
 
 /** Everything as it was sung. What was made before stays in the song until it is updated. */
