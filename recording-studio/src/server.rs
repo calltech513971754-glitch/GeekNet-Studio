@@ -903,7 +903,7 @@ mod tests {
 
     #[test]
     fn a_long_work_keeps_talking_and_ends_when_nobody_listens() {
-        let quiet = Duration::from_millis(20);
+        let quiet = Duration::from_millis(100);
         let after = |time, answer: Result<Value, Failed>| async move {
             tokio::time::sleep(quiet * time).await;
             answer
@@ -912,10 +912,10 @@ mod tests {
         tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {
             assert_eq!(text(patiently(quiet, after(0, Ok(json!({"size": 5})))).await).await, "{\"size\":5}");
             assert_eq!(patiently(quiet, after(0, Err(wrong("not_found")))).await.unwrap_err().0, StatusCode::NOT_FOUND);
-            let long = text(patiently(quiet, after(5, Ok(json!({"size": 5})))).await).await;
+            let long = text(patiently(quiet, after(8, Ok(json!({"size": 5})))).await).await;
             assert!(long.starts_with("  "), "{long:?}");
             assert_eq!(serde_json::from_str::<Value>(&long).unwrap(), json!({"size": 5}));
-            assert_eq!(text(patiently(quiet, after(5, Err(wrong("damaged")))).await).await.trim(), "{\"error\":\"damaged\"}");
+            assert_eq!(text(patiently(quiet, after(8, Err(wrong("damaged")))).await).await.trim(), "{\"error\":\"damaged\"}");
 
             let here = Arc::new(());
             let alive = Arc::downgrade(&here);

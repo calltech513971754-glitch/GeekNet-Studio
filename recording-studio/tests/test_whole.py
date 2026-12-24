@@ -68,9 +68,12 @@ class Studio:
         self.code = re.search(r"Setup code: (\S+)", (self.folder / "output.txt").read_bytes()[begin:].decode())[1] if needed else None
 
     def administrator(self):
-        """Signs the first one in, and waits for the sound card."""
+        """Signs the first one in, and takes the card for tests. The computer may have one of its own as well."""
         self.client.set_up(self.code, "admin", PASSWORD)
         self.client.until(lambda state: state["whole"]["card"], 10, "a sound card")
+        if self.client.whole()["card"]["output"] != "test":
+            self.client.do("card", input="test", output="test", buffer=256)
+            self.client.until(lambda state: (state["whole"]["card"] or {}).get("output") == "test", 10, "the card for tests")
         return self.client
 
     def person(self, role):
@@ -878,6 +881,30 @@ class Keeping(unittest.TestCase):
         self.assertEqual(len(client.get("library")["items"]), 2)
         self.assertEqual(client.send("GET", f"/api/library/{loop['id']}")[0], 404)
         self.assertEqual(len(list((self.studio.data / "library" / "removed").iterdir())), 1)        # moved aside, not deleted
+
+
+class Computer(unittest.TestCase):
+    """What this computer has itself. tests/soundcard.py does it properly, with cards that hear themselves."""
+
+    def test_its_own_sound_card(self):
+        studio = Studio(18516)
+        self.addCleanup(studio.end)
+        client = studio.administrator()
+        cards = [card for card in client.whole()["cards"] if card["id"] != "test"]
+        output, input = (next((card for card in cards if card[side]), None) for side in ("outputs", "inputs"))
+        if not output or not input:
+            self.skipTest(f"no sound card with both sides: {[card['name'] for card in cards]}")
+        rate = next(rate for rate in (48000, 44100, 96000) if rate in output["rates"] and rate in input["rates"])
+        client.do("create", name="x", client="", rate=rate, tempo=120, beats=4)
+        client.do("add_track", name="x")
+        client.do("track", track=client.project()["tracks"][0]["id"], name="x", inputs=[0], armed=True, monitor=False)
+        client.do("card", input=input["id"], output=output["id"], buffer=max(256, input["least"], output["least"]))
+        card = client.until(lambda state: (state["whole"]["card"] or {}).get("output") == output["id"] and state["whole"]["card"], 20, "its own card")
+        client.record(0, 3)
+        take = client.project()["tracks"][0]["takes"][0]
+        print(f"\n{output['name']}, {input['name']}: {card}, {take['length'] / rate:.2f} seconds, {codes(client)}")
+        self.assertGreater(take["length"], 2.5 * rate)
+        self.assertLess(take["length"], 10 * rate)
 
 
 if __name__ == "__main__":
