@@ -468,9 +468,13 @@ async fn converse(app: Arc<App>, mut socket: WebSocket, token: String, mut user:
     let mut clock = tokio::time::interval(Duration::from_millis(40));
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let (mut count, mut last, mut talking) = (0u32, String::new(), Talking { app: app.clone(), said: None });
+    let tls = app.tls.load(Relaxed);
     loop {
         tokio::select! {
             _ = clock.tick() => {
+                if app.tls.load(Relaxed) != tls {
+                    return; // the network was switched on or off, and whoever is far away is out
+                }
                 count += 1;
                 if talking.said.is_some_and(|said| said.elapsed() > TALKS) {
                     talking.set(false);

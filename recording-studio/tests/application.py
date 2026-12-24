@@ -7,6 +7,7 @@ FOLDER gets the pictures. System Events reads the window and presses its buttons
 permission for Accessibility."""
 
 import base64
+import http.client
 import json
 import re
 import shutil
@@ -107,7 +108,7 @@ def quit_it():
 def health(address=HERE):
     try:
         return json.loads(Client(address).send("GET", "/api/health")[2])
-    except (OSError, ValueError):
+    except (OSError, http.client.HTTPException):
         return {}
 
 
@@ -115,7 +116,7 @@ def answers(address):
     """Also to others: health() is only for this computer itself."""
     try:
         return Client(address).send("GET", "/")[0] == 200
-    except OSError:
+    except (OSError, http.client.HTTPException):
         return False
 
 

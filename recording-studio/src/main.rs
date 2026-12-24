@@ -239,6 +239,7 @@ impl Door {
 struct Front {
     door: Mutex<Option<Door>>,
     again: tokio::sync::Notify, // the network was switched on or off
+    refused: Mutex<Option<String>>, // why that could not be done
     studio: std::sync::OnceLock<studio::Shared>,
 }
 
@@ -344,13 +345,15 @@ const ALREADY: &str = "The studio is running already.";
 /// Answers until the studio is asked to stop. When the network is switched on or off meanwhile, it goes on answering
 /// there. Nothing else of the studio notices, and a recording runs on.
 async fn answer(app: Arc<App>, mut listener: std::net::TcpListener, folder: &Path, front: &Front) -> Result<(), Box<dyn Error>> {
+    let port = listener.local_addr()?.port();
+    let locks = |network: bool| if network { certificate(folder, &app.names).map(Some) } else { Ok(None) };
+    let there = |net: Net| -> Result<_, Box<dyn Error>> { Ok((listen(&Net { port: Some(port), ..net })?, locks(net.network)?)) };
+    let mut tls = locks(app.tls.load(Relaxed))?;
     let mut stop = std::pin::pin!(asked_to_stop());
     loop {
         listener.set_nonblocking(true)?;
-        let port = listener.local_addr()?.port();
-        let tls = if app.tls.load(Relaxed) { Some(certificate(folder, &app.names)?) } else { None };
         let handle = axum_server::Handle::new();
-        let mut serving = std::pin::pin!(serve(app.clone(), listener, tls, handle.clone()));
+        let mut serving = std::pin::pin!(serve(app.clone(), listener, tls.clone(), handle.clone()));
         let again = tokio::select! {
             done = &mut serving => return done,
             _ = &mut stop => false,
@@ -361,10 +364,15 @@ async fn answer(app: Arc<App>, mut listener: std::net::TcpListener, folder: &Pat
         if !again {
             return Ok(());
         }
-        let net = Net { port: Some(port), ..known(folder)? };
-        listener = listen(&net)?;
-        app.tls.store(net.network, Relaxed);
-        front.door().into_iter().for_each(|door| front.show(Door { network: net.network, ..door }));
+        (listener, tls) = match known(folder).map_err(Into::into).and_then(there) {
+            Ok(found) => found,
+            Err(error) => {
+                *front.refused.lock().unwrap_or_else(|broken| broken.into_inner()) = Some(error.to_string());
+                there(Net { network: tls.is_some(), port: None })?
+            }
+        };
+        app.tls.store(tls.is_some(), Relaxed);
+        front.door().into_iter().for_each(|door| front.show(Door { network: tls.is_some(), ..door }));
     }
 }
 

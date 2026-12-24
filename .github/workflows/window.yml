@@ -48,7 +48,8 @@ jobs:
           fi
       - run: cargo build --locked && mkdir -p target/release && cp target/debug/geeknet-recording target/release/
       - name: Keep what was built
-        run: tar -czf "$RUNNER_TEMP/built.tar.gz" "$HOME/.cargo/registry" "$PWD/target/debug/build" "$PWD/target/debug/deps" "$PWD/target/debug/.fingerprint"
+        continue-on-error: true
+        run: tar -czf "$RUNNER_TEMP/built.tar.gz" "$HOME/.cargo/registry" "$PWD/target/debug" && ls -l "$RUNNER_TEMP/built.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         continue-on-error: true
         with:

@@ -30,7 +30,9 @@ struct Words {
     go_on: &'static str,
     stop: &'static str,
     failed: &'static str,
+    stopped: &'static str,
     already: &'static str,
+    unchanged: &'static str,
     hide: &'static str,
     quit: &'static str,
     edit: &'static str,
@@ -54,7 +56,9 @@ const HEBREW: Words = Words {
     go_on: "להמשיך להקליט",
     stop: "לעצור ולצאת",
     failed: "האולפן לא עלה",
+    stopped: "האולפן נעצר",
     already: "האולפן כבר פועל במחשב הזה.",
+    unchanged: "לא היה אפשר לשנות את זה",
     hide: "הסתרה",
     quit: "יציאה",
     edit: "עריכה",
@@ -78,7 +82,9 @@ const ARABIC: Words = Words {
     go_on: "متابعة التسجيل",
     stop: "إيقاف وخروج",
     failed: "لم يبدأ الاستوديو",
+    stopped: "توقف الاستوديو",
     already: "الاستوديو يعمل بالفعل على هذا الحاسوب.",
+    unchanged: "تعذر تغيير هذا",
     hide: "إخفاء",
     quit: "إنهاء",
     edit: "تحرير",
@@ -102,7 +108,9 @@ const ENGLISH: Words = Words {
     go_on: "Go on recording",
     stop: "Stop and quit",
     failed: "The studio did not start",
+    stopped: "The studio stopped",
     already: "The studio is running on this computer already.",
+    unchanged: "This could not be changed",
     hide: "Hide",
     quit: "Quit",
     edit: "Edit",
@@ -204,31 +212,37 @@ define_class!(
         #[unsafe(method(switchNetwork:))]
         fn switch_network(&self, sender: &NSButton) {
             let (inside, on) = (self.ivars(), sender.state() == NSControlStateValueOn);
+            sender.setEnabled(false); // until it answers there
             match crate::change(&inside.folder, |net| net.network = on) {
-                Ok(()) => {
-                    sender.setEnabled(false); // until it answers there
-                    inside.front.again.notify_one();
-                }
-                Err(error) => {
-                    sender.setState(if on { NSControlStateValueOff } else { NSControlStateValueOn });
-                    self.say(inside.words.failed, &error.to_string(), &[]);
-                }
+                Ok(()) => inside.front.again.notify_one(),
+                Err(error) => *lock_plain(&inside.front.refused) = Some(error.to_string()),
             }
         }
 
         /// Several times in a second: what does the studio say?
         #[unsafe(method(look:))]
         fn look(&self, _: &NSTimer) {
-            let ended = lock_plain(&self.ivars().ended).take();
+            let (inside, words) = (self.ivars(), self.ivars().words);
+            let ended = lock_plain(&inside.ended).take();
             match ended {
                 Some(Ok(())) => std::process::exit(0), // somebody else asked it to stop
                 Some(Err(error)) => {
-                    let words = self.ivars().words;
-                    let (what, more) = if error == ALREADY { (words.already, "") } else { (words.failed, error.as_str()) };
+                    let (what, more) = match error.as_str() {
+                        ALREADY => (words.already, ""),
+                        error if inside.front.door().is_some() => (words.stopped, error),
+                        error => (words.failed, error),
+                    };
                     self.say(what, more, &[]);
                     std::process::exit(1);
                 }
                 None => self.refresh(),
+            }
+            let refused = lock_plain(&inside.front.refused).take();
+            if let Some(error) = refused {
+                if let (Some(face), Some(door)) = (inside.face.get(), inside.front.door()) {
+                    set_switch(face, &door);
+                }
+                self.say(words.unchanged, &error, &[]);
             }
         }
     }
@@ -236,6 +250,11 @@ define_class!(
 
 fn lock_plain<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+fn set_switch(face: &Face, door: &Door) {
+    face.others.setState(if door.network { NSControlStateValueOn } else { NSControlStateValueOff });
+    face.others.setEnabled(true);
 }
 
 /// The browser gets the setup code too, after a #, which is a part of the address that no browser sends anywhere.
@@ -316,8 +335,7 @@ impl Host {
         face.here.setHidden(false);
         face.code_is.setHidden(door.code.is_none());
         face.there.setHidden(far.is_none());
-        face.others.setState(if door.network { NSControlStateValueOn } else { NSControlStateValueOff });
-        face.others.setEnabled(true);
+        set_switch(face, &door);
         face.open.setEnabled(true);
         self.fit(face);
         if before.is_none_or(|before| before.here() != door.here()) {
