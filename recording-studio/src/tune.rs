@@ -39,11 +39,11 @@ pub struct Note {
     pub shift: i32,
     pub steady: i32, // 0 to 100: how much of its slow drifting is taken out. The vibrato stays
     pub moved: i32,  // milliseconds
-    pub hand: bool,  // set by hand, so that the page leaves it alone when it moves all the others
+    pub hand: u8,    // what was set by hand, 1 its pitch and 2 its place, so that the page leaves that alone when it moves all the others
 }
 
 /// A song has hundreds of notes, and they travel with the project.
-type Short = (u32, u32, i32, i32, bool, i32, i32, i32, bool);
+type Short = (u32, u32, i32, i32, bool, i32, i32, i32, u8);
 
 impl From<Short> for Note {
     fn from((from, to, pitch, swing, slide, shift, steady, moved, hand): Short) -> Self {
@@ -64,6 +64,7 @@ impl From<Note> for Short {
 pub struct Wishes {
     pub scale: String,
     pub root: u8, // from C
+    pub tuning: u16, // where the A is, in Hz. 0 is the usual 440
     pub near: u8, // 0 to 100: how near the notes come to the scale
     pub own: bool, // the scale as this singer sings it
     pub grid: u8, // notes in a beat, 0 for none
@@ -72,7 +73,7 @@ pub struct Wishes {
 
 impl Wishes {
     pub fn valid(&self) -> bool {
-        self.scale.len() <= 20 && self.scale.bytes().all(|byte| byte.is_ascii_lowercase()) && self.root < 12 && self.near <= 100 && self.grid <= 16 && self.time <= 100
+        self.scale.len() <= 20 && self.scale.bytes().all(|byte| byte.is_ascii_lowercase()) && self.root < 12 && (self.tuning == 0 || (400..=480).contains(&self.tuning)) && self.near <= 100 && self.grid <= 16 && self.time <= 100
     }
 }
 
@@ -81,7 +82,7 @@ pub fn sound_plan(plan: &[Note], steps: i64) -> bool {
     plan.len() <= 10_000
         && plan.windows(2).all(|pair| pair[0].to <= pair[1].from)
         && plan.iter().all(|note| {
-            note.from < note.to && i64::from(note.to) <= steps && (0..=12_000).contains(&note.pitch) && (0..=1200).contains(&note.swing) && (-1200..=1200).contains(&note.shift) && (0..=100).contains(&note.steady) && (-1000..=1000).contains(&note.moved)
+            note.from < note.to && i64::from(note.to) <= steps && (0..=12_000).contains(&note.pitch) && (0..=1200).contains(&note.swing) && (-1200..=1200).contains(&note.shift) && (0..=100).contains(&note.steady) && (-1000..=1000).contains(&note.moved) && note.hand < 4
         })
 }
 
@@ -161,6 +162,7 @@ struct Guess {
 }
 
 const GUESSES: usize = 7;
+const EDGE: usize = 8; // steps at the beginning and the end of a sound in which it may not be clear yet
 
 /// Both sides of a piece as one, softened, from `from` on.
 fn piece(sound: &mut dyn Sound, soft: &Soft, from: i64, length: usize) -> io::Result<Vec<f32>> {
@@ -273,7 +275,15 @@ fn follow(sound: &mut dyn Sound, rate: u32, going: &mut dyn FnMut(f32) -> io::Re
         }
         place = ways[step][place] as usize;
     }
-    // A click or a breath can look like a voice for a moment.
+    // Where a sound begins and where it fades, the pitch can leap away for a moment: that was not sung.
+    for (from, to) in runs(&curve) {
+        let leaps = |step: &usize| (curve[*step] - curve[*step - 1]).abs() > 120.0;
+        let first = (from + 1..to.min(from + EDGE)).rev().find(leaps).unwrap_or(from);
+        let last = (to.saturating_sub(EDGE).max(first) + 1..to).find(leaps).unwrap_or(to);
+        curve[from..first].fill(0.0);
+        curve[last..to].fill(0.0);
+    }
+    // A click or a breath can look like a voice, but not for long.
     for (from, to) in runs(&curve) {
         if to - from < 4 {
             curve[from..to].fill(0.0);
@@ -896,11 +906,11 @@ mod tests {
     fn a_plan_from_outside_is_checked() {
         let note = Note { from: 10, to: 20, pitch: 6000, ..Note::default() };
         assert!(sound_plan(&[note, Note { from: 20, to: 30, ..note }], 30) && sound_plan(&[], 0));
-        for wrong in [Note { to: 31, ..note }, Note { from: 20, ..note }, Note { shift: 1201, ..note }, Note { steady: -1, ..note }, Note { moved: 5000, ..note }, Note { pitch: i32::MIN, ..note }] {
+        for wrong in [Note { to: 31, ..note }, Note { from: 20, ..note }, Note { shift: 1201, ..note }, Note { steady: -1, ..note }, Note { moved: 5000, ..note }, Note { pitch: i32::MIN, ..note }, Note { hand: 4, ..note }] {
             assert!(!sound_plan(&[wrong], 30), "{wrong:?}");
         }
         assert!(!sound_plan(&[note, Note { from: 15, to: 25, ..note }], 30));
-        assert_eq!(serde_json::to_string(&note).unwrap(), "[10,20,6000,0,false,0,0,0,false]");
-        assert_eq!(serde_json::from_str::<Note>("[10,20,6000,0,false,0,0,0,false]").unwrap(), note);
+        assert_eq!(serde_json::to_string(&note).unwrap(), "[10,20,6000,0,false,0,0,0,0]");
+        assert_eq!(serde_json::from_str::<Note>("[10,20,6000,0,false,0,0,0,0]").unwrap(), note);
     }
 }

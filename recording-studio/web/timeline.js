@@ -6,7 +6,7 @@ let view = { from: 0, scale: 40 };            // seconds at the left edge, and p
 let chosen = { track: null, clip: null };
 let cursor = 0;                                // where the next play begins, in frames
 let playedFrom = 0;
-let panel = "strip";                           // strip, clip, takes, mixer, master
+let panel = "strip";                           // strip, clip, takes, tune, mixer, master
 let snap = localStorage.getItem("snap") !== "no";
 let ears = null;                               // whether the mixer shows what the singer hears. null: nobody chose yet
 let speaking = null;                           // what holds the microphone in the control room open: {by, timer}
@@ -31,6 +31,7 @@ function forgetSong() {
   chosen = { track: null, clip: null };
   [cursor, playedFrom, drag, marking, rolled] = [0, 0, null, null, null];
   shapes.clear();
+  forgetTunes();
 }
 
 /** Bars and beats, the way that musicians count: from 1. */
@@ -48,16 +49,20 @@ function clockText(frames) {
 function songPage() {
   if (!project()) return [pageHead(t("page_song")), h("div", { className: "page-body" }, h("div", { className: "card" }, h("p", {}, t("no_song")), h("div", { className: "actions" }, button(t("projects_show"), () => show("projects"), "main"))))];
   const file = h("input", { type: "file", accept: ".wav,.mp3,.flac,.m4a,.aac,.ogg,.aif,.aiff,audio/*", hidden: true, multiple: true, onchange: () => { bringIn([...file.files]); file.value = ""; } });
-  const head = part("header", "page-head", () => [project().name, project().client, project().stage, project().rate, whole.current.undo, whole.current.redo, recording, exporting], () => [
+  const canUndo = (again) => (whole.current[again ? "redo" : "undo"] || canStep(again)) && !recording;
+  const head = part("header", "page-head", () => [project().name, project().client, project().stage, project().rate, canUndo(), canUndo(true), recording, exporting], () => [
     h("h1", {}, h("bdi", {}, project().name)), h("span", { className: "muted" }, project().client && [h("bdi", {}, project().client), " · "], t(`stage_${project().stage}`), " · ", ltr(`${project().rate / 1000} kHz`)),
     h("span", { className: "space" }), h("div", { className: "tools" },
-    is("engineer") && [small("undo", t("undo"), () => act("undo"), "", { disabled: !whole.current.undo || recording }), small("redo", t("redo"), () => act("redo"), "", { disabled: !whole.current.redo || recording })],
+    is("engineer") && [small("undo", t("undo"), () => undo(), "", { disabled: !canUndo() }), small("redo", t("redo"), () => undo(true), "", { disabled: !canUndo(true) })],
     is("musician") && button(t("import"), () => file.click(), "", { symbol: "upload", disabled: recording }),
     is("engineer") && button(t("versions"), projectVersions, "", { symbol: "save" }),
     is("engineer") && button(t("project_details"), projectDetails, "", { symbol: "edit" }),
     button(exporting.some((item) => item.state === "working") ? `${t("export_works")} ${Math.round(exporting.at(-1).part * 100)}%` : t("export"), exportDialog, "", { symbol: "export" }))]);
   return [head, file, songArea(), desk()];
 }
+
+/** One step back, or forward again. What is not in the song yet goes first. */
+const undo = (again = false) => stepTune(again) || engineer() && act(again ? "redo" : "undo");
 
 function songArea() {
   canvases.clear();
@@ -220,6 +225,7 @@ function drawSong() {
   }
   for (const track of project().tracks) drawLane(track);
   movePlayhead();
+  drawTune();
 }
 
 function shade(context, width, height, strong) {
@@ -335,6 +341,7 @@ function movePlayhead() {
   songArea.line.hidden = x < 0 || x > width;
   songArea.line.style.left = `${ruler.left - box.left + x}px`;
   songArea.line.style.height = `${songArea.lanes.scrollHeight}px`;
+  moveTuneLine();
 }
 
 function zoomAround(seconds, factor) {
@@ -354,7 +361,11 @@ function wheel(event) {
   const across = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.shiftKey ? event.deltaY : 0;
   if (!across) return;
   event.preventDefault();
-  view.from = Math.min(Math.max(0, view.from + across / view.scale), Number(songArea.scroll.max));
+  lookFrom(view.from + across / view.scale);
+}
+
+function lookFrom(time) {
+  view.from = Math.min(Math.max(0, time), Number(songArea.scroll.max));
   drawSong();
 }
 
@@ -447,15 +458,15 @@ function lanePressed(event, id) {
 // ---------------------------------------------------------------- what is chosen
 
 function desk() {
-  const tabs = { strip: "tab_strip", clip: "tab_clip", takes: "tab_takes", mixer: "tab_mixer", master: "tab_master" };
+  const tabs = { strip: "tab_strip", clip: "tab_clip", takes: "tab_takes", ...(is("engineer") ? { tune: "tab_tune" } : {}), mixer: "tab_mixer", master: "tab_master" };
   return h("div", { className: "desk" },
     part("div", "tabs", () => [panel, chosenTrack()?.name], () => [Object.entries(tabs).map(([name, words]) =>
-      button(t(words), () => { panel = name; refresh(); }, "", { "aria-pressed": String(panel === name) })),
-      chosenTrack() && ["strip", "takes", "clip"].includes(panel) && h("span", { className: "muted" }, h("bdi", {}, chosenTrack().name))]),
+      button(t(words), () => { panel = name; refresh(); if (name === "tune") nearTune(); }, "", { "aria-pressed": String(panel === name) })),
+      chosenTrack() && ["strip", "takes", "clip", "tune"].includes(panel) && h("span", { className: "muted" }, h("bdi", {}, chosenTrack().name))]),
     part("div", "", () => [panel, panel === "mixer" ? mixerShows() : panel === "master" ? "" : [chosenTrack()?.id, chosenTrack()?.side],
       panel === "clip" && [chosenClip(), whole.desk.around, project().tracks.map((track) => track.name)], panel === "takes" && [chosenTrack()?.takes, chosenTrack()?.clips, whole.desk.around],
-      panel === "strip" && [chosenTrack()?.inputs, chosenTrack()?.name, whole.presets], recording, me.role],
-    () => ({ strip: stripPanel, clip: clipPanel, takes: takesPanel, mixer: mixerPanel, master: masterPanel })[panel]()));
+      panel === "tune" && Boolean(chosenTrack()?.clips.length), panel === "strip" && [chosenTrack()?.inputs, chosenTrack()?.name, whole.presets], recording, me.role],
+    () => ({ strip: stripPanel, clip: clipPanel, takes: takesPanel, tune: tunePanel, mixer: mixerPanel, master: masterPanel })[panel]()));
 }
 
 /** A slider that follows the studio, except while a hand is on it. */
@@ -605,8 +616,10 @@ function takesPanel() {
   const track = chosenTrack();
   if (!track?.takes.length) return h("p", { className: "empty" }, t("no_takes"));
   const region = whole.desk.around, heard = new Set(track.clips.map((clip) => clip.take));
-  return h("div", { className: "strip" }, h("section", {}, h("p", { className: "muted" }, t("takes_help")), h("ul", { className: "list" }, [...track.takes].reverse().map((take, index) =>
-    h("li", { className: heard.has(take.id) ? "now" : "" }, h("div", { className: "what" }, h("b", {}, t("take_number", track.takes.length - index)),
+  // What was made of a recording has the number of that recording.
+  const recordings = track.takes.filter((take) => !take.tuned).map((take) => take.id), name = (take) => t(take.tuned ? "take_tuned" : "take_number", recordings.indexOf(take.tuned?.of ?? take.id) + 1);
+  return h("div", { className: "strip" }, h("section", {}, h("p", { className: "muted" }, t("takes_help")), h("ul", { className: "list" }, [...track.takes].reverse().map((take) =>
+    h("li", { className: heard.has(take.id) ? "now" : "" }, h("div", { className: "what" }, h("b", {}, name(take)),
       h("span", { className: "muted" }, date(take.created), " · ", ltr(`${clockText(Math.max(0, take.at))} – ${clockText(take.at + take.length)}`))),
       heard.has(take.id) && h("span", { className: "lamp good" }, t("take_heard")),
       button(t("take_use"), () => act("choose", { track: track.id, take: take.id, start: Math.max(0, take.at), end: take.at + take.length }), "small", { disabled: !engineer() }),
@@ -683,7 +696,7 @@ async function exportDialog() {
       field(t("export_what"), h("select", { name: "what" }, options([["mix", t("export_mix")], ["stems", t("export_stems")]], "mix"))),
       field(t("export_format"), h("select", { name: "format" }, options([["wav", "WAV · 24 bit"], ["flac", "FLAC · 24 bit"], ["mp3", "MP3 · 320 kbps"]], "wav"))),
       field(t("export_level"), h("select", { name: "peak" }, options([["", t("export_as_is")], ["-1", "−1 dB"], ["-0.3", "−0.3 dB"], ["-3", "−3 dB"]], "")))),
-      h("p", { className: "muted" }, t("export_help"))], t("export_start"), async (data) => { await ask("do", { do: "export", stems: data.get("what") === "stems", format: data.get("format"), peak: data.get("peak") ? Number(data.get("peak")) : null }); await load(); progress(); }),
+      h("p", { className: "muted" }, t("export_help"))], t("export_start"), async (data) => { await bringTunes(); await ask("do", { do: "export", stems: data.get("what") === "stems", format: data.get("format"), peak: data.get("peak") ? Number(data.get("peak")) : null }); await load(); progress(); }),
     state, h("h3", {}, t("export_files")), list], [], "wide");
   const read = async () => {
     const { exports } = await ask("exports");
@@ -710,6 +723,7 @@ const setDesk = (change) => act("desk", { desk: { ...whole.desk, ...change } });
 async function playOrStop() {
   if (!project() || !is("musician")) return;
   if (now.playing || recording) return stopPlaying();
+  await bringTunes();
   playedFrom = whole.desk.looped && whole.desk.around ? whole.desk.around[0] : cursor;
   await act("play", { from: playedFrom });
 }
@@ -795,12 +809,12 @@ function tempoDialog() {
 
 // ---------------------------------------------------------------- the keyboard of the computer
 
-const SHORTCUTS = [["Space", "play"], ["R", "record"], ["Home", "to_start"], ["S", "split"], ["Delete", "clip_remove"], ["Ctrl + Z", "undo"], ["Ctrl + Shift + Z", "redo"], ["L", "loop"], ["C", "click"], ["T", "talk_hold"], ["+ −", "zoom_in"], ["← →", "shortcut_arrows"], ["Alt", "shortcut_alt"]];
+const SHORTCUTS = [["Space", "play"], ["R", "record"], ["Home", "to_start"], ["S", "split"], ["Delete", "clip_remove"], ["Ctrl + Z", "undo"], ["Ctrl + Shift + Z", "redo"], ["L", "loop"], ["C", "click"], ["T", "talk_hold"], ["+ −", "zoom_in"], ["← →", "shortcut_arrows"], ["↑ ↓", "shortcut_pitch"], ["Alt", "shortcut_alt"]];
 addEventListener("keydown", (event) => {
   if (!me || !project() || document.querySelector("dialog") || event.target.closest?.("input:not([type=range], [type=checkbox]), select, textarea")) return;
   const command = event.ctrlKey || event.metaKey, letters = page === "song" || page === "projects";
-  if (event.code === "KeyZ" && command) { event.preventDefault(); if (engineer()) act(event.shiftKey ? "redo" : "undo"); return; }
-  if (event.code === "KeyY" && command) { event.preventDefault(); if (engineer()) act("redo"); return; }
+  if (event.code === "KeyZ" && command) { event.preventDefault(); undo(event.shiftKey); return; }
+  if (event.code === "KeyY" && command) { event.preventDefault(); undo(true); return; }
   if (command || event.altKey) return;
   if (event.code === "Space" && !event.target.closest?.("button, a, summary, input")) { event.preventDefault(); if (!event.repeat) playOrStop(); return; }
   if (event.code === "KeyT" && ["song", "mixer"].includes(page) && mayTalk()) { event.preventDefault(); if (!event.repeat) speak(event.code); return; }

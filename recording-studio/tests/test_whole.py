@@ -246,11 +246,11 @@ class Song(unittest.TestCase):
         self.assertAlmostEqual(note[2], 6900, delta=2)
         self.assertAlmostEqual(heard["curve"][50], 6900, delta=2)
 
-        how = {"scale": "bayati", "root": 2, "near": 70, "own": True, "grid": 2, "time": 40}
+        how = {"scale": "bayati", "root": 2, "tuning": 442, "near": 70, "own": True, "grid": 2, "time": 40}
 
         def move(shift, take):
-            plan = [[*note[:5], shift, 0, 0, True]] if shift else []
-            made = self.client.post("voice", {"track": track["id"], "take": take, "plan": plan, "how": how})["take"]
+            plan = [[*note[:5], shift, 0, 0, 1]] if shift else []
+            made = self.client.post("voice", {"track": track["id"], "plans": [[take, plan]], "how": how})["takes"][0]
             samples, _ = left_side(self.file(self.export()[0]))
             part = samples[RATE // 4:RATE * 5 // 4]
             rounds = sum(before < 0 <= after for before, after in zip(part, part[1:]))
@@ -272,9 +272,22 @@ class Song(unittest.TestCase):
         self.client.do("shut")
         self.client.do("open", id=self.id)
         self.assertEqual([file.name for file in audio.iterdir()], [first["file"]])
-        for plan, more in (([[0, 5, 6900, 0, False, 5000, 0, 0, True]], {}), ([[5, 5, 6900, 0, False, 0, 0, 0, True]], {}), ([[0, 10 ** 6, 6900, 0, False, 1, 0, 0, True]], {}), ("x", {}), ([], {"near": 101}), ([], {"scale": "../x"})):
+        for plan, more in (([[0, 5, 6900, 0, False, 5000, 0, 0, 1]], {}), ([[5, 5, 6900, 0, False, 0, 0, 0, 1]], {}), ([[0, 10 ** 6, 6900, 0, False, 1, 0, 0, 1]], {}), ([[0, 5, 6900, 0, False, 1, 0, 0, 9]], {}), ("x", {}), ([], {"near": 101}), ([], {"tuning": 20}), ([], {"scale": "../x"})):
             with self.assertRaises(Refused):
-                self.client.post("voice", {"track": track["id"], "take": first["id"], "plan": plan, "how": {**how, **more}})
+                self.client.post("voice", {"track": track["id"], "plans": [[first["id"], plan]], "how": {**how, **more}})
+        # Two takes, each for a part of the song: they are corrected together, and one step back brings both back.
+        self.client.record(0, 1.5 / FASTER)
+        second = self.track()["takes"][1]
+        self.client.do("choose", track=track["id"], take=first["id"], start=0, end=RATE // 2)
+        both = [clip["take"] for clip in self.track()["clips"]]
+        self.assertEqual(both, [first["id"], second["id"]])
+        with self.assertRaises(Refused):       # when one of them does not work, none is changed and no file is left
+            self.client.post("voice", {"track": track["id"], "plans": [[first["id"], [[*note[:5], 50, 0, 0, 1]]], [999, []]], "how": how})
+        self.assertEqual({file.name for file in audio.iterdir()}, {first["file"], second["file"]})
+        made = self.client.post("voice", {"track": track["id"], "plans": [[take, [[*note[:5], 50, 0, 0, 1]]] for take in both], "how": how})["takes"]
+        self.assertEqual(([clip["take"] for clip in self.track()["clips"]], len(set(made + both))), (made, 4))
+        self.client.do("undo")
+        self.assertEqual([clip["take"] for clip in self.track()["clips"]], both)
 
     def test_a_loop_gives_a_take_for_every_round_and_a_part_can_be_chosen(self):
         self.song()
@@ -572,7 +585,7 @@ class Strangers(unittest.TestCase):
         for body in ({"do": "discard", "id": self.song}, {"do": "card", "input": None, "output": "test", "buffer": 256}):
             self.assertEqual(self.people["engineer"].send("POST", "/api/do", json.dumps(body), {"Content-Type": "application/json"})[0], 403)
         self.assertEqual(self.people["musician"].send("GET", f"/api/voice?track={track['id']}&take=1")[0], 403)
-        for path, body in (("voice", {"track": track["id"], "take": 1, "plan": [], "how": {}}), ("pack", {"do": "make", "project": self.song, "password": PASSWORD}), ("pack", {"do": "open", "file": "x", "password": PASSWORD}), ("library", {"do": "remove", "id": "x"})):
+        for path, body in (("voice", {"track": track["id"], "plans": [], "how": {}}), ("pack", {"do": "make", "project": self.song, "password": PASSWORD}), ("pack", {"do": "open", "file": "x", "password": PASSWORD}), ("library", {"do": "remove", "id": "x"})):
             self.assertEqual(self.people["musician"].send("POST", f"/api/{path}", json.dumps(body), {"Content-Type": "application/json"})[0], 403, body)
         for path in ("unpack", "library-file?name=x.wav"):
             self.assertEqual(self.people["musician"].send("POST", f"/api/{path}", b"x", {"Content-Type": "application/octet-stream"})[0], 403, path)

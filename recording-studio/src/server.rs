@@ -7,7 +7,6 @@ use crate::disk;
 use crate::engine::Touch;
 use crate::korg::{self, Korg, Plan};
 use crate::library::{self, Library};
-use crate::model::Tuned;
 use crate::studio::{self, Act, Shared, lock};
 use crate::users::{Next, Role, User, Users, same};
 use axum::Router;
@@ -642,8 +641,7 @@ async fn voice(State(app): State<Arc<App>>, headers: HeaderMap, Query(asked): Qu
 #[serde(deny_unknown_fields)]
 struct Retune {
     track: u32,
-    take: u32,
-    plan: Vec<crate::tune::Note>,
+    plans: Vec<(u32, Vec<crate::tune::Note>)>, // for every take, its notes and where they go
     how: crate::tune::Wishes,
 }
 
@@ -652,7 +650,7 @@ async fn retune(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) ->
     let asked: Retune = read(&body)?;
     let here = Arc::new(());
     let alive = Arc::downgrade(&here);
-    let job = work(move || Ok(json!({"take": studio::retune(&app.studio, &app.voices, asked.track, asked.take, Tuned { of: 0, plan: asked.plan, how: asked.how }, &alive)?})));
+    let job = work(move || Ok(json!({"takes": studio::retune(&app.studio, &app.voices, asked.track, asked.plans, &asked.how, &alive)?})));
     patiently(Duration::from_secs(4), async move {
         let _here = here;
         job.await

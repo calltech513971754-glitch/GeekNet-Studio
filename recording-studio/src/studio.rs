@@ -13,7 +13,7 @@ use crate::midi;
 use crate::model::{Clip, MAX_TRACKS, Master, OWN, Project, RATES, STAGES, Strip, Take, Track, Tuned, new_id};
 use crate::pack;
 use crate::tape::pieces;
-use crate::tune::{self, Voice};
+use crate::tune::{self, Note, Voice, Wishes};
 use crate::users::Role;
 use crate::wav::{Reader, Writer, repair};
 use serde::{Deserialize, Serialize};
@@ -1511,7 +1511,7 @@ pub fn hear(studio: &Shared, voices: &Voices, track: u32, take: u32, alive: &Ali
             let mut sound = sung(&path, &take).map_err(|_| "file_missing")?;
             let rate = sound.reader.rate;
             if take.length / rate as i64 > tune::LONGEST {
-                return Err("too_long");
+                return Err("voice_long");
             }
             let voice = Arc::new(tune::listen(&mut sound, rate, &mut going(alive)).map_err(|_| "disk")?);
             known.push_front((path.clone(), take.from, take.length, voice.clone()));
@@ -1522,16 +1522,24 @@ pub fn hear(studio: &Shared, voices: &Voices, track: u32, take: u32, alive: &Ali
     Ok(Heard { take, made, voice, path })
 }
 
-/// Makes a take from a recording with its notes moved, and lets it be heard wherever the other take was. The
-/// recording stays as it is. A plan that moves nothing brings it back.
-pub fn retune(studio: &Shared, voices: &Voices, track: u32, take: u32, wish: Tuned, alive: &Alive) -> Answer<u32> {
-    let heard = hear(studio, voices, track, take, alive)?;
-    let source = &heard.take;
-    let made_of = Tuned { of: source.id, ..wish };
-    let plan = &made_of.plan;
-    if !tune::sound_plan(plan, heard.voice.curve.len() as i64) || !made_of.how.valid() {
-        return Err("bad_request");
-    }
+/// A take with its notes moved, as a file of its own beside the recording.
+fn write_tuned(heard: &Heard, plan: &[Note], target: &Path, alive: &Alive) -> std::io::Result<()> {
+    let mut sound = sung(&heard.path, &heard.take)?;
+    let (channels, rate) = (sound.reader.channels, sound.reader.rate);
+    let (mut writer, mut both) = (Writer::create(target, channels as u16, rate)?, vec![]);
+    tune::change(&mut sound, rate, &heard.voice, plan, &mut going(alive), &mut |left, right| {
+        both.clear();
+        left.iter().zip(right).for_each(|(left, right)| both.extend_from_slice(&[*left, *right][..channels]));
+        writer.write(&both)
+    })?;
+    writer.finish()?;
+    Ok(())
+}
+
+/// Moves the notes in some takes of a track, each as its plan says. What comes out are new takes, which are heard
+/// wherever the others were, and the recordings stay as they are. A plan that moves nothing brings the recording
+/// back. All of it is one step, to undo at once. The answer has the new takes in the same order.
+pub fn retune(studio: &Shared, voices: &Voices, track: u32, plans: Vec<(u32, Vec<Note>)>, how: &Wishes, alive: &Alive) -> Answer<Vec<u32>> {
     let id = {
         let studio = lock(studio);
         if studio.busy() {
@@ -1539,47 +1547,53 @@ pub fn retune(studio: &Shared, voices: &Voices, track: u32, take: u32, wish: Tun
         }
         studio.current.as_ref().map(|current| current.id.clone()).ok_or("no_project")?
     };
-    let changes = plan.iter().any(|note| (note.shift, note.steady, note.moved) != (0, 0, 0));
-    let file = format!("{TUNED}{}.wav", random(8));
-    let target = heard.path.with_file_name(&file);
-    let make = || -> std::io::Result<()> {
-        let mut sound = sung(&heard.path, source)?;
-        let (channels, rate) = (sound.reader.channels, sound.reader.rate);
-        let (mut writer, mut both) = (Writer::create(&target, channels as u16, rate)?, vec![]);
-        tune::change(&mut sound, rate, &heard.voice, plan, &mut going(alive), &mut |left, right| {
-            both.clear();
-            left.iter().zip(right).for_each(|(left, right)| both.extend_from_slice(&[*left, *right][..channels]));
-            writer.write(&both)
-        })?;
-        writer.finish()?;
-        Ok(())
+    let mut files = vec![];
+    let make = |(take, plan): (u32, Vec<Note>)| {
+        let heard = hear(studio, voices, track, take, alive)?;
+        if !tune::sound_plan(&plan, heard.voice.curve.len() as i64) || !how.valid() {
+            return Err("bad_request");
+        }
+        if plan.iter().all(|note| (note.shift, note.steady, note.moved) == (0, 0, 0)) {
+            return Ok((take, heard.take, None));
+        }
+        let file = format!("{TUNED}{}.wav", random(8));
+        let target = heard.path.with_file_name(&file);
+        files.push(target.clone());
+        write_tuned(&heard, &plan, &target, alive).map_err(|_| "disk")?;
+        let tuned = Tuned { of: heard.take.id, plan, how: how.clone() };
+        Ok((take, heard.take, Some((file, tuned))))
     };
-    let made = if changes { make().map_err(|_| "disk") } else { Ok(()) };
-    let result = made.and_then(|_| {
+    let result = plans.into_iter().map(make).collect::<Answer<Vec<_>>>().and_then(|made| {
         let mut studio = lock(studio);
         if studio.current.as_ref().is_none_or(|current| current.id != id) {
             return Err("no_project");
         }
-        let mut made = source.id;
+        let mut takes = vec![];
         studio.cut(|project| {
             let mut next = project.next;
             let track = project.track(track).ok_or("not_found")?;
-            if changes {
-                made = new_id(&mut next);
-                track.takes.push(Take { id: made, file: file.clone(), from: 0, created: now(), tuned: Some(made_of.clone()), ..source.clone() });
+            for (take, source, tuned) in made {
+                let heard = if let Some((file, tuned)) = tuned {
+                    let id = new_id(&mut next);
+                    track.takes.push(Take { id, file, from: 0, created: now(), tuned: Some(tuned), ..source });
+                    id
+                } else {
+                    source.id
+                };
+                takes.push((take, heard));
             }
-            track.clips.iter_mut().filter(|clip| clip.take == take).for_each(|clip| clip.take = made);
-            // What it was before this is not worth a place in the list: undo brings it back.
-            if ![source.id, made].contains(&take) && track.takes.iter().all(|other| other.tuned.as_ref().is_none_or(|tuned| tuned.of != take)) {
-                track.takes.retain(|other| other.id != take);
+            for clip in &mut track.clips {
+                clip.take = takes.iter().find(|(take, _)| *take == clip.take).map_or(clip.take, |(_, heard)| *heard);
             }
+            // What was made before this and is not heard any more is not worth a place in the list: undo brings it back.
+            track.takes.retain(|other| other.tuned.is_none() || track.clips.iter().any(|clip| clip.take == other.id) || takes.iter().all(|(take, _)| *take != other.id));
             project.next = next;
             Ok(())
         })?;
-        Ok(made)
+        Ok(takes.into_iter().map(|(_, heard)| heard).collect())
     });
-    if result.is_err() && changes {
-        let _ = std::fs::remove_file(&target);
+    if result.is_err() {
+        files.iter().for_each(|file| drop(std::fs::remove_file(file)));
     }
     result
 }

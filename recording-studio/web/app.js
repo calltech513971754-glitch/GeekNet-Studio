@@ -307,15 +307,28 @@ setInterval(async () => { if (me && live && !document.hidden) { try { await load
 
 // ---------------------------------------------------------------- drawing
 
+/** What the keyboard can reach. */
+const reach = (element) => [...element.querySelectorAll("button, input, select, textarea, a[href]")];
+const same = (first, second) => ["tagName", "type", "title", "ariaLabel"].every((key) => first[key] === second[key]);
+
 function part(tag, className, pick, drawPart, more = {}) {
   const element = h(tag, { className, ...more });
-  parts.push({ element, pick, last: null, draw: () => element.replaceChildren(...[drawPart()].flat(3).filter(Boolean)) });
+  const draw = () => {
+    // Whoever works with the keyboard stays on the button that they pressed, although it is a new one now.
+    const on = document.activeElement, place = element.contains(on) ? reach(element).indexOf(on) : -1;
+    element.replaceChildren(...[drawPart()].flat(3).filter(Boolean));
+    const found = place < 0 ? null : reach(element)[place];
+    if (found && same(found, on)) found.focus({ preventScroll: true });
+  };
+  parts.push({ element, pick, last: null, draw });
   return element;
 }
 
+const isShown = (item) => item.last === null || item.element.isConnected;
 function refresh() {
-  parts = parts.filter((item) => item.last === null || item.element.isConnected);
+  parts = parts.filter(isShown);
   for (const item of parts) {
+    if (!isShown(item)) continue; // what was around it is drawn anew
     const data = JSON.stringify(item.pick());
     if (data !== item.last) { item.last = data; item.draw(); }
   }
