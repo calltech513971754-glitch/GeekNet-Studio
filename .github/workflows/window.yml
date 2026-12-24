@@ -1,0 +1,79 @@
+# Only while the window of the Mac application is being built: a quick build for one kind of Mac, and its test.
+name: Window
+on:
+  push:
+    branches: [claude/project-thread-98ux75]
+    paths: ["recording-studio/**", ".github/workflows/window.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: window
+  cancel-in-progress: true
+
+jobs:
+  window:
+    if: contains(github.event.head_commit.message, '[window]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0" # as in mac/Info.plist
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        working-directory: recording-studio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update
+      - name: What an earlier run has built
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=built-${{ matrix.os }}&per_page=1" --jq '.artifacts[0].workflow_run.id // empty')
+          if [ -n "$run" ]; then
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n "built-${{ matrix.os }}" -D "$RUNNER_TEMP/built"
+            tar -C / -xzf "$RUNNER_TEMP/built/built.tar.gz"
+            rm -r "$RUNNER_TEMP/built"
+          fi
+      - run: cargo build --locked && mkdir -p target/release && cp target/debug/geeknet-recording target/release/
+      - name: Keep what was built
+        run: tar -czf "$RUNNER_TEMP/built.tar.gz" "$HOME/.cargo/registry" "$PWD/target/debug/build" "$PWD/target/debug/deps" "$PWD/target/debug/.fingerprint"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: built-${{ matrix.os }}
+          path: ${{ runner.temp }}/built.tar.gz
+          compression-level: 0
+          retention-days: 2
+      - run: sh mac/bundle.sh GeekNet-Recording-Mac.zip
+      - name: The application, as a person opens it
+        run: python3 -u -B tests/application.py GeekNet-Recording-Mac.zip "$RUNNER_TEMP/window"
+      - name: What else there is to see
+        if: ${{ !cancelled() }}
+        run: |
+          shot() {
+            screencapture -x -t jpg "$RUNNER_TEMP/$1.jpg" && sips -Z 1100 -s formatOptions 55 "$RUNNER_TEMP/$1.jpg" >/dev/null
+            echo "$1.jpg, a JPEG in base64: $(base64 -i "$RUNNER_TEMP/$1.jpg")"
+          }
+          sw_vers; system_profiler SPAudioDataType SPDisplaysDataType | head -60
+          mkdir "$HOME/Downloads/new" && ditto -x -k GeekNet-Recording-Mac.zip "$HOME/Downloads/new"
+          app="$HOME/Downloads/new/GeekNet Recording.app"
+          codesign -dv --verbose=2 "$app" 2>&1 | head -20
+          xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" "$app"
+          spctl --assess -vv "$app" || true
+          (open "$app" || true) & sleep 10; shot blocked
+          open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"; sleep 12; shot settings
+          osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' || true
+          rm -rf "$HOME/GeekNet Recording"
+          open "$RUNNER_TEMP/window/GeekNet Recording.app"; sleep 12; shot dark

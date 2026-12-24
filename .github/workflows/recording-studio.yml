@@ -16,6 +16,7 @@ env:
 
 jobs:
   linux:
+    if: ${{ !contains(github.event.head_commit.message, '[window]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -72,6 +73,7 @@ jobs:
 
   # Macs are seldom free. Whichever comes builds the application for both kinds and tests it, and the first one releases it.
   mac:
+    if: ${{ !contains(github.event.head_commit.message, '[window]') }}
     strategy:
       fail-fast: false
       matrix:
