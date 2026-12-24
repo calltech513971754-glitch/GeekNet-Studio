@@ -1,0 +1,258 @@
+//! A project: its tracks, what was recorded, how it is cut and how it is mixed.
+//! Places and lengths in a song are frames at the project's own sample rate.
+
+use serde::{Deserialize, Serialize};
+
+pub const MAX_TRACKS: usize = 48;
+pub const BANDS: [f32; 5] = [100.0, 300.0, 1000.0, 3500.0, 10000.0];
+
+/// The treatment of one track. Nothing here changes a recording; it is applied while playing and exporting.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Strip {
+    pub volume: f32, // decibels; -60 is silence
+    pub pan: f32,    // -1 left, 1 right
+    pub muted: bool,
+    pub solo: bool,
+    pub bypass: bool, // hear it without any treatment, only volume and pan
+    pub cut: bool,    // remove what is below a voice
+    pub tones: [f32; 5],
+    pub gate: f32,  // decibels; -80 is off
+    pub ess: f32,   // 0 to 1
+    pub press: f32, // 0 to 1
+    pub room: f32,  // 0 to 1, how much goes to the reverb
+    pub echo: f32,  // 0 to 1, how much goes to the delay
+}
+
+impl Default for Strip {
+    fn default() -> Self {
+        Strip { volume: 0.0, pan: 0.0, muted: false, solo: false, bypass: false, cut: false, tones: [0.0; 5], gate: -80.0, ess: 0.0, press: 0.0, room: 0.0, echo: 0.0 }
+    }
+}
+
+impl Strip {
+    pub fn valid(&self) -> bool {
+        (-60.0..=12.0).contains(&self.volume)
+            && (-1.0..=1.0).contains(&self.pan)
+            && self.tones.iter().all(|tone| (-15.0..=15.0).contains(tone))
+            && (-80.0..=0.0).contains(&self.gate)
+            && [self.ess, self.press, self.room, self.echo].iter().all(|value| (0.0..=1.0).contains(value))
+    }
+}
+
+/// The whole mix, after the tracks.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Master {
+    pub volume: f32,
+    pub tones: [f32; 5],
+    pub press: f32,
+    pub limit: bool,
+    pub ceiling: f32,      // decibels, for the limiter
+    pub room_seconds: f32, // how long the reverb rings
+    pub echo_beats: f32,
+    pub echo_back: f32, // how much of the delay is repeated
+}
+
+impl Default for Master {
+    fn default() -> Self {
+        Master { volume: 0.0, tones: [0.0; 5], press: 0.0, limit: true, ceiling: -1.0, room_seconds: 1.8, echo_beats: 0.75, echo_back: 0.35 }
+    }
+}
+
+impl Master {
+    pub fn valid(&self) -> bool {
+        (-60.0..=12.0).contains(&self.volume)
+            && self.tones.iter().all(|tone| (-15.0..=15.0).contains(tone))
+            && (0.0..=1.0).contains(&self.press)
+            && (-12.0..=0.0).contains(&self.ceiling)
+            && (0.3..=6.0).contains(&self.room_seconds)
+            && (0.125..=2.0).contains(&self.echo_beats)
+            && (0.0..=0.85).contains(&self.echo_back)
+    }
+}
+
+/// One recording, or one round of a loop. The file is never changed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Take {
+    pub id: u32,
+    pub file: String, // in the project's audio folder
+    pub from: i64,    // where in the file it begins
+    pub length: i64,
+    pub at: i64, // where in the song it was sung; may be before the beginning
+    pub created: u64,
+}
+
+/// A piece of a take that is heard.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub id: u32,
+    pub take: u32,
+    pub at: i64,
+    pub from: i64, // from the beginning of the take
+    pub length: i64,
+    #[serde(default)]
+    pub fade_in: i64,
+    #[serde(default)]
+    pub fade_out: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    pub id: u32,
+    pub name: String,
+    pub inputs: Vec<u16>, // the channels of the audio interface: none, one, or two for stereo
+    pub armed: bool,
+    pub monitor: bool, // hear the input through the computer
+    pub strip: Strip,
+    pub other: Strip, // the other side of the A/B comparison
+    pub side: bool,   // whether B is heard now
+    pub takes: Vec<Take>,
+    pub clips: Vec<Clip>,
+}
+
+impl Track {
+    pub fn new(id: u32, name: String) -> Self {
+        Track { id, name, inputs: vec![], armed: false, monitor: false, strip: Strip::default(), other: Strip::default(), side: false, takes: vec![], clips: vec![] }
+    }
+
+    pub fn take(&self, id: u32) -> Option<&Take> {
+        self.takes.iter().find(|take| take.id == id)
+    }
+
+    /// Empties a part of the track. Whatever is cut stays in its take.
+    pub fn carve(&mut self, start: i64, end: i64, next: &mut u32) {
+        let mut kept = Vec::with_capacity(self.clips.len() + 1);
+        for clip in self.clips.drain(..) {
+            let clip_end = clip.at + clip.length;
+            if clip_end <= start || clip.at >= end {
+                kept.push(clip);
+                continue;
+            }
+            if clip.at < start {
+                kept.push(Clip { length: start - clip.at, fade_out: 0, ..clip.clone() });
+            }
+            if clip_end > end {
+                let id = if clip.at < start { new_id(next) } else { clip.id };
+                kept.push(Clip { id, at: end, from: clip.from + end - clip.at, length: clip_end - end, fade_in: 0, ..clip });
+            }
+        }
+        self.clips = kept;
+    }
+
+    /// Lets a take be heard in a part of the song, instead of whatever is there.
+    pub fn choose(&mut self, take: u32, start: i64, end: i64, next: &mut u32) -> bool {
+        let Some(found) = self.take(take) else { return false };
+        let (start, end, from) = (start.max(found.at).max(0), end.min(found.at + found.length), found.at);
+        if end <= start {
+            return false;
+        }
+        self.carve(start, end, next);
+        self.clips.push(Clip { id: new_id(next), take, at: start, from: start - from, length: end - start, fade_in: 0, fade_out: 0 });
+        self.clips.sort_by_key(|clip| clip.at);
+        true
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub format: u32,
+    pub name: String,
+    pub client: String,
+    pub notes: String,
+    pub stage: String,
+    pub created: u64,
+    pub rate: u32,
+    pub tempo: f64,
+    pub beats: u32,
+    pub next: u32,
+    pub tracks: Vec<Track>,
+    pub master: Master,
+}
+
+pub const STAGES: [&str; 5] = ["idea", "recording", "editing", "mixing", "done"];
+pub const RATES: [u32; 3] = [44100, 48000, 96000];
+
+pub fn new_id(next: &mut u32) -> u32 {
+    *next += 1;
+    *next
+}
+
+impl Project {
+    pub fn length(&self) -> i64 {
+        self.tracks.iter().flat_map(|track| &track.clips).map(|clip| clip.at + clip.length).max().unwrap_or(0)
+    }
+
+    pub fn track(&mut self, id: u32) -> Option<&mut Track> {
+        self.tracks.iter_mut().find(|track| track.id == id)
+    }
+
+    /// Whether everything in it makes sense, also when the file was changed by hand.
+    pub fn valid(&self) -> bool {
+        self.format == 1
+            && RATES.contains(&self.rate)
+            && (30.0..=300.0).contains(&self.tempo)
+            && (1..=16).contains(&self.beats)
+            && self.master.valid()
+            && self.tracks.len() <= MAX_TRACKS
+            && self.tracks.iter().all(|track| {
+                track.strip.valid()
+                    && track.other.valid()
+                    && track.inputs.len() <= 2
+                    && track.takes.iter().all(|take| safe_file(&take.file) && take.from >= 0 && take.length >= 0 && take.at.abs() < 1 << 40)
+                    && track.clips.iter().all(|clip| {
+                        clip.at >= 0 && clip.from >= 0 && clip.length > 0 && clip.fade_in >= 0 && clip.fade_out >= 0
+                            && track.take(clip.take).is_some_and(|take| clip.from.checked_add(clip.length).is_some_and(|end| end <= take.length))
+                    })
+            })
+    }
+}
+
+/// Only names that the studio itself gives, so a project file cannot point anywhere else.
+pub fn safe_file(name: &str) -> bool {
+    name.strip_suffix(".wav").is_some_and(|stem| !stem.is_empty() && stem.len() <= 64 && stem.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn track() -> Track {
+        let mut track = Track::new(1, "x".into());
+        for id in [1, 2] {
+            track.takes.push(Take { id, file: format!("t{id}.wav"), from: 0, length: 1000, at: 0, created: 0 });
+        }
+        track
+    }
+
+    #[test]
+    fn a_new_take_replaces_only_its_part() {
+        let (mut track, mut next) = (track(), 10);
+        assert!(track.choose(1, 0, 1000, &mut next));
+        assert!(track.choose(2, 300, 500, &mut next));
+        let heard: Vec<_> = track.clips.iter().map(|clip| (clip.take, clip.at, clip.from, clip.length)).collect();
+        assert_eq!(heard, [(1, 0, 0, 300), (2, 300, 300, 200), (1, 500, 500, 500)]);
+        let mut ids: Vec<_> = track.clips.iter().map(|clip| clip.id).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), 3);
+        assert!(track.choose(1, 0, 1000, &mut next)); // and back again
+        assert_eq!(track.clips.len(), 1);
+    }
+
+    #[test]
+    fn a_take_that_began_in_the_count_in_is_heard_from_the_start() {
+        let (mut track, mut next) = (track(), 10);
+        track.takes[0].at = -200;
+        assert!(track.choose(1, -500, 5000, &mut next));
+        assert_eq!((track.clips[0].at, track.clips[0].from, track.clips[0].length), (0, 200, 800));
+        assert!(!track.choose(1, 900, 950, &mut next));
+    }
+
+    #[test]
+    fn files_cannot_be_anywhere_else() {
+        assert!(safe_file("take-12a.wav"));
+        for name in ["../x.wav", "/etc/passwd", "a/b.wav", ".wav", "x.mp3", "a\0.wav", "..wav"] {
+            assert!(!safe_file(name), "{name}");
+        }
+    }
+}
