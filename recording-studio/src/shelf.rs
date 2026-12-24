@@ -62,7 +62,7 @@ impl Shelf {
     /// A plug-in of a project as the engine is told. One that is not installed here has no path.
     pub fn fitted(&self, plug: &crate::model::Plug, state: Option<PathBuf>, serial: u64) -> Fitted {
         let path = self.find(plug.kind, &plug.code).map(|(module, _)| module.path.clone()).unwrap_or_default();
-        Fitted { id: plug.id, kind: plug.kind, path, code: plug.code.clone(), on: plug.on, state, serial, out: false }
+        Fitted { id: plug.id, kind: plug.kind, path, code: plug.code.clone(), wet: plug.heard(), state, serial, out: false }
     }
 
     pub fn working(&self) -> usize {

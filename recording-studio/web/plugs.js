@@ -45,12 +45,12 @@ function showPlug(id, event) {
 function plugSection(track) {
   if (whole.shelf === null && !chainOf(track).length) return null;
   return h("section", { className: "plugs" }, h("h3", {}, t("plugs")),
-    part("div", "part", () => [chainOf(track).map(({ id, name, on }) => [id, name, on, { ...plugState(id), knobs: 0 }]), whole.shelf === null, recording, me.role, track !== null && trackOf(track)?.monitor], () => {
+    part("div", "part", () => [chainOf(track).map(({ id, name, on, wet }) => [id, name, on, wet, { ...plugState(id), knobs: 0 }]), whole.shelf === null, recording, me.role, track !== null && trackOf(track)?.monitor], () => {
       const chain = chainOf(track), may = is("engineer"), fixed = !may || recording;
       const delay = chain.reduce((sum, { id }) => sum + (plugState(id).delay ?? 0), 0);
       const row = (plug, place) => {
         const { state, error, mono, delay } = plugState(plug.id), broken = ["failed", "out"].includes(state);
-        const about = state === "loading" ? t("loading") : [plugMaker(plug.maker), mono && t("plug_mono"), delay > 0 && t("plug_delay", inMilliseconds(delay))].filter(Boolean).join(" · ");
+        const about = state === "loading" ? t("loading") : [plugMaker(plug.maker), plug.wet < 1 && `${t("plug_wet")} ${percent(plug.wet)}`, mono && t("plug_mono"), delay > 0 && t("plug_delay", inMilliseconds(delay))].filter(Boolean).join(" · ");
         return h("li", {}, h("input", { type: "checkbox", checked: plug.on, "aria-label": t("plug_on", plug.name), title: t("plug_on", plug.name), disabled: !may, onchange: (event) => act("plug_on", { plug: plug.id, on: event.target.checked }) }),
           broken ? h("div", { className: "what" }, h("b", {}, h("bdi", {}, plug.name)))
             : h("button", { type: "button", className: "what", title: t("plug_open", plug.name), "data-plug": plug.id, onclick: (event) => showPlug(plug.id, event) }, h("b", {}, h("bdi", {}, plug.name)), h("span", { className: "muted" }, about)),
@@ -158,6 +158,7 @@ function plugPanel({ id }) {
     return [button(t(panel === "master" ? "plug_back_master" : "plug_back"), (event) => showPlug(null, event), "small"),
       h("div", { className: "who" }, h("h3", {}, h("bdi", {}, plug.name)), h("span", { className: "muted" }, [plugMaker(plug.maker), PLUG_KINDS[plug.kind], mono && t("plug_mono"), delay > 0 && t("plug_delay", inMilliseconds(delay))].filter(Boolean).join(" · "))),
       check(t("plug_works"), plug.on, (on) => act("plug_on", { plug: id, on }), { disabled: !may }),
+      knob(t("plug_wet"), () => findPlug(id)?.wet ?? 1, (wet) => { if (findPlug(id)) findPlug(id).wet = wet; send(`wet${id}`, "plug_wet", { plug: id, wet }); }, { min: 0, max: 1, step: 0.01, text: percent, rest: 1 }),
       error && h("span", { className: "error" }, problem(error)), ["failed", "out"].includes(state().state) && may && button(t("plug_again"), () => act("plug_again", { plug: id }), "small", { symbol: "refresh", disabled: recording }), h("span", { className: "space" }),
       may && h("div", { className: "actions" }, presets().length > 0 && [preset, button(t("plug_preset_use"), () => { if (chosenPreset()) act("use_plug_preset", { plug: id, preset: preset.value }); }, "small"),
         small("remove", t("preset_remove"), () => { const found = chosenPreset(); if (found) confirmed(t("preset_remove_question", found.name), t("plug_preset_remove_help"), t("preset_remove"), () => act("remove_plug_preset", { preset: found.id })); }, "small quiet")],

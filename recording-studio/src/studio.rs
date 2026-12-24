@@ -150,6 +150,7 @@ pub enum Act {
     RemovePlug { plug: u32 },
     MovePlug { plug: u32, to: usize },
     PlugOn { plug: u32, on: bool },
+    PlugWet { plug: u32, wet: f32 },
     Turn { plug: u32, knob: u32, value: f64 },
     PlugAgain { plug: u32 },
     KeepPlugPreset { plug: u32, name: String },
@@ -977,6 +978,17 @@ impl Studio {
         }
     }
 
+    /// More or less of a plug-in is heard, also while it plays and records.
+    fn wet(&mut self, about: Option<String>, id: u32, change: impl FnOnce(&mut Plug)) -> Answer<()> {
+        let wet = self.edit(about, |project| {
+            let plug = project.plug(id).ok_or("not_found")?;
+            change(plug);
+            Ok(plug.heard())
+        })?;
+        self.tell(&Ask::Wet { plug: id, wet });
+        Ok(())
+    }
+
     /// A knob of a plug-in is turned. The project hears of it when the plug-in has said what its settings are now.
     fn turn(&mut self, plug: u32, knob: u32, value: f64) -> Answer<()> {
         let fitting = self.fittings.get_mut(&plug).ok_or("not_found")?;
@@ -1222,7 +1234,7 @@ impl Studio {
                     if chain.len() >= MOST_PLUGS {
                         return Err("too_many_plugs");
                     }
-                    chain.push(Plug { id: made, kind, code, name: plain(about.name), maker: plain(about.maker), on: true, state: None });
+                    chain.push(Plug { id: made, kind, code, name: plain(about.name), maker: plain(about.maker), on: true, wet: 1.0, state: None });
                     Ok(())
                 })?;
                 return Ok(json!({"id": made}));
@@ -1238,13 +1250,8 @@ impl Studio {
                 chain.insert(to.min(chain.len()), moved);
                 Ok(())
             })?,
-            Act::PlugOn { plug, on } => {
-                self.edit(None, |project| {
-                    project.plug(plug).ok_or("not_found")?.on = on;
-                    Ok(())
-                })?;
-                self.tell(&Ask::Switch { plug, on });
-            }
+            Act::PlugOn { plug, on } => self.wet(None, plug, |plug| plug.on = on)?,
+            Act::PlugWet { plug, wet } => self.wet(Some(format!("wet{plug}")), plug, |plug| plug.wet = wet)?,
             Act::Turn { plug, knob, value } => self.turn(plug, knob, value)?,
             Act::PlugAgain { plug } => {
                 self.fittings.get_mut(&plug).ok_or("not_found")?.state = "loading";

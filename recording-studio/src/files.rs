@@ -232,7 +232,7 @@ pub fn render(project: &Project, folder: &Path, only: Option<u32>, fitted: &dyn 
         project.plugs.clear();
     }
     let fit = |plugs: &[Plug]| -> Result<Option<Patient>, Fault> {
-        let plugs: Vec<Fitted> = plugs.iter().filter(|plug| plug.on).map(fitted).collect();
+        let plugs: Vec<Fitted> = plugs.iter().filter(|plug| plug.heard() > 0.0).map(fitted).collect();
         let fit = Fit { rate: project.rate, offline: true, tempo: project.tempo, beats: project.beats, states: folder.join("plugs"), plugs };
         (!fit.plugs.is_empty()).then(|| Patient::new(fit)).transpose()
     };
@@ -400,11 +400,11 @@ mod tests {
         /// A plug-in in the project whose settings the shelf has as set1.plug and so on.
         fn plug(shelf: &Shelf, id: u32, knobs: &[(u32, f64)]) -> Plug {
             shelf.set(id, knobs);
-            Plug { id, kind: Kind::Clap, code: "geeknet.test.gain".into(), name: "Gain".into(), maker: String::new(), on: true, state: Some(format!("set{id}.plug")) }
+            Plug { id, kind: Kind::Clap, code: "geeknet.test.gain".into(), name: "Gain".into(), maker: String::new(), on: true, wet: 1.0, state: Some(format!("set{id}.plug")) }
         }
 
         fn make(shelf: &Shelf, project: &Project, only: Option<u32>) -> Result<[Vec<f32>; 2], Fault> {
-            let fitted = |plug: &Plug| Fitted { code: plug.code.clone(), state: plug.state.as_ref().map(|name| shelf.0.join(name)), ..shelf.plug(plug.id, "gain") };
+            let fitted = |plug: &Plug| Fitted { code: plug.code.clone(), wet: plug.heard(), state: plug.state.as_ref().map(|name| shelf.0.join(name)), ..shelf.plug(plug.id, "gain") };
             render(project, &shelf.0, only, &fitted, &|_| true)
         }
 
@@ -424,8 +424,13 @@ mod tests {
             same(&make(&shelf, &project, None).unwrap(), 0.75);
             same(&make(&shelf, &project, Some(1)).unwrap(), 0.5); // a stem has what belongs to its track
             same(&make(&shelf, &project, Some(2)).unwrap(), 1.0);
-            // One that is switched off, and a track whose treatment is.
-            project.plugs[0].on = false;
+            // A quarter of one, none of it, one that is switched off, and a track whose treatment is.
+            project.plugs[0].wet = 0.25;
+            same(&make(&shelf, &project, None).unwrap(), 1.3125);
+            project.plugs[0].wet = 0.0;
+            same(&make(&shelf, &project, None).unwrap(), 1.5);
+            (project.plugs[0].wet, project.plugs[0].on) = (1.0, false);
+            same(&make(&shelf, &project, None).unwrap(), 1.5);
             project.tracks[0].strip.bypass = true;
             same(&make(&shelf, &project, None).unwrap(), 2.0);
         }

@@ -100,7 +100,7 @@ pub enum Ask {
     /// A knob of a plug-in. serial: see Fitted.
     Turn { plug: u32, knob: u32, value: f64, serial: u64 },
     /// One is heard or not, also in the middle of a recording.
-    Switch { plug: u32, on: bool },
+    Wet { plug: u32, wet: f32 },
     /// One more try with a plug-in that fell too often.
     Again { plug: u32 },
     /// The desk speaks to the singer.
@@ -1346,9 +1346,9 @@ impl Engine {
                 self.racks.turn(plug, knob, value, serial);
                 Ok(())
             }
-            Ask::Switch { plug, on } => {
-                self.song.tracks.iter_mut().flat_map(|line| &mut line.plugs).chain(&mut self.song.plugs).filter(|fitted| fitted.id == plug).for_each(|fitted| fitted.on = on);
-                self.racks.switch(plug, on);
+            Ask::Wet { plug, wet } => {
+                self.song.tracks.iter_mut().flat_map(|line| &mut line.plugs).chain(&mut self.song.plugs).filter(|fitted| fitted.id == plug).for_each(|fitted| fitted.wet = wet);
+                self.racks.wet(plug, wet);
                 Ok(())
             }
             Ask::Again { plug } => {

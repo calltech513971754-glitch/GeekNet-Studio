@@ -138,6 +138,15 @@ class Plugs(unittest.TestCase):
         self.client.do("plug_on", plug=plug, on=False)
         self.assertAlmostEqual(self.loud(), whole, 4)
         self.client.do("plug_on", plug=plug, on=True)
+        # Only a quarter of it, in one step however far it was dragged, and never more than all.
+        for wet in (0.8, 0.5, 0.25):
+            self.client.do("plug_wet", plug=plug, wet=wet)
+        self.assertAlmostEqual(self.loud(), whole * (0.75 + 0.2512 * 0.25), 3)
+        for wet in (-0.1, 1.1):
+            with self.assertRaises(Refused):
+                self.client.do("plug_wet", plug=plug, wet=wet)
+        self.client.do("undo")
+        self.assertAlmostEqual(self.loud(), whole * 0.2512, 3)
         time.sleep(1)
         self.studio.pull_the_plug()
         self.studio.start()

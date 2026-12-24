@@ -17,7 +17,7 @@ pub enum Say {
     Fit { wire: String, fit: Fit },
     Turn { plug: u32, knob: u32, value: f64, serial: u64 },
     Load { plug: u32, state: Option<PathBuf>, serial: u64 },
-    On { plug: u32, on: bool },
+    Wet { plug: u32, wet: f32 },
     Song { tempo: f64, beats: u32 },
 }
 

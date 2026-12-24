@@ -86,14 +86,31 @@ pub struct Plug {
     pub name: String,
     pub maker: String,
     pub on: bool,
+    #[serde(default = "all", skip_serializing_if = "is_all")]
+    pub wet: f32, // how much of it is heard while it is on: from 0, the sound as it came, to 1
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>, // the file with its settings, in the project's folder. None: as it comes
+}
+
+fn all() -> f32 {
+    1.0
+}
+
+fn is_all(wet: &f32) -> bool {
+    *wet == 1.0
+}
+
+impl Plug {
+    /// From 0, nothing of it, to 1.
+    pub fn heard(&self) -> f32 {
+        if self.on { self.wet } else { 0.0 }
+    }
 }
 
 /// Plug-ins that stand one after the other.
 fn sound_plugs(plugs: &[Plug]) -> bool {
     let plain = |text: &str, most: usize| text.chars().count() <= most && !text.chars().any(char::is_control);
-    plugs.len() <= MOST_PLUGS && plugs.iter().all(|plug| !plug.code.is_empty() && plain(&plug.code, 200) && plain(&plug.name, 120) && plain(&plug.maker, 120) && plug.state.as_deref().is_none_or(safe_state))
+    plugs.len() <= MOST_PLUGS && plugs.iter().all(|plug| (0.0..=1.0).contains(&plug.wet) && !plug.code.is_empty() && plain(&plug.code, 200) && plain(&plug.name, 120) && plain(&plug.maker, 120) && plug.state.as_deref().is_none_or(safe_state))
 }
 
 /// One recording, or one round of a loop. The file is never changed.

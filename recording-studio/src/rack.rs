@@ -248,8 +248,8 @@ impl Racks {
         for fit in &self.wanted {
             if let Some(held) = self.held.iter_mut().find(|held| held.unused.is_none() && sort(&held.fit) == sort(fit)) {
                 for (before, now) in held.fit.plugs.iter().zip(&fit.plugs) {
-                    if before.on != now.on {
-                        let _ = held.rack.to.send(Say::On { plug: now.id, on: now.on });
+                    if before.wet != now.wet {
+                        let _ = held.rack.to.send(Say::Wet { plug: now.id, wet: now.wet });
                     }
                     if before.serial != now.serial {
                         let _ = held.rack.to.send(Say::Load { plug: now.id, state: now.state.clone(), serial: now.serial });
@@ -281,9 +281,9 @@ impl Racks {
         self.fill();
     }
 
-    /// One is heard or not, also in the middle of a recording: it stays as late as it was.
-    pub fn switch(&mut self, plug: u32, on: bool) {
-        self.wanted.iter_mut().flat_map(|fit| &mut fit.plugs).filter(|fitted| fitted.id == plug).for_each(|fitted| fitted.on = on);
+    /// More or less of one is heard, also in the middle of a recording: it stays as late as it was.
+    pub fn wet(&mut self, plug: u32, wet: f32) {
+        self.wanted.iter_mut().flat_map(|fit| &mut fit.plugs).filter(|fitted| fitted.id == plug).for_each(|fitted| fitted.wet = wet);
         self.fill();
     }
 
@@ -530,7 +530,7 @@ pub mod tests {
         }
 
         pub fn plug(&self, id: u32, code: &str) -> Fitted {
-            Fitted { id, kind: Kind::Clap, path: self.path(), code: format!("geeknet.test.{code}"), on: true, state: None, serial: 1, out: false }
+            Fitted { id, kind: Kind::Clap, path: self.path(), code: format!("geeknet.test.{code}"), wet: 1.0, state: None, serial: 1, out: false }
         }
 
         /// The same with settings that were kept before.
@@ -674,11 +674,23 @@ pub mod tests {
         card.run(20, true, false);
         assert!((3000..4000).all(|index| middle(&card, index).abs() < 1e-5));
         let mut plugs = card.racks.wanted[0].plugs.clone();
-        plugs[1].on = false;
+        plugs[1].wet = 0.0;
         card.racks.want(vec![card.shelf.fit(plugs)]);
         std::thread::sleep(Duration::from_millis(100));
         card.run(20, true, false);
         card.expect(TIME, 1.0);
+        // A quarter of it: the two sides come nearer to each other, and nothing clicks on the way there.
+        card.racks.wet(2, 0.25);
+        std::thread::sleep(Duration::from_millis(100));
+        card.run(20, true, false);
+        let quarter = |index: usize| ((index as f32 * 0.031).sin() * 0.875 + (index as f32 * 0.031).cos() * 0.125) * 0.25 - card.came[index + TIME];
+        let end = card.came.len() - TIME;
+        assert!((end - 500..end).all(|index| quarter(index).abs() < 1e-5), "{}", quarter(end - 1));
+        card.racks.wet(2, 0.0);
+        std::thread::sleep(Duration::from_millis(100));
+        card.run(20, true, false);
+        card.expect(TIME, 1.0);
+        card.smooth();
         // How they are at the beginning is kept, and a knob that is turned as well.
         let first = card.until("plug_state");
         assert_eq!((&first["plug"], &first["serial"], card.shelf.0.join(first["state"].as_str().unwrap()).exists()), (&json!(1), &json!(1), true));
@@ -686,7 +698,6 @@ pub mod tests {
         assert_eq!(card.until("plug_turned"), json!({"is": "plug_turned", "plug": 1, "knob": 0, "value": -6.0, "text": "-6.0 dB"}));
         card.run(20, true, false);
         card.expect(TIME, 0.501_187);
-        card.smooth();
         let mut second = card.until("plug_state");
         while second["plug"] != 1 {
             second = card.until("plug_state");

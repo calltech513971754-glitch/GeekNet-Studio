@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 /// No track may come out later than this because of its plug-ins, in seconds.
 const LONGEST: usize = 2;
 const MOST_STATE: usize = 32 << 20;
-/// Switching one on or off takes so many frames, so that nothing clicks.
+/// Switching one on or off, or from none of it to all, takes so many frames, so that nothing clicks.
 const FADE: f32 = 480.0;
 
 /// A plug-in as the thread sees it that works on the sound.
@@ -27,8 +27,8 @@ struct Link {
     sound: Option<Box<dyn Sound>>, // None: it could not be made, and the sound goes past it
     turns: Vec<(u32, f64)>,
     bad: bool, // what it gave back was no sound
-    on: bool,
-    mix: f32,   // from 0, the sound as it came, to 1
+    wet: f32,   // how much of it is to be heard: from 0, the sound as it came, to 1
+    mix: f32,   // and how much is, on the way there
     dry: Delay, // the sound as it came, as late as the plug-in is
 }
 
@@ -43,8 +43,8 @@ impl Link {
             (self.mix, self.bad) = (0.0, true);
             return;
         }
-        let (start, step) = (self.mix, if self.on { 1.0 } else { -1.0 } / FADE);
-        let mix = |index: usize| (start + step * index as f32).clamp(0.0, 1.0);
+        let (start, way) = (self.mix, self.wet - self.mix);
+        let mix = |index: usize| start + way.clamp(-(index as f32) / FADE, index as f32 / FADE);
         for (block, wet) in block.iter_mut().zip(&wet) {
             for index in 0..frames {
                 block[index] = if mix(index) == 1.0 { wet[index] } else { block[index] + (wet[index] - block[index]) * mix(index) };
@@ -125,7 +125,7 @@ fn read_state(path: &Path) -> Option<Vec<u8>> {
 impl Front {
     fn new(plug: &Fitted, fit: &Fit) -> (Front, Link) {
         let mut front = Front { id: plug.id, desk: None, error: None, mono: false, serial: plug.serial, turned: None, bad: false, looked: Instant::now() };
-        let mut link = Link { sound: None, turns: Vec::with_capacity(64), bad: false, on: plug.on, mix: if plug.on { 1.0 } else { 0.0 }, dry: Delay::new(0) };
+        let mut link = Link { sound: None, turns: Vec::with_capacity(64), bad: false, wet: plug.wet, mix: plug.wet, dry: Delay::new(0) };
         let made = if plug.out { Err(("plug_out", String::new())) } else { Library::open(plug.kind, &plug.path).and_then(|library| library.make(&plug.code, fit.rate, fit.offline)) };
         let Made { mut desk, sound, sides } = match made {
             Ok(made) => made,
@@ -271,9 +271,9 @@ pub fn main() {
                     say(if loaded { json!({"is": "plug_knobs", "plug": plug, "knobs": desk.knobs()}) } else { json!({"is": "plug_trouble", "plug": plug, "error": "plug_settings"}) });
                 }
             }
-            Ok(Say::On { plug, on }) => {
+            Ok(Say::Wet { plug, wet }) => {
                 if let Some(at) = find(plug) {
-                    lock(&chain).links[at].on = on;
+                    lock(&chain).links[at].wet = wet;
                 }
             }
             Ok(Say::Song { tempo, beats }) => {

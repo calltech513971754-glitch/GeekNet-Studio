@@ -50,7 +50,7 @@ pub struct Fitted {
     pub kind: Kind,
     pub path: PathBuf,
     pub code: String,
-    pub on: bool,
+    pub wet: f32, // how much of it is heard, from 0 to 1
     pub state: Option<PathBuf>, // the file with its settings
     pub serial: u64,            // grows whenever the settings are to be read from that file again
     #[serde(default)]

@@ -275,6 +275,7 @@ input.bank { width: 5rem; }
 /* The parts of a plug-in stand right above the knobs that they show. */
 .plug .bar > .toolbar:has([role=group], label.toolbar) { flex-basis: 100%; }
 .plug .who { min-width: 0; margin-inline: 6px 10px; }
+.plug .toolbar .knob { grid-template-columns: auto 7rem 2.8rem; margin-inline-start: 6px; }
 .plug .toolbar select { width: auto; max-width: 15rem; min-height: 2rem; padding-block: .2rem; }
 .plug .toolbar input[type=search] { flex: 0 1 13rem; min-height: 2rem; padding-block: .2rem; }
 .knobs { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px 32px; padding: 12px 20px 18px; align-items: end; }
