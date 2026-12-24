@@ -819,6 +819,15 @@ impl Studio {
         self.song();
     }
 
+    /// The system lets the studio hear the inputs from now on.
+    #[cfg(target_os = "macos")]
+    pub fn card_again(&mut self) {
+        if !self.busy() && self.now["playing"] != true {
+            self.card = Value::Null;
+            self.open_card();
+        }
+    }
+
     /// What the engine said.
     fn heard(&mut self, said: Value) {
         match said["is"].as_str().unwrap_or("") {

@@ -4,12 +4,13 @@
 
 use crate::studio::lock;
 use crate::{ALREADY, Door, Front};
+use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::runtime::{AnyObject, Bool, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, class, define_class, msg_send, sel};
 use objc2_app_kit::*;
 use objc2_foundation::*;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::error::Error;
 use std::net::{IpAddr, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -25,6 +26,8 @@ struct Words {
     others: &'static str,
     there: &'static str,
     stays: &'static str,
+    deaf: &'static str,
+    allow: &'static str,
     records: &'static str,
     records_more: &'static str,
     go_on: &'static str,
@@ -51,6 +54,8 @@ const HEBREW: Words = Words {
     others: "לפתוח אותו גם למחשבים ולטאבלטים אחרים ברשת",
     there: "מטאבלט או ממחשב אחר:",
     stays: "סגירת החלון לא עוצרת את האולפן. עוצרים אותו ביציאה מהיישום.",
+    deaf: "macOS חוסם את המיקרופונים, ולכן האולפן מקליט שקט. מפעילים את GeekNet Recording ברשימה שבהגדרות של macOS.",
+    allow: "פתיחת ההגדרות",
     records: "האולפן מקליט עכשיו",
     records_more: "יציאה עוצרת את ההקלטה. מה שהוקלט עד עכשיו נשמר.",
     go_on: "להמשיך להקליט",
@@ -77,6 +82,8 @@ const ARABIC: Words = Words {
     others: "فتحه أيضًا للحواسيب والأجهزة اللوحية الأخرى في الشبكة",
     there: "من جهاز لوحي أو حاسوب آخر:",
     stays: "إغلاق النافذة لا يوقف الاستوديو. يتوقف عند إنهاء التطبيق.",
+    deaf: "يحجب macOS الميكروفونات، ولذلك يسجل الاستوديو صمتًا. فعّلوا GeekNet Recording في القائمة التي في إعدادات macOS.",
+    allow: "فتح الإعدادات",
     records: "الاستوديو يسجل الآن",
     records_more: "الخروج يوقف التسجيل. ما سُجل حتى الآن محفوظ.",
     go_on: "متابعة التسجيل",
@@ -103,6 +110,8 @@ const ENGLISH: Words = Words {
     others: "Let other computers and tablets on this network open it",
     there: "From a tablet or another computer:",
     stays: "Closing this window does not stop the studio. Quitting the application does.",
+    deaf: "macOS blocks the microphones, so the studio records silence. Turn on GeekNet Recording in the list in the settings of macOS.",
+    allow: "Open settings",
     records: "The studio is recording",
     records_more: "Quitting stops the recording. What was recorded until now is kept.",
     go_on: "Go on recording",
@@ -142,11 +151,32 @@ fn address() -> Option<IpAddr> {
     way.local_addr().ok().map(|address| address.ip()).filter(|address| !address.is_loopback() && !address.is_unspecified())
 }
 
+#[link(name = "AVFoundation", kind = "framework")]
+unsafe extern "C" {
+    static AVMediaTypeAudio: &'static NSString;
+}
+
+/// Whether macOS lets the studio hear the inputs of a card. None: nobody has answered its question yet.
+fn hears() -> Option<bool> {
+    // SAFETY: the class, its method and the name are a part of every macOS that this runs on.
+    let answer: isize = unsafe { msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: AVMediaTypeAudio] };
+    (answer != 0).then_some(answer == 3)
+}
+
+/// macOS asks whoever sits there, once. The answer is seen by looking for it.
+fn ask_to_hear() {
+    let answered = RcBlock::new(|_: Bool| {});
+    // SAFETY: as above, and the block may be called from any thread, because it does nothing.
+    unsafe { msg_send![class!(AVCaptureDevice), requestAccessForMediaType: AVMediaTypeAudio, completionHandler: &*answered] }
+}
+
 /// What the window shows, from top to bottom.
 struct Face {
     window: Retained<NSWindow>,
     all: Retained<NSStackView>,
     state: Retained<NSTextField>,
+    deaf: Retained<NSTextField>,
+    allow: Retained<NSButton>,
     here: Retained<NSTextField>,
     address: Retained<NSTextField>,
     code_is: Retained<NSTextField>,
@@ -165,6 +195,8 @@ struct Inside {
     rtl: bool,
     face: OnceCell<Face>,
     shown: RefCell<Option<Door>>,
+    looks: Cell<u32>,
+    hears: Cell<Option<bool>>,
 }
 
 define_class!(
@@ -202,6 +234,11 @@ define_class!(
             if let Some(door) = self.ivars().front.door() {
                 open(&door);
             }
+        }
+
+        #[unsafe(method(allowMicrophones:))]
+        fn allow_microphones(&self, _: Option<&AnyObject>) {
+            visit("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
         }
 
         #[unsafe(method(showWindow:))]
@@ -244,6 +281,10 @@ define_class!(
                 }
                 self.say(words.unchanged, &error, &[]);
             }
+            inside.looks.set(inside.looks.get().wrapping_add(1));
+            if inside.looks.get() % 4 == 0 {
+                self.listen();
+            }
         }
     }
 );
@@ -263,8 +304,12 @@ fn open(door: &Door) {
         Some(code) => format!("{}/#setup={code}", door.here()),
         None => door.here(),
     };
-    if let Some(page) = NSURL::URLWithString(&NSString::from_str(&page)) {
-        NSWorkspace::sharedWorkspace().openURL(&page);
+    visit(&page);
+}
+
+fn visit(address: &str) {
+    if let Some(address) = NSURL::URLWithString(&NSString::from_str(address)) {
+        NSWorkspace::sharedWorkspace().openURL(&address);
     }
 }
 
@@ -313,6 +358,21 @@ impl Host {
             std::thread::sleep(Duration::from_millis(20));
         }
         true
+    }
+
+    /// The microphones can be allowed or blocked at any time. A card that was opened before is only heard when it is
+    /// opened again.
+    fn listen(&self) {
+        let (inside, now) = (self.ivars(), hears());
+        let (Some(studio), Some(face)) = (inside.front.studio.get(), inside.face.get()) else { return };
+        if now.is_none() || inside.hears.replace(now) == now {
+            return;
+        }
+        let deaf = now == Some(false);
+        if deaf { lock(studio).note("microphones_blocked", serde_json::Value::Null) } else { lock(studio).card_again() }
+        face.deaf.setHidden(!deaf);
+        face.allow.setHidden(!deaf);
+        self.fit(face);
     }
 
     /// Shows what is known by now, and opens the page when the studio is somewhere new.
@@ -372,17 +432,20 @@ impl Host {
         let (there, far) = (words_of(words.there, plain()), text("", plain()));
         let stays = words_of(words.stays, small());
         stays.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        // SAFETY: both are methods of this class, which take whoever sends them.
-        let (open, others) = unsafe {
+        let deaf = words_of(words.deaf, plain());
+        // SAFETY: all are methods of this class, which take whoever sends them.
+        let (open, others, allow) = unsafe {
             (
                 NSButton::buttonWithTitle_target_action(&NSString::from_str(words.open), Some(self), Some(sel!(openStudio:)), mtm),
                 NSButton::checkboxWithTitle_target_action(&NSString::from_str(words.others), Some(self), Some(sel!(switchNetwork:)), mtm),
+                NSButton::buttonWithTitle_target_action(&NSString::from_str(words.allow), Some(self), Some(sel!(allowMicrophones:)), mtm),
             )
         };
         open.setKeyEquivalent(&NSString::from_str("\r"));
         open.setControlSize(NSControlSize::Large);
         [&open, &others].iter().for_each(|button| button.setEnabled(false));
-        [&here, &address, &code_is, &code, &there, &far].iter().for_each(|label| label.setHidden(true));
+        [&here, &address, &code_is, &code, &there, &far, &deaf].iter().for_each(|label| label.setHidden(true));
+        allow.setHidden(true);
 
         let all = NSStackView::new(mtm);
         all.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
@@ -409,6 +472,8 @@ impl Host {
             add(&icon, 0.0);
         }
         add(&state, 8.0);
+        add(&deaf, 12.0);
+        add(&allow, 8.0);
         add(&here, 12.0);
         add(&address, 2.0);
         add(&code_is, 16.0);
@@ -430,7 +495,7 @@ impl Host {
         };
         window.setTitle(&NSString::from_str("GeekNet Recording"));
         window.setContentView(Some(&all));
-        let face = Face { window, all, state, here, address, code_is, code, open, others, there, far };
+        let face = Face { window, all, state, deaf, allow, here, address, code_is, code, open, others, there, far };
         self.fit(&face);
         face.window.center();
         face
@@ -481,7 +546,21 @@ pub fn application(folder: PathBuf) -> Result<(), Box<dyn Error>> {
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let (words, rtl) = words();
-    let host = Host::new(mtm, Inside { front: front.clone(), folder: folder.clone(), ended: ended.clone(), words, rtl, face: OnceCell::new(), shown: RefCell::new(None) });
+    let may = hears();
+    if may.is_none() {
+        ask_to_hear();
+    }
+    let host = Host::new(mtm, Inside {
+        front: front.clone(),
+        folder: folder.clone(),
+        ended: ended.clone(),
+        words,
+        rtl,
+        face: OnceCell::new(),
+        shown: RefCell::new(None),
+        looks: Cell::new(0),
+        hears: Cell::new(may.filter(|yes| *yes)), // so that a block from before is said again
+    });
     app.setDelegate(Some(ProtocolObject::from_ref(&*host)));
     app.setMainMenu(Some(&host.menu()));
     std::thread::spawn(move || {

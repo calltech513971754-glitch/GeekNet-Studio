@@ -798,12 +798,13 @@ dependencies = [
 
 [[package]]
 name = "geeknet-recording"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "alsa",
  "audio_thread_priority",
  "axum",
  "axum-server",
+ "block2",
  "clap-sys",
  "cpal",
  "flacenc",

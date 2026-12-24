@@ -73,8 +73,12 @@ jobs:
           codesign -dv --verbose=2 "$app" 2>&1 | head -20
           xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;$(uuidgen)" "$app"
           spctl --assess -vv "$app" || true
-          (open "$app" || true) & sleep 10; shot blocked
-          open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"; sleep 12; shot settings
+          osascript -e 'tell application "Safari" to quit' || true
+          (open "$app" || true) & sleep 25; shot not-opened
+          osascript -e 'tell application "System Events" to tell (first process whose name is "CoreServicesUIAgent") to click button "Done" of window 1' || true
+          open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"; sleep 45; shot settings
+          osascript -e 'tell application "System Settings" to quit' || true
           osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' || true
           rm -rf "$HOME/GeekNet Recording"
-          open "$RUNNER_TEMP/window/GeekNet Recording.app"; sleep 12; shot dark
+          open "$RUNNER_TEMP/window/GeekNet Recording.app"; sleep 45; shot dark
+          open "$RUNNER_TEMP/window/GeekNet Recording.app"; sleep 5; shot dark-window
