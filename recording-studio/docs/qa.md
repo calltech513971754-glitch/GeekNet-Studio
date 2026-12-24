@@ -14,7 +14,7 @@ As of 24 December 2026, version 0.1.0.
 | --- | --- |
 | 1. Several channels for 30 minutes without losing a sample, and the latency | Eight channels, 30 minutes of sound: every sample there. The test card runs faster than time for this, so it says nothing about heat or wear. Latency on the cable: 17 ms with a buffer of 256, 44 ms with 1024 |
 | 2. Tracks in time, record, play, undo, redo, export | A recording lies at most 4 samples (0.1 ms) from where the music was heard, with both buffers and at 44.1 and 48 kHz. Export in WAV, FLAC and MP3, as a mix and as tracks |
-| 3. Crash, full disk, card pulled out, KORG pulled out, bringing a backup back | The program was killed, the engine alone was killed, and the virtual computer was reset, each while recording: the recording was there until its last second. The card was pulled out while recording: the recording is kept, and the card works again when it is back. A full disk stops the recording and says so. KORG: only its files |
+| 3. Crash, full disk, card pulled out, KORG pulled out, bringing a backup back | The program was killed, the engine alone was killed, and the virtual computer was reset, each while recording: the recording was there until its last second. The card was pulled out while recording: the recording is kept, and the card works again when it is back. A full disk stops the recording and says so. A project was put into its encrypted file, removed and brought back: the mix was the same, sample by sample. KORG: only its files |
 | 4. MIDI out and back; the model | A rhythm goes to a MIDI file and comes back the same. The question for the model is sent and its answer is understood, but no instrument has answered yet |
 | 5. SET and KST | With files that only look like KORG's: backup, comparison, a new set, warnings for other models, factory banks refused |
 | 6. Permissions, uploads, paths, ZIP traps, secrets, network, updates | See [security.md](security.md). An update that works, one that does not and goes back by itself, and one that is refused while recording |
@@ -24,13 +24,13 @@ As of 24 December 2026, version 0.1.0.
 
 | | Where | |
 | --- | --- | --- |
-| `cargo test` | Linux | 43 tests of the engine, mixer, keys, files, KORG sets and sign-in |
+| `cargo test` | Linux | 47 tests of the engine, mixer, keys, files, library, KORG sets and sign-in |
 | `cargo test -- --ignored` | Linux | The 30 minutes |
-| `tests/test_whole.py` | Linux | 31 tests of the whole program through its own address, as people and strangers use it |
+| `tests/test_whole.py` | Linux | 34 tests of the whole program through its own address, as people and strangers use it |
 | `tests/soundcard.py` | A small virtual computer with Ubuntu's kernel | The cable at two rates and buffers; measuring; a computer that stands still for 0.4 seconds; the card's own levels; the card pulled out and put back |
 | `tests/installation.py` | A computer of GitHub | Installing as a service, updating, going back, falling and starting again |
 | `iso/try.py --recording` | Two empty virtual computers, one with UEFI and one with BIOS | Installing both studios from the disc without a network, recording 30 seconds, and a power cut while recording |
-| By hand in a browser | Chromium | Dragging, cutting, looping, users, KORG, keys, a lost connection |
+| By hand in a browser | Chromium | Dragging, cutting, looping, users, KORG, keys, library, a project to its file and back, a lost connection |
 
 ## Faults that these tests found, all corrected
 
@@ -42,6 +42,8 @@ As of 24 December 2026, version 0.1.0.
 - A refused new song closed the one that was open.
 - A rhythm came back from its MIDI file with some of its strokes changed.
 - A lost connection was shown for only six seconds.
+- The name of the song could be read in the encrypted file of a project without its password.
+- A track with a long Hebrew name could not be exported.
 
 ## What only a real device can tell
 

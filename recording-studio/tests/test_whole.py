@@ -446,7 +446,7 @@ class Strangers(unittest.TestCase):
         track = self.client.project()["tracks"][0]
         may = {     # the least that is needed
             "preview": [("GET", "state", None), ("GET", "projects", None), ("GET", "exports", None), ("GET", "korg", None)],
-            "musician": [("POST", "do", {"do": "stop"}), ("POST", "do", {"do": "play", "from": 0}), ("POST", "do", {"do": "desk", "desk": self.client.whole()["desk"]}), ("POST", "do", {"do": "keys", "keys": self.client.whole()["keys"]})],
+            "musician": [("GET", "library", None), ("POST", "do", {"do": "stop"}), ("POST", "do", {"do": "play", "from": 0}), ("POST", "do", {"do": "desk", "desk": self.client.whole()["desk"]}), ("POST", "do", {"do": "keys", "keys": self.client.whole()["keys"]})],
             "engineer": [("POST", "do", {"do": "strip", "track": track["id"], "strip": track["strip"]}), ("POST", "do", {"do": "add_track", "name": "חדש"}), ("POST", "do", {"do": "undo"}), ("POST", "do", {"do": "keep", "name": "x"}), ("POST", "korg", {"do": "begin"})],
             "admin": [("GET", "users", None), ("GET", "activity", None), ("POST", "do", {"do": "card", "input": "test", "output": "test", "buffer": 256})],
         }
@@ -459,6 +459,10 @@ class Strangers(unittest.TestCase):
                     self.assertEqual(status, 200 if allowed else 403, (role, path, body, data[:100]))
         for body in ({"do": "discard", "id": self.song}, {"do": "card", "input": None, "output": "test", "buffer": 256}):
             self.assertEqual(self.people["engineer"].send("POST", "/api/do", json.dumps(body), {"Content-Type": "application/json"})[0], 403)
+        for path, body in (("pack", {"do": "make", "project": self.song, "password": PASSWORD}), ("pack", {"do": "open", "file": "x", "password": PASSWORD}), ("library", {"do": "remove", "id": "x"})):
+            self.assertEqual(self.people["musician"].send("POST", f"/api/{path}", json.dumps(body), {"Content-Type": "application/json"})[0], 403, body)
+        for path in ("unpack", "library-file?name=x.wav"):
+            self.assertEqual(self.people["musician"].send("POST", f"/api/{path}", b"x", {"Content-Type": "application/octet-stream"})[0], 403, path)
         for body in ({"do": "add", "name": "friend", "password": PASSWORD, "role": "admin"}, {"do": "role", "name": "engineer", "role": "admin"}, {"do": "reset", "name": "admin", "password": PASSWORD}):
             self.assertEqual(self.people["engineer"].send("POST", "/api/users", json.dumps(body), {"Content-Type": "application/json"})[0], 403)
 
@@ -505,7 +509,7 @@ class Strangers(unittest.TestCase):
 
     def test_a_path_leads_nowhere_else(self):
         for path in ("/api/exports/..%2fproject.json", "/api/exports/%2e%2e%2f%2e%2e%2f%2e%2e%2fusers.json", "/api/exports/%2fetc%2fpasswd", "/../users.json", "/%2e%2e/users.json", "/users.json",
-                     "/api/korg/..%2f..%2fusers", "/api/korg/............", "/api/wave?track=1&take=../x"):
+                     "/api/pack/..%2f..%2fusers.json", "/api/library/..%2flist.json", "/api/korg/..%2f..%2fusers", "/api/korg/............", "/api/wave?track=1&take=../x"):
             status, _, data = self.client.send("GET", path)
             self.assertIn(status, (400, 404), path)
             self.assertNotIn(b"hash", data)
@@ -670,6 +674,133 @@ class Korg(unittest.TestCase):
             self.assertEqual(back["beats"], style["beats"], style["id"])
         with self.assertRaises(Refused):
             self.client.post("rhythm", {"do": "read", "name": "x", "data": [1, 2, 3]})
+
+
+class Keeping(unittest.TestCase):
+    """What is kept for later: a whole project in one file, and the sounds of the library."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.studio = Studio(18515)
+        cls.client = cls.studio.administrator()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.studio.end()
+
+    def refused(self, code, ask):
+        with self.assertRaises(Refused) as refused:
+            ask()
+        self.assertEqual(refused.exception.code, code)
+
+    def mix(self):
+        """The whole song, as samples."""
+        self.client.do("export", stems=False, format="wav", peak=None)
+        done = self.client.until(lambda state: state["exports"] and state["exports"][-1]["state"] != "working" and state["exports"][-1], 60, "the export")
+        from urllib.parse import quote
+        return left_side(self.client.ask("GET", f"/api/exports/{quote(done['files'][0])}"))
+
+    def test_a_project_goes_to_a_file_and_comes_back(self):
+        id = self.client.do("create", name="שיר לגיבוי", client="אמל", rate=RATE, tempo=100, beats=4)["id"]
+        self.client.upload("import", sound(3, [RATE], tone=0.3), name="מוזיקה.wav")
+        self.client.do("add_track", name="קול")
+        voice = self.client.project()["tracks"][1]["id"]
+        self.client.do("track", track=voice, name="קול", inputs=[0], armed=True, monitor=False)
+        self.client.until(lambda state: state["whole"]["card"], 10, "the card")
+        self.client.record(0, 0.5)
+        self.client.do("keep", name="לפני המיקס")
+        self.client.do("strip", track=voice, strip={**self.client.project()["tracks"][1]["strip"], "press": 0.5, "room": 0.3})
+        before, heard = self.client.project(), self.mix()
+
+        make = lambda password: self.client.post("pack", {"do": "make", "project": id, "password": password, "day": "2026-12-24"})   # noqa: E731
+        self.refused("short_pack_password", lambda: make("too short"))
+        made = make(PASSWORD)
+        self.assertEqual(made["name"], "שיר לגיבוי 2026-12-24.zip")
+        status, headers, data = self.client.send("GET", f"/api/pack/{made['file']}")
+        self.assertEqual((status, len(data), headers.get_content_type()), (200, made["size"], "application/zip"))
+        self.assertFalse(any(word.encode() in data for word in ("שיר לגיבוי", "לפני המיקס", "tracks", "אמל")), "something can be read without the password")
+        if program := shutil.which("7z"):       # any program that knows such files opens it
+            file = self.studio.folder / "song.zip"
+            file.write_bytes(data)
+            self.assertEqual([subprocess.run([program, "t", f"-p{password}", file], capture_output=True, check=False).returncode == 0 for password in (PASSWORD, "another password")], [True, False])
+
+        self.client.do("discard", id=id)
+        self.assertEqual(self.client.get("projects")["projects"], [])
+        ticket = self.client.upload("unpack", data)["file"]
+        self.refused("bad_pack_password", lambda: self.client.post("pack", {"do": "open", "file": ticket, "password": "another password"}))
+        back = self.client.post("pack", {"do": "open", "file": ticket, "password": PASSWORD})
+        self.assertEqual(back["name"], "שיר לגיבוי")
+        self.refused("not_found", lambda: self.client.post("pack", {"do": "open", "file": ticket, "password": PASSWORD}))
+        self.client.do("open", id=back["id"])
+        self.assertEqual(self.client.project(), before)
+        self.assertTrue(self.mix() == heard, "the mix is not the same, sample by sample")
+        found = self.client.get("projects")["projects"]
+        self.assertEqual([version["name"] for version in found[0]["versions"]], ["לפני המיקס"])
+        self.assertTrue(self.client.get("exports")["exports"])
+
+        # Once more beside it, under a name of its own.
+        ticket = self.client.upload("unpack", data)["file"]
+        self.assertEqual(self.client.post("pack", {"do": "open", "file": ticket, "password": PASSWORD})["name"], "שיר לגיבוי (2)")
+        middle = len(data) // 2
+        for wrong, code in ((data[:middle] + bytes([data[middle] ^ 1]) + data[middle + 1:], "damaged"), (data[:middle], "not_pack"), (b"something else", "not_pack")):
+            ticket = self.client.upload("unpack", wrong)["file"]
+            self.refused(code, lambda ticket=ticket: self.client.post("pack", {"do": "open", "file": ticket, "password": PASSWORD}))
+        self.assertEqual(len(self.client.get("projects")["projects"]), 2)
+        self.assertEqual([path.name for path in (self.studio.data / "incoming").iterdir()], [made["file"]])
+
+        self.client.do("record", **{"from": 0})
+        self.refused("recording", lambda: self.client.post("pack", {"do": "make", "project": back["id"], "password": PASSWORD}))
+        self.client.do("stop")
+        self.client.until(lambda state: not state["recording"], 15, "the end of the recording")
+
+    def test_work_that_nobody_waits_for_ends(self):
+        id = self.client.do("create", name="שיר ארוך מאוד", client="", rate=RATE, tempo=100, beats=4)["id"]
+        incoming = self.studio.data / "incoming"
+        there = {path.name for path in incoming.iterdir()}
+        with open(self.studio.data / "projects" / id / "audio" / "long.wav", "wb") as long:
+            long.truncate(4 << 30)
+        connection = self.client.connect()
+        connection.request("POST", "/api/pack", json.dumps({"do": "make", "project": id, "password": PASSWORD}), {"Cookie": self.client.cookie, "Content-Type": "application/json"})
+        self.assertGreater(self.client.until(lambda state: state["packing"], 10, "the beginning"), 0)
+        self.refused("packing", lambda: self.client.post("pack", {"do": "make", "project": id, "password": PASSWORD}))
+        connection.close()
+        self.client.until(lambda state: state["packing"] is None, 5, "the end of the work")
+        self.assertEqual({path.name for path in incoming.iterdir()} - there, set())
+        self.client.do("discard", id=id)
+
+    def test_the_library(self):
+        self.client.do("create", name="שיר עם לופ", client="", rate=RATE, tempo=100, beats=4)
+        loop = self.client.upload("library-file", sound(4, tone=0.2), name="דבקה_112bpm.WAV")
+        self.assertEqual((loop["about"]["name"], loop["about"]["kind"], loop["about"]["tempo"], loop["seconds"]), ("דבקה 112bpm", "loop", 112, 4))
+        rhythm = self.client.post("rhythm", {"do": "write", "style": self.client.get("korg")["styles"][0]})
+        midi = self.client.upload("library-file", rhythm, name="maqsum.mid")
+        style = self.client.upload("library-file", b"whatever is inside", name="USER01.STY")
+        self.assertEqual([item["about"]["kind"] for item in (midi, style)], ["midi", "style"])
+        for data, name, code in ((sound(4, tone=0.2), "again.wav", "already_there"), (b"MZ", "x.exe", "bad_ending"), (b"no sound", "x.wav", "bad_sound"), (b"no midi", "x.mid", "not_midi"), (b"", "x.sty", "bad_sound")):
+            self.refused(code, lambda data=data, name=name: self.client.upload("library-file", data, name=name))
+
+        about = {**loop["about"], "category": "dabke", "maqam": "bayati", "model": "pa4x", "license": "own", "source": "האולפן"}
+        self.client.post("library", {"do": "edit", "id": loop["id"], "about": about})
+        for wrong in ({"category": "x"}, {"maqam": "x"}, {"model": "../x"}, {"tempo": 0}, {"name": ""}):
+            with self.assertRaises(Refused):
+                self.client.post("library", {"do": "edit", "id": loop["id"], "about": {**about, **wrong}})
+        self.studio.stop()
+        self.studio.output.close()
+        self.studio.start()
+        client = self.client.sign_in("admin", PASSWORD)
+        self.assertEqual([item["about"] for item in client.get("library")["items"]], [about, midi["about"], style["about"]])
+
+        status, headers, data = client.send("GET", f"/api/library/{loop['id']}", headers={"Range": "bytes=0-3"})
+        self.assertEqual((status, headers["Content-Type"], data), (206, "audio/wav", b"RIFF"))
+        client.do("open", id=client.get("projects")["projects"][0]["id"])
+        client.post("library", {"do": "use", "id": loop["id"], "at": RATE})
+        track = client.project()["tracks"][-1]
+        self.assertEqual((track["name"], track["clips"][0]["at"], track["clips"][0]["length"]), ("דבקה 112bpm", RATE, 4 * RATE))
+        self.refused("bad_sound", lambda: client.post("library", {"do": "use", "id": midi["id"], "at": 0}))
+        client.post("library", {"do": "remove", "id": loop["id"]})
+        self.assertEqual(len(client.get("library")["items"]), 2)
+        self.assertEqual(client.send("GET", f"/api/library/{loop['id']}")[0], 404)
+        self.assertEqual(len(list((self.studio.data / "library" / "removed").iterdir())), 1)        # moved aside, not deleted
 
 
 if __name__ == "__main__":

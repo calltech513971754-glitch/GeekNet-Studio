@@ -10,6 +10,7 @@ let now = { card: false };  // the meters and the place in the song, many times 
 let computer = null;
 let exporting = [];
 let recording = false;
+let packing = null;         // how much of a project's file is made or opened
 let page = "projects";
 let parts = [];             // {pick, last, draw}: a part is drawn again only when its own data changes
 let followers = [];         // what moves with every message from the studio
@@ -74,11 +75,11 @@ function toast(message) {
   toastTimer = setTimeout(() => { box.textContent = ""; }, 6000);
 }
 
-async function ask(path, body) {
+async function ask(path, body, signal) {
   let response, data;
   try {
-    response = await fetch(`/api/${path}`, body === undefined ? {}
-      : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    response = await fetch(`/api/${path}`, body === undefined ? { signal }
+      : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
     data = await response.json();
   } catch {
     throw new Error(t("connection_lost"));
@@ -86,6 +87,21 @@ async function ask(path, body) {
   if (response.ok) return data;
   if (response.status === 401 && me) signIn(t("error_signed_out"));
   throw Object.assign(new Error(problem(data.error)), { code: data.error });
+}
+
+/** Sends a file as it is. part: told how much of it has gone, from 0 to 1. */
+function upload(path, file, part, signal) {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", `/api/${path}`);
+    request.setRequestHeader("Content-Type", "application/octet-stream");
+    request.responseType = "json";
+    request.upload.onprogress = (event) => { if (event.lengthComputable) part?.(event.loaded / event.total); };
+    request.onload = () => request.status < 300 ? resolve(request.response) : reject(new Error(problem(request.response?.error ?? "internal")));
+    request.onerror = request.onabort = () => reject(new Error(t("connection_lost")));
+    signal?.addEventListener("abort", () => request.abort());
+    request.send(file);
+  });
 }
 
 /** Does something in the studio. Gives back what the server answered, or false. */
@@ -246,7 +262,7 @@ let loading = null;
 async function load() {
   loading ??= (async () => {
     const state = await ask(`state?seen=${whole?.version ?? 0}`);
-    [computer, exporting, recording, now] = [state.computer, state.exports, state.recording, state.now];
+    [computer, exporting, recording, now, packing] = [state.computer, state.exports, state.recording, state.now, state.packing];
     if (state.whole) whole = { ...state.whole, version: state.version };
   })().finally(() => { loading = null; });
   return loading;
@@ -310,9 +326,10 @@ function follow(element, move) {
   return element;
 }
 
-const PAGES = { projects: projectsPage, song: () => songPage(), keys: () => keysPage(), korg: () => korgPage(), settings: settingsPage, guide: () => guidePage() };
+const PAGES = { projects: projectsPage, song: () => songPage(), keys: () => keysPage(), library: () => libraryPage(), korg: () => korgPage(), settings: settingsPage, guide: () => guidePage() };
 
 function show(name) {
+  if (name !== "library") hush();
   page = name;
   history.replaceState(null, "", `#${name}`);
   draw();
@@ -332,7 +349,7 @@ function rail() {
   const item = (name, symbol) => h("button", { type: "button", className: "item", onclick: () => show(name), "aria-current": page === name ? "page" : null }, icon(symbol), t(`page_${name}`));
   return h("nav", { className: "rail", "aria-label": t("main_menu") },
     h("a", { className: "home", href: "#projects", onclick: (event) => { event.preventDefault(); show("projects"); } }, h("img", { src: "/icon.png", alt: "GeekNet Recording Studio" })),
-    item("projects", "projects"), item("song", "studio"), item("keys", "keys"), item("korg", "korg"), h("span", { className: "space" }),
+    item("projects", "projects"), item("song", "studio"), item("keys", "keys"), is("musician") && item("library", "library"), item("korg", "korg"), h("span", { className: "space" }),
     item("settings", "settings"), item("guide", "guide"),
     h("button", { type: "button", className: "item", onclick: async () => { try { await ask("logout", {}); } catch { /* signed out here in any case */ } signIn(); } }, icon("leave"), t("leave")));
 }
@@ -398,14 +415,64 @@ function projectsPage() {
         h("div", { className: "what" }, h("b", {}, h("bdi", {}, item.name)), item.damaged ? h("span", { className: "error" }, t("error_damaged"))
           : h("span", { className: "muted" }, item.client && [h("bdi", {}, item.client), " · "], t(`stage_${item.stage}`), " · ", ltr(duration(item.length)), " · ", t("tracks_count", item.tracks), " · ", t("changed_at", date(item.changed)))),
         item.unfinished && !open && h("span", { className: "lamp wait" }, t("project_unfinished")),
+        is("engineer") && !item.damaged && small("download", t("project_pack", item.name), () => packProject(item), "small quiet", { disabled: recording }),
         open ? button(t("project_show"), () => show("song"), "main small") : !item.damaged && is("musician") && button(t("project_open"), () => openProject(item.id), "small", { disabled: recording }),
         is("admin") && small("remove", t("project_remove"), () => confirmed(t("project_remove_question", item.name), t("project_remove_help"), t("project_remove"),
           async () => { if (await act("discard", { id: item.id })) readProjects(); }), "small quiet", { disabled: recording && open }));
     }));
   });
-  return [pageHead(t("page_projects"), is("engineer") && button(t("project_new"), newProject, "main", { symbol: "plus" })),
+  const file = h("input", { type: "file", accept: ".zip", hidden: true, onchange: () => { const [chosenFile] = file.files; file.value = ""; if (chosenFile) unpackProject(chosenFile); } });
+  return [pageHead(t("page_projects"), is("engineer") && [button(t("project_unpack"), () => file.click(), "", { symbol: "upload" }), file, button(t("project_new"), newProject, "main", { symbol: "plus" })]),
     h("div", { className: "page-body" }, facts(), h("div", { className: "part" },
       h("input", { type: "search", placeholder: t("project_search"), "aria-label": t("project_search"), value: projectSearch, oninput: (event) => { projectSearch = event.target.value; refresh(); } }), list))];
+}
+
+/** 100 random bits, in letters that are not mistaken for others. */
+const strongPassword = () => [...crypto.getRandomValues(new Uint8Array(20))].map((byte) => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[byte % 32]).join("").match(/.{5}/g).join("-");
+
+/** Shows how far the work on a project's file is, until it is stopped. */
+function packBar(words) {
+  const bar = h("progress", { max: 1, value: 0, "aria-label": words });
+  const clock = setInterval(async () => { try { await load(); bar.value = packing ?? 0; } catch { /* the connection says so itself */ } }, 500);
+  return { show: h("div", { className: "toolbar" }, words, bar), stop: () => clearInterval(clock) };
+}
+
+/** One encrypted file of a whole project, to keep somewhere else. */
+function packProject({ id, name }) {
+  const state = h("div", { className: "part", role: "status" }), closed = new AbortController();
+  const box = dialog(t("pack_title", name), [h("p", {}, t("pack_help")),
+    form(field(t("pack_password"), h("input", { name: "password", className: "ltr", required: true, minLength: 12, maxLength: 100, autocomplete: "off", spellcheck: false, value: strongPassword() }), t("pack_password_help")), t("pack_make"), async (data) => {
+      const bar = packBar(t("pack_works"));
+      state.replaceChildren(bar.show);
+      try {
+        const made = await ask("pack", { do: "make", project: id, password: data.get("password"), day: new Date().toLocaleDateString("sv") }, closed.signal);
+        state.replaceChildren(h("p", {}, t("pack_ready", size(made.size))), h("div", { className: "actions" }, h("a", { className: "button main", href: `/api/pack/${made.file}`, download: made.name }, icon("download"), t("pack_download"))));
+      } catch (error) { state.replaceChildren(); throw error; } finally { bar.stop(); }
+    }), state]);
+  box.addEventListener("close", () => closed.abort());
+}
+
+/** And back: the project comes in beside the others, and nothing that is there changes. */
+async function unpackProject(file) {
+  const bar = h("progress", { max: 1, value: 0, "aria-label": t("unpack_sends") }), state = h("div", { className: "part", role: "status" }, h("div", { className: "toolbar" }, t("unpack_sends"), bar)), closed = new AbortController();
+  const box = dialog(t("unpack_title"), [h("p", {}, h("b", {}, h("bdi", {}, file.name)), " ", h("span", { className: "muted" }, ltr(size(file.size)))), state]);
+  let ticket = null;
+  box.addEventListener("close", () => { closed.abort(); if (ticket) ask("pack", { do: "drop", file: ticket }).catch(() => {}); });
+  try { ticket = (await upload("unpack", file, (part) => { bar.value = part; }, closed.signal)).file; } catch (error) { return state.replaceChildren(h("p", { className: "error" }, error.message)); }
+  const works = h("div", { className: "part" });
+  const element = form([h("p", {}, t("unpack_help")), field(t("pack_password"), h("input", { name: "password", className: "ltr", required: true, autocomplete: "off", spellcheck: false }))], t("unpack_open"), async (data) => {
+    const progress = packBar(t("unpack_works"));
+    works.replaceChildren(progress.show);
+    try {
+      const { name } = await ask("pack", { do: "open", file: ticket, password: data.get("password").trim() }, closed.signal);
+      ticket = null;
+      box.close();
+      toast(t("unpack_done", name));
+      readProjects();
+    } finally { progress.stop(); works.replaceChildren(); }
+  });
+  state.replaceChildren(element, works);
+  element.querySelector("input").focus();
 }
 
 async function openProject(id) {

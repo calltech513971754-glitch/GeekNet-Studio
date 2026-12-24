@@ -8,7 +8,7 @@ flowchart LR
     pages[Pages in Hebrew, Arabic, English]
   end
   subgraph computer [The studio's computer]
-    studio["Studio process<br/>pages, sign-in, projects, undo, KORG sets"]
+    studio["Studio process<br/>pages, sign-in, projects, undo, library, KORG sets"]
     engine["Engine process<br/>record, play, mix, keys, rhythms, MIDI"]
     disk[("A folder for each song<br/>project.json, takes as WAV")]
   end
@@ -60,6 +60,12 @@ Fourteen instruments and the drums are computed while they play. Nothing is a re
 ## Projects
 
 A folder for each song holds `project.json`, the takes (`T<track>-<number>.wav`, never changed after they were recorded), kept versions, and exports. Editing changes only the description: which part of which take is heard, where, and with which fades. 200 steps can be undone. Every change is on the disk within a moment; the file is written beside the old one, synced and then renamed.
+
+**One file of a whole project** is an encrypted ZIP with everything of its folder. It is made beside the projects, opened again, compared, and waits two hours to be fetched. The way back goes through a folder of its own that becomes a project only when every file in it is the one that was listed. Both stop when a recording starts or when nobody waits for them any more. What is visible in such a file without its password is in [security.md](security.md).
+
+## The library
+
+A folder with the files as they came, and `list.json` with what people know about each: name, kind, style, tempo, maqam, model, licence, source. A tempo that stands in the name of a file is taken from there; nothing else is guessed. The same file is not kept twice. What is removed stays in a folder of its own.
 
 ## KORG
 

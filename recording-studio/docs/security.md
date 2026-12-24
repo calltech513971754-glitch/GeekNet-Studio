@@ -26,7 +26,7 @@ A studio's computer stands in a network with other people's computers and phones
 | Pages of other sites | The Origin has to be the studio's own, also for the WebSocket. Only JSON and raw files are accepted, which a form cannot send |
 | Names that lead here (DNS rebinding) | Only the computer's own addresses and names are answered |
 | Scripts and frames | A content policy allows only what the studio itself sends. Nothing is loaded from elsewhere |
-| Too much | Requests are at most 256 KB and files 4 GB, and 500 MB of the disk stay free |
+| Too much | Requests are at most 256 KB, files 4 GB and a whole project 256 GB, and 500 MB of the disk stay free. What was uploaded and not used is removed after two hours |
 
 ## Files from outside
 
@@ -34,6 +34,16 @@ A studio's computer stands in a network with other people's computers and phones
 - A ZIP that says it is small and is not, or that grows too much, is refused; what it says about its size is not believed.
 - Sound files are read by a library written in Rust. A damaged one is refused.
 - KORG's files are kept and compared, never run or interpreted.
+- The library takes only the kinds of files that it knows, and gives them back as downloads or as sound, never as a page.
+
+## The encrypted file of a project
+
+It is a ZIP with AES-256 (the form of WinZip), so that 7-Zip opens it too and nobody depends on this program.
+
+- **The password decides.** This form turns a password into a key with only 1000 rounds, so a short one can be guessed quickly. The page suggests 100 random bits, and fewer than 12 characters are refused. The studio does not keep the password: whoever loses it loses the file.
+- In such a ZIP the names of the files are not encrypted. So the names of versions and exports, which hold the name of the song, are replaced by numbers. Still visible are how many files there are, and the size and a 32-bit checksum of each. The time at which it was made is not in it.
+- After it is made it is opened again and every file is compared by its SHA-256.
+- When a file comes in, only the files that a project has may be in it, each only in its own place. One wrong bit, a missing or an additional file, and nothing of it is taken. It becomes a new project and never replaces one that is there.
 
 ## On the computer
 
@@ -49,12 +59,12 @@ It holds no recordings, no sounds or styles of KORG, no names of clients and no 
 
 ## What was tried
 
-31 tests run against the whole program, among them: every address without signing in, and with each role; sessions and codes that were guessed, reused or old; a page of another site, another host name and a form; paths with `..` in many spellings; ZIP files with links, wrong sizes and paths; bodies that are too large. All of them were refused, with an answer that does not tell more than it should.
+34 tests run against the whole program, among them: every address without signing in, and with each role; sessions and codes that were guessed, reused or old; a page of another site, another host name and a form; paths with `..` in many spellings; ZIP files with links, wrong sizes and paths; bodies that are too large. All of them were refused, with an answer that does not tell more than it should.
 
 ## Known limits
 
 - The recordings are not encrypted on the disk. Whoever takes the disk has them. The installation can encrypt the whole disk instead.
 - The certificate is self-made. The first warning of the browser has to be accepted once, and it should only be accepted in the studio's own network.
-- There is no backup yet other than copying the folder.
+- Nothing makes a backup by itself. A person makes the file of a project and puts it somewhere else.
 - The application for the Mac is not signed with an Apple account.
 - Nobody independent has examined the program.

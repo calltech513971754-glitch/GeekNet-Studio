@@ -100,6 +100,10 @@ button[aria-pressed=true]:hover:not(:disabled) { background: color-mix(in srgb, 
 a.button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 2.57rem; padding: 0 1rem; border: 1px solid var(--border); border-radius: 8px;
   background: var(--control); color: var(--ink); font-size: .93rem; font-weight: 600; text-decoration: none; }
 a.button.small { min-height: 2rem; padding: 0 .7rem; font-size: .86rem; }
+a.button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+a.button.main:hover { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
+a.button.only { width: 2.57rem; padding: 0; }
+a.button.small.only { width: 2rem; }
 a.button svg.icon { width: 1.14rem; height: 1.14rem; }
 a { color: var(--ink); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -298,6 +302,16 @@ table.data { width: 100%; border-collapse: collapse; font-size: .93rem; }
 table.data :is(th, td) { padding: 8px 12px; border-bottom: 1px solid var(--hairline); text-align: start; vertical-align: top; }
 table.data th { font-weight: 600; color: var(--muted); font-size: .86rem; white-space: nowrap; }
 table.data tr:last-child td { border-bottom: 0; }
+table.data th button.sort { min-height: 2.2rem; margin-inline-start: -.4rem; padding: 0 .4rem; border: 0; background: none; color: inherit; font-size: inherit; }
+table.data th[aria-sort] button.sort { color: var(--ink); }
+table.data th[aria-sort] button.sort::after { content: "↑"; }
+table.data th[aria-sort=descending] button.sort::after { content: "↓"; }
+table.library :is(th, td) { padding: 6px 10px; vertical-align: middle; white-space: nowrap; }
+table.library td.name { min-width: 13rem; white-space: normal; overflow-wrap: anywhere; }
+table.library td > :is(b, span.muted) { display: block; }
+table.library tr.now { background: var(--selected); }
+table.library .brief { display: none; }
+.row-actions { display: flex; justify-content: flex-end; gap: 4px; }
 table.data .size { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; direction: ltr; }
 details { min-width: 0; }
 summary { min-height: 2.4rem; display: flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; }
@@ -325,8 +339,9 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
 [dir=ltr] #toast { left: 6.4rem; }
 #toast:empty { display: none; }
 
-@media (pointer: coarse) { button, a.button, input:not([type=checkbox], [type=range]), select { min-height: 44px; } button.small, .switches button { min-height: 40px; min-width: 40px; } .lane-head, .lane { height: 6.6rem; } }
+@media (pointer: coarse) { button, a.button, input:not([type=checkbox], [type=range]), select { min-height: 44px; } button.small, .switches button { min-height: 40px; min-width: 40px; } .lane-head, .lane { height: 6.6rem; } table.data th button.sort { min-height: 44px; } }
 @media (max-width: 1000px) {
+  table.library :is(th, td):nth-child(n + 7):nth-child(-n + 10) { display: none; }
   .settings, .band { grid-template-columns: minmax(0, 1fr); }
   .sections { display: flex; flex-wrap: wrap; }
   .song { grid-template-columns: 13.4rem minmax(0, 1fr); }
@@ -334,6 +349,13 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
 }
 /* On a phone the rail becomes a bar at the top. */
 @media (max-width: 760px) {
+  table.library thead, table.library td:nth-child(n + 3):not(:last-child) { display: none; }
+  table.library, table.library tbody { display: block; }
+  table.library tr { display: grid; grid-template-columns: auto 1fr; align-items: center; border-bottom: 1px solid var(--hairline); }
+  table.library tr:last-child { border-bottom: 0; }
+  table.library td { border: 0; }
+  table.library td:last-child { grid-column: 1 / -1; padding-top: 0; }
+  table.library .brief { display: block; }
   .studio { padding-inline-start: 0; }
   .rail { position: sticky; inset-block: 0 auto; flex-direction: row; gap: 0; width: 100%; padding: 4px; border-inline-end: 0; border-bottom: 1px solid var(--hairline); overflow-x: auto; }
   .rail .home { display: none; }

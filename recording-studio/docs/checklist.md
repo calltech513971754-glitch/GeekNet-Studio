@@ -65,8 +65,9 @@ What the specification asks for, and how it stands on 24 December 2026, version 
 | Rhythm to MIDI and back, in KORG's form for Import SMF | Needs a device | It comes back here as it was. No KORG has loaded one yet |
 | SET manager: keep, compare, build from chosen banks | Needs a device | With files made for tests. No real SET has been here yet |
 | KST of the Pa5X | In part | Kept and unpacked as a backup. Building one is left to KORG's own tool |
-| Library of sounds and styles with search, tempo, maqam and licence | Not built | |
-| Listening to files, editing samples | Not built | |
+| Library of sounds and styles with search, style, tempo, maqam, model, size and licence | Works | Sound, MIDI and KORG files up to 4 GB. A sound goes into the open song, a MIDI file becomes a rhythm |
+| Listening to files | Works | On the device that shows the page |
+| Editing samples: loop points, normalizing, pitch | Not built | In a song a sound can be cut, faded and moved |
 | Which sound or sample a style needs | In part | The studio warns when banks come without the samples of their set. It does not look inside KORG's files |
 
 ## 6. Links
@@ -87,7 +88,8 @@ What the specification asks for, and how it stands on 24 December 2026, version 
 | Windows with WASAPI | In part | The code is checked for Windows. There is no installer. ASIO is not built |
 | Gaps, buffers, latency | Works | |
 | A folder for each project | Works | |
-| Encrypted backup to a QNAP, and bringing a whole project back | Not built | Until then: a copy of the projects folder |
+| Encrypted backup of a whole project, and bringing it back | Works | One file. The mix of the project that came back was the same, sample by sample |
+| Putting that file on a QNAP | In part | A person puts it there. The studio sends nothing by itself |
 | Updates apart from GeekNet Studio, not while recording, back to the version before | Works | Started by a person, never by itself |
 | Roland, Pioneer and other mixers | Not built | Later, as the specification says |
 
@@ -96,6 +98,6 @@ What the specification asks for, and how it stands on 24 December 2026, version 
 | | State |
 | --- | --- |
 | 1: dashboard, engine, recording, mixer, projects | Built. Waits for a real sound card |
-| 2: KORG MIDI, library, backup, one real device | Backup and MIDI are built. The library is not. Waits for the Pa4X |
-| 3: styles, SET, KST, more models | SET and rhythms are built. Waits for the Pa4X |
+| 2: KORG MIDI, library, backup, one real device | Built. Waits for the Pa4X |
+| 3: styles, SET, KST, more models | SET and rhythms are built, editing samples is not. Waits for the Pa4X |
 | 4: advanced voice, several screens, installation | The installation and the windows are built. Correcting pitch and time is not |

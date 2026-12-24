@@ -11,6 +11,7 @@ use crate::engine::{Ask, Keys, Line, Reel, Route, Song, Touch};
 use crate::files;
 use crate::midi;
 use crate::model::{Clip, MAX_TRACKS, Master, OWN, Project, RATES, STAGES, Strip, Take, Track, new_id};
+use crate::pack;
 use crate::tape::pieces;
 use crate::users::Role;
 use crate::wav::{Reader, repair};
@@ -249,8 +250,13 @@ pub struct Studio {
     korg: VecDeque<Value>, // what it said last
     exports: Vec<Export>,
     cancel: Arc<AtomicBool>,
+    /// How much of a project's file is made or opened, while that goes on.
+    packing: Option<f32>,
+    /// The file that was made last, and its name for people.
+    packed: Option<(String, String)>,
     pub computer: Value,
     free: u64,
+    swept: Instant,
     closing: bool,
     unsaved: bool, // the settings
 }
@@ -276,11 +282,26 @@ fn safe_id(id: &str) -> Answer<&str> {
 /// The name of a file that people will see: every letter of every language, but nothing that means something to a disk.
 fn file_name(name: &str) -> String {
     let clean: String = name.chars().map(|letter| if letter.is_alphanumeric() || " -_()".contains(letter) { letter } else { ' ' }).collect();
-    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect::<String>();
-    if clean.is_empty() { "song".into() } else { clean }
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    // A disk counts bytes, 255 of them, and a Hebrew letter has two. An export has two such names in it.
+    let mut end = clean.len().min(100);
+    while !clean.is_char_boundary(end) {
+        end -= 1;
+    }
+    if clean.is_empty() { "song".into() } else { clean[..end].trim_end().into() }
 }
 
-fn load_project(folder: &Path) -> Answer<Project> {
+/// Removes what came in or was made ready and was not fetched: an upload that broke off, or a page that was closed.
+fn sweep(folder: &Path, age: Duration) {
+    for left in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let old = left.metadata().and_then(|about| about.modified()).is_ok_and(|time| time.elapsed().unwrap_or_default() >= age);
+        if old {
+            let _ = std::fs::remove_file(left.path()).or_else(|_| std::fs::remove_dir_all(left.path()));
+        }
+    }
+}
+
+pub fn load_project(folder: &Path) -> Answer<Project> {
     let project: Project = read_json(&folder.join("project.json")).map_err(|_| "damaged")?.ok_or("not_found")?;
     if project.valid() { Ok(project) } else { Err("damaged") }
 }
@@ -333,9 +354,7 @@ impl Studio {
         for part in ["", "projects", "removed", "incoming"] {
             private_folder(&folder.join(part))?;
         }
-        for left in std::fs::read_dir(folder.join("incoming"))?.flatten() {
-            let _ = std::fs::remove_file(left.path());
-        }
+        sweep(&folder.join("incoming"), Duration::ZERO);
         Ok(Studio {
             folder: folder.to_path_buf(),
             settings: read_json(&folder.join("settings.json"))?.unwrap_or_else(|| Settings { buffer: 256, ..Settings::default() }),
@@ -354,8 +373,11 @@ impl Studio {
             korg: VecDeque::new(),
             exports: vec![],
             cancel: Arc::default(),
+            packing: None,
+            packed: None,
             computer: Value::Null,
             free: u64::MAX,
+            swept: Instant::now(),
             closing: false,
             unsaved: false,
         })
@@ -382,7 +404,7 @@ impl Studio {
     // ------------------------------------------------------------ what the page shows
 
     pub fn state(&self, seen: u64) -> Value {
-        let mut state = json!({"version": self.version, "now": self.now, "computer": self.computer, "recording": self.busy(), "exports": self.exports});
+        let mut state = json!({"version": self.version, "now": self.now, "computer": self.computer, "recording": self.busy(), "exports": self.exports, "packing": self.packing});
         if seen != self.version {
             let current = self.current.as_ref().map(|current| {
                 json!({"id": current.id, "project": current.project, "length": current.project.length(), "undo": current.undo.len(), "redo": current.redo.len()})
@@ -438,6 +460,17 @@ impl Studio {
     pub fn exported_file(&self, name: &str) -> Answer<PathBuf> {
         let found = self.exported().iter().any(|file| file["file"] == name);
         self.current.as_ref().filter(|_| found).map(|current| current.folder.join("exports").join(name)).ok_or("not_found")
+    }
+
+    /// The file that was made last, only for whoever knows how it is called.
+    pub fn packed_file(&self, ticket: &str) -> Answer<(PathBuf, String)> {
+        let (_, name) = self.packed.as_ref().filter(|(known, _)| known == ticket).ok_or("not_found")?;
+        Ok((self.incoming().join(ticket), name.clone()))
+    }
+
+    /// An upload that nobody wants any more.
+    pub fn drop_coming(&self, ticket: &str) -> Answer<()> {
+        std::fs::remove_file(self.incoming().join(safe_id(ticket)?)).map_err(|_| "not_found")
     }
 
     /// Where a take's sound is, with its place in the file.
@@ -1170,6 +1203,10 @@ impl Studio {
             self.tell(&Ask::Stop);
             self.note("disk_full", Value::Null);
         }
+        if self.swept.elapsed() > Duration::from_secs(600) {
+            self.swept = Instant::now();
+            sweep(&self.incoming(), Duration::from_secs(2 * 3600));
+        }
     }
 
     pub fn save(&mut self) {
@@ -1334,6 +1371,104 @@ pub fn import(studio: &Shared, source: std::fs::File, extension: &str, name: &st
     if result.is_err() {
         let _ = std::fs::remove_file(&target);
     }
+    result
+}
+
+/// Whoever asked is still there. When the page is closed, its connection ends and so does the work.
+pub type Alive = std::sync::Weak<()>;
+
+/// Says how far the work on a project's file is. A recording goes first: when one starts, this ends.
+fn packing<'a>(studio: &'a Shared, alive: &'a Alive) -> impl Fn(f32) -> Answer<()> + 'a {
+    move |part| {
+        let mut studio = lock(studio);
+        studio.packing = Some(part);
+        if studio.busy() { Err("recording") } else if alive.strong_count() == 0 { Err("cancelled") } else { Ok(()) }
+    }
+}
+
+fn start_packing(studio: &mut Studio) -> Answer<()> {
+    if studio.busy() {
+        return Err("recording");
+    }
+    if studio.packing.is_some() {
+        return Err("packing");
+    }
+    studio.packing = Some(0.0);
+    Ok(())
+}
+
+/// Makes one encrypted file of a whole project. It waits among what comes in until it is fetched.
+/// The day in its name is the one where the person is.
+pub fn pack(studio: &Shared, id: &str, password: &str, day: &str, alive: &Alive) -> Answer<Value> {
+    let ticket = pack::ticket();
+    let (folder, project, target) = {
+        let mut studio = lock(studio);
+        let folder = studio.folder.join("projects").join(safe_id(id)?);
+        let project = match &mut studio.current {
+            Some(current) if current.id == id => {
+                current.save()?;
+                current.project.clone()
+            }
+            _ => load_project(&folder)?,
+        };
+        if !studio.busy() && folder.join("recording.json").exists() {
+            return Err("unfinished");
+        }
+        if pack::size(&folder) > studio.room() {
+            return Err("disk_full");
+        }
+        start_packing(&mut studio)?;
+        if let Some((old, _)) = studio.packed.take() {
+            let _ = std::fs::remove_file(studio.incoming().join(old));
+        }
+        (folder, project, studio.incoming().join(&ticket))
+    };
+    let result = pack::make(&folder, &project, password, &target, &packing(studio, alive));
+    let mut studio = lock(studio);
+    studio.packing = None;
+    result?;
+    let day: String = day.chars().filter(|letter| letter.is_ascii_digit() || *letter == '-').take(10).collect();
+    let name = format!("{}.zip", format!("{} {day}", file_name(&project.name)).trim_end());
+    let size = std::fs::metadata(&target).map_or(0, |about| about.len());
+    studio.packed = Some((ticket.clone(), name.clone()));
+    Ok(json!({"file": ticket, "name": name, "size": size, "project": project.name}))
+}
+
+/// Brings a project back from its file, beside whatever is there already.
+pub fn unpack(studio: &Shared, ticket: &str, password: &str, alive: &Alive) -> Answer<Value> {
+    let (archive, coming, projects, room) = {
+        let mut studio = lock(studio);
+        let archive = studio.incoming().join(safe_id(ticket)?);
+        if !archive.is_file() {
+            return Err("not_found");
+        }
+        start_packing(&mut studio)?;
+        (archive, studio.incoming().join(pack::ticket()), studio.folder.join("projects"), studio.room())
+    };
+    let result = pack::open(&archive, password, Some(&coming), room, &packing(studio, alive)).and_then(|_| {
+        let mut project = load_project(&coming)?;
+        // Two songs of the same name would be mixed up.
+        let taken: Vec<String> = self::projects(studio).iter().filter_map(|other| other["name"].as_str().map(str::to_string)).collect();
+        let name = project.name.clone();
+        let mut number = 2;
+        while taken.contains(&project.name) {
+            let room = 100 - 3 - number.to_string().len();
+            project.name = format!("{} ({number})", name.chars().take(room).collect::<String>());
+            number += 1;
+        }
+        write_json(&coming.join("project.json"), &project).map_err(|_| "disk")?;
+        let id = random(6);
+        std::fs::rename(&coming, projects.join(&id)).map_err(|_| "disk")?;
+        Ok(json!({"id": id, "name": project.name}))
+    });
+    // After a wrong password it stays, for another try.
+    if !matches!(result, Err("bad_pack_password" | "recording" | "disk_full" | "cancelled")) {
+        let _ = std::fs::remove_file(&archive);
+    }
+    let _ = std::fs::remove_dir_all(&coming);
+    let mut studio = lock(studio);
+    studio.packing = None;
+    studio.version += 1;
     result
 }
 

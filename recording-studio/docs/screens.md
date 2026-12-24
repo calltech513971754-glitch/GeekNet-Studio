@@ -10,6 +10,8 @@ flowchart TD
   song[Song: tracks, timeline, panels] --> export[Export]
   song --> panels["Panels: track, clip, takes, mixer, master"]
   projects --- keys[Keys: instruments, maqams, quarter tones, band, rhythm editor]
+  projects --- library[Library: search, listen, add to the song, describe]
+  projects -- encrypted file --> elsewhere[(QNAP or external disk)]
   projects --- korg[KORG: connection, backups, building a SET, rhythms, models, links]
   projects --- settings[Settings: sound card, MIDI, look, password, users, activity]
   song -. second screen .-> mixer[Mixer in its own window]
@@ -24,8 +26,8 @@ flowchart TD
 ├───────────────────────────────────────────┬──────────────┤ Projects│
 │ 00:00     00:04     00:08     00:12       │              │ Song   │
 │ ▁▂▅▂▁▂▅▂▁▂▅▂▁▂▅▂▁                         │ track  ○ M S │ Keys   │
-│ ▁▃▆▃▁▃▆▃│                                 │ track  ● M S │ KORG   │
-├───────────────────────────────────────────┴──────────────┤        │
+│ ▁▃▆▃▁▃▆▃│                                 │ track  ● M S │ Library│
+├───────────────────────────────────────────┴──────────────┤ KORG   │
 │ track │ clip │ takes │ mixer │ master                      │        │
 │ level        equalizer        voice        compare        │Settings│
 ├──────────────────────────────────────────────────────────┤ Guide  │

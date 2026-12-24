@@ -113,8 +113,8 @@ def main():
     run("geeknet-recording", "port", "8495")
     run("geeknet-recording", "network", "off")
     wait(lambda: health("http://127.0.0.1:8495").get("ok"), "the studio on the other port")
-    listening = run("ss", "-Hltn", "sport = :8495").stdout
-    assert "127.0.0.1:8495" in listening and "0.0.0.0" not in listening
+    listening = run("ss", "-Hltn", "sport = :8495").stdout.splitlines()
+    assert [line.split()[3] for line in listening] == ["127.0.0.1:8495"]
     print("the installation is as it should be")
 
 

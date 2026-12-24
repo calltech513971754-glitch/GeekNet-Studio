@@ -179,12 +179,7 @@ function rhythmPart() {
   const file = h("input", { type: "file", accept: ".mid,.midi", hidden: true, onchange: async () => {
     const [chosenFile] = file.files;
     file.value = "";
-    if (!chosenFile) return;
-    try {
-      const style = await ask("rhythm", { do: "read", name: chosenFile.name.replace(/\.midi?$/i, "").slice(0, 60), data: [...new Uint8Array(await chosenFile.arrayBuffer())] });
-      setKeys({ style, tempo: style.tempo });
-      toast(t("rhythm_read"));
-    } catch (error) { toast(error.message); }
+    if (chosenFile) readRhythm(chosenFile.name.replace(/\.midi?$/i, ""), await chosenFile.arrayBuffer());
   } });
   const element = h("details", { className: "part", open: rhythmOpen, ontoggle: () => { rhythmOpen = element.open; refresh(); } }, h("summary", {}, t("rhythm_edit")), part("div", "card", () => [rhythmOpen, whole.keys.style], () => {
     if (!rhythmOpen) return [];
@@ -220,6 +215,16 @@ function rhythmPart() {
         own && whole.styles.some((other) => other.id === style.id) && button(t("rhythm_remove"), () => confirmed(t("rhythm_remove_question", styleName(style)), t("rhythm_remove_help"), t("rhythm_remove"), async () => { await act("remove_style", { id: style.id }); if (korgStyles[0]) setKeys({ style: korgStyles[0], tempo: korgStyles[0].tempo }); }), "danger"))];
   }), file);
   return element;
+}
+
+/** Turns a MIDI file into the rhythm that the band plays. */
+async function readRhythm(name, data) {
+  try {
+    const style = await ask("rhythm", { do: "read", name: name.slice(0, 60), data: [...new Uint8Array(data)] });
+    setKeys({ style, tempo: style.tempo });
+    toast(t("rhythm_read"));
+    return true;
+  } catch (error) { toast(error.message); return false; }
 }
 
 /** A file for "Import SMF" on the instrument. */

@@ -5,6 +5,7 @@ use crate::activity::Activity;
 use crate::card;
 use crate::disk;
 use crate::korg::{self, Korg, Plan};
+use crate::library::{self, Library};
 use crate::studio::{self, Act, Shared, lock};
 use crate::users::{Next, Role, User, Users, same};
 use axum::Router;
@@ -38,6 +39,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct App {
     pub studio: Shared,
     pub korg: Mutex<Korg>,
+    pub library: Mutex<Library>,
     pub users: Users,
     pub activity: Activity,
     pub tls: bool,
@@ -72,6 +74,12 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/korg/{id}/zip", get(korg_zip))
         .route("/api/rhythm", post(rhythm))
         .route("/api/import", post(import).layer(DefaultBodyLimit::disable()))
+        .route("/api/library", get(library_list).post(library_do))
+        .route("/api/library/{id}", get(library_file))
+        .route("/api/library-file", post(library_add).layer(DefaultBodyLimit::disable()))
+        .route("/api/pack", post(pack))
+        .route("/api/pack/{file}", get(packed))
+        .route("/api/unpack", post(unpack).layer(DefaultBodyLimit::disable()))
         .route("/api/korg-file", post(korg_file).layer(DefaultBodyLimit::disable()))
         .route("/api/korg-zip", post(korg_unzip).layer(DefaultBodyLimit::disable()));
     for (path, kind, data) in crate::pages::PAGES {
@@ -438,8 +446,12 @@ pub async fn send(path: PathBuf, name: &str, headers: &HeaderMap) -> Reply {
         "wav" => "audio/wav",
         "flac" => "audio/flac",
         "mp3" => "audio/mpeg",
-        "mid" => "audio/midi",
+        "aif" | "aiff" => "audio/aiff",
+        "m4a" | "aac" => "audio/mp4",
+        "ogg" => "audio/ogg",
+        "mid" | "midi" => "audio/midi",
         "zip" => "application/zip",
+        _ if name.ends_with(".zip") => "application/zip",
         _ => "application/octet-stream",
     };
     let range = headers.get(header::RANGE).and_then(|range| range.to_str().ok()).and_then(|range| range.strip_prefix("bytes=")).and_then(|range| {
@@ -545,6 +557,132 @@ async fn wave(State(app): State<Arc<App>>, headers: HeaderMap, Query(asked): Que
     let (path, take) = lock(&app.studio).take(asked.track, asked.take).map_err(wrong)?;
     let shape = work(move || crate::wav::shape(&path, take.from as u64, take.length as u64).map_err(|_| "file_missing")).await?;
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], shape).into_response())
+}
+
+/// A project of many hours is larger than any other file that comes in.
+const MAX_PACK: u64 = 256 << 30;
+
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+enum PackDo {
+    /// Makes one encrypted file of a whole project.
+    Make {
+        project: String,
+        password: String,
+        #[serde(default)]
+        day: String,
+    },
+    /// Brings a project back from such a file, after it was uploaded.
+    Open { file: String, password: String },
+    Drop { file: String },
+}
+
+async fn pack(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body: Bytes) -> Reply {
+    let (user, asked, from) = (signed_in(&app, &headers, Role::Engineer)?, read::<PackDo>(&body)?, address(&from));
+    // It is dropped with this answer, or when nobody waits for it any more.
+    let here = Arc::new(());
+    let alive = Arc::downgrade(&here);
+    let answer = work(move || {
+        let (answer, what) = match asked {
+            PackDo::Make { project, password, day } => (studio::pack(&app.studio, &project, &password, &day, &alive)?, "project_packed"),
+            PackDo::Open { file, password } => (studio::unpack(&app.studio, &file, &password, &alive)?, "project_unpacked"),
+            PackDo::Drop { file } => return lock(&app.studio).drop_coming(&file).map(|_| Value::Null),
+        };
+        let name = answer["project"].as_str().or(answer["name"].as_str()).unwrap_or("");
+        app.activity.add(&user.name, &from, what, json!(name));
+        Ok(answer)
+    })
+    .await?;
+    drop(here);
+    reply(answer)
+}
+
+async fn packed(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, Part(file): Part<String>) -> Reply {
+    let user = signed_in(&app, &headers, Role::Engineer)?;
+    let (path, name) = lock(&app.studio).packed_file(&file).map_err(wrong)?;
+    if !headers.contains_key(header::RANGE) {
+        app.activity.add(&user.name, &address(&from), "downloaded", json!(name));
+    }
+    send(path, &name, &headers).await
+}
+
+async fn unpack(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> Reply {
+    signed_in(&app, &headers, Role::Engineer)?;
+    let path = receive(&app, body, MAX_PACK).await?;
+    reply(json!({"file": path.file_name().and_then(|name| name.to_str())}))
+}
+
+// ---------------------------------------------------------------- the library
+
+fn sounds(app: &App) -> std::sync::MutexGuard<'_, Library> {
+    app.library.lock().unwrap_or_else(|broken| broken.into_inner())
+}
+
+async fn library_list(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
+    signed_in(&app, &headers, Role::Musician)?;
+    reply(work(move || Ok(sounds(&app).list())).await?)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+enum LibraryDo {
+    Edit { id: String, about: library::About },
+    Remove { id: String },
+    /// Into the open song, as a track of its own.
+    Use { id: String, at: i64 },
+}
+
+async fn library_do(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body: Bytes) -> Reply {
+    signed_in(&app, &headers, Role::Musician)?;
+    let asked: LibraryDo = read(&body)?;
+    let least = if matches!(asked, LibraryDo::Use { .. }) { Role::Musician } else { Role::Engineer };
+    let (user, from) = (signed_in(&app, &headers, least)?, address(&from));
+    work(move || {
+        let (what, name) = match asked {
+            LibraryDo::Edit { id, about } => return sounds(&app).edit(&id, about),
+            LibraryDo::Remove { id } => ("library_removed", sounds(&app).remove(&id)?),
+            LibraryDo::Use { id, at } => {
+                let (path, item) = sounds(&app).file(&id)?;
+                if !Library::is_sound(&item) {
+                    return Err("bad_sound");
+                }
+                let title: String = item.about.name.chars().take(60).collect();
+                studio::import(&app.studio, std::fs::File::open(path).map_err(|_| "file_missing")?, &item.kind, &title, None, at)?;
+                ("imported", item.about.name)
+            }
+        };
+        app.activity.add(&user.name, &from, what, json!(name));
+        Ok(())
+    })
+    .await?;
+    reply(json!({}))
+}
+
+/// To listen to it, or to keep it.
+async fn library_file(State(app): State<Arc<App>>, headers: HeaderMap, Part(id): Part<String>) -> Reply {
+    signed_in(&app, &headers, Role::Musician)?;
+    let (path, item) = work(move || sounds(&app).file(&id)).await?;
+    send(path, &item.file, &headers).await
+}
+
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+async fn library_add(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, Query(asked): Query<Named>, body: Body) -> Reply {
+    let user = signed_in(&app, &headers, Role::Engineer)?;
+    let file = receive(&app, body, MAX_FILE).await?;
+    let from = address(&from);
+    let item = work(move || {
+        let result = Library::look(&file, &asked.name).and_then(|item| sounds(&app).add(&file, item));
+        let _ = std::fs::remove_file(&file);
+        let item = result?;
+        app.activity.add(&user.name, &from, "library_added", json!(item.about.name));
+        Ok(item)
+    })
+    .await?;
+    reply(item)
 }
 
 // ---------------------------------------------------------------- the KORG

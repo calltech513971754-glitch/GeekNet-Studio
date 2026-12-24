@@ -13,7 +13,7 @@ use std::path::Path;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{CODEC_TYPE_NULL, DecoderOptions};
 use symphonia::core::errors::Error;
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::formats::{FormatOptions, FormatReader};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
@@ -72,13 +72,25 @@ impl Resampler {
     }
 }
 
-/// Turns a sound file into a recording of this studio. Gives back its frames, or a code of what is wrong.
-pub fn import(source: File, extension: &str, target: &Path, rate: u32) -> Result<u64, &'static str> {
+fn open(source: File, extension: &str) -> Result<Box<dyn FormatReader>, &'static str> {
     let stream = MediaSourceStream::new(Box::new(source), Default::default());
     let mut hint = Hint::new();
     hint.with_extension(extension);
     let options = FormatOptions { enable_gapless: true, ..Default::default() };
-    let mut format = symphonia::default::get_probe().format(&hint, stream, &options, &MetadataOptions::default()).map_err(|_| "bad_sound")?.format;
+    Ok(symphonia::default::get_probe().format(&hint, stream, &options, &MetadataOptions::default()).map_err(|_| "bad_sound")?.format)
+}
+
+/// How long a sound file is, as far as it says so itself, and its sample rate.
+pub fn measure(source: File, extension: &str) -> Result<(Option<f64>, Option<u32>), &'static str> {
+    let format = open(source, extension)?;
+    let about = &format.tracks().iter().find(|track| track.codec_params.codec != CODEC_TYPE_NULL).ok_or("bad_sound")?.codec_params;
+    let seconds = about.n_frames.zip(about.sample_rate).map(|(frames, rate)| frames as f64 / rate.max(1) as f64);
+    Ok((seconds.filter(|seconds| seconds.is_finite()), about.sample_rate))
+}
+
+/// Turns a sound file into a recording of this studio. Gives back its frames, or a code of what is wrong.
+pub fn import(source: File, extension: &str, target: &Path, rate: u32) -> Result<u64, &'static str> {
+    let mut format = open(source, extension)?;
     let track = format.tracks().iter().find(|track| track.codec_params.codec != CODEC_TYPE_NULL).ok_or("bad_sound")?;
     let number = track.id;
     let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(|_| "bad_sound")?;

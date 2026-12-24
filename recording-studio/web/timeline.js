@@ -152,11 +152,9 @@ async function bringIn(files) {
   for (const file of files) {
     toast(t("import_works", file.name));
     try {
-      const response = await fetch(`/api/import?${new URLSearchParams({ name: file.name, at: cursor })}`, { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file });
-      const data = await response.json();
-      toast(response.ok ? t("import_done", file.name) : `${file.name}: ${problem(data.error)}`);
-      if (!response.ok) return;
-    } catch { return toast(t("connection_lost")); }
+      await upload(`import?${new URLSearchParams({ name: file.name, at: cursor })}`, file, (part) => toast(`${t("import_works", file.name)} ${Math.round(part * 100)}%`));
+      toast(t("import_done", file.name));
+    } catch (error) { return toast(`${file.name}: ${error.message}`); }
   }
 }
 

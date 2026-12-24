@@ -14,10 +14,6 @@ env:
   # The version of GeekNet Studio that goes on the disc.
   STUDIO: 166754540912b2e33771249c711ca49da6ef2907
 
-concurrency:
-  group: recording-studio-${{ contains(github.event.head_commit.message, '[disc]') && 'disc' || github.sha }}
-  cancel-in-progress: false
-
 jobs:
   linux:
     runs-on: ubuntu-24.04

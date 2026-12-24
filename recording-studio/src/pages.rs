@@ -12,6 +12,7 @@ pub static PAGES: &[(&str, &str, &[u8])] = &[
     ("/app.js", JS, include_bytes!("../web/app.js")),
     ("/timeline.js", JS, include_bytes!("../web/timeline.js")),
     ("/keys.js", JS, include_bytes!("../web/keys.js")),
+    ("/library.js", JS, include_bytes!("../web/library.js")),
     ("/korg.js", JS, include_bytes!("../web/korg.js")),
     ("/style.css", CSS, include_bytes!("../web/style.css")),
     ("/logo.png", "image/png", include_bytes!("../web/logo.png")),

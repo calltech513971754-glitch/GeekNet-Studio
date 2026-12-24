@@ -9,10 +9,12 @@ mod dsp;
 mod engine;
 mod files;
 mod korg;
+mod library;
 #[cfg(target_os = "linux")]
 mod linux;
 mod midi;
 mod model;
+mod pack;
 mod pages;
 mod server;
 mod smf;
@@ -209,6 +211,7 @@ fn run(folder: &Path, open: bool) -> Result<(), Box<dyn Error>> {
     let code: Option<String> = users.none().then(|| disk::random_bytes::<8>().iter().map(|byte| LETTERS[*byte as usize % LETTERS.len()] as char).collect());
     let studio = Arc::new(Mutex::new(Studio::load(folder)?));
     let korg = korg::Korg::load(&folder.join("korg"))?;
+    let library = library::Library::load(&folder.join("library"))?;
     let listener = listen(&net)?;
     let port = listener.local_addr()?.port();
     listener.set_nonblocking(true)?;
@@ -222,6 +225,7 @@ fn run(folder: &Path, open: bool) -> Result<(), Box<dyn Error>> {
         studio: studio.clone(),
         users,
         korg: Mutex::new(korg),
+        library: Mutex::new(library),
         activity: activity::Activity::new(folder),
         tls: net.network,
         setup: Mutex::new(code),
