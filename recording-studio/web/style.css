@@ -184,6 +184,12 @@ input.bank { width: 5rem; }
 .facts { display: flex; flex-wrap: wrap; gap: 0; margin: 0; background: var(--surface); border: 1px solid var(--hairline); border-radius: 10px; }
 .facts > div { flex: 1 1 140px; padding: 10px 16px; border-inline-end: 1px solid var(--hairline); min-width: 0; }
 .facts > div:last-child { border-inline-end: 0; }
+/* Where something is offered, and what is to be known about it. */
+.sources > li { align-items: start; gap: 6px 16px; padding-block: 14px; }
+.sources dl { flex: 1 1 100%; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 0; max-width: 75ch; }
+.sources dl > div { display: contents; }
+.sources dt { color: var(--muted); }
+.sources dd { margin: 0; overflow-wrap: anywhere; }
 .facts dt { color: var(--muted); font-size: .86rem; }
 .facts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .lamp { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }

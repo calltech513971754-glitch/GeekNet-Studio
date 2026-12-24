@@ -250,5 +250,25 @@ const korgModels = () => [h("h2", {}, t("korg_models")), h("p", {}, t("korg_mode
     h("tbody", {}, (korg?.models ?? []).map((model) => h("tr", {}, h("td", {}, h("b", {}, ltr(model.name))), h("td", {}, ltr(model.set)), h("td", {}, t("model_yes")), h("td", {}, t(model.set !== "SET" ? "model_no" : model.manual ? "model_manual" : "model_no_manual")), h("td", {}, t(model.import ? "model_manual" : "model_no_manual")),
       h("td", {}, model.samples ? ltr(["WAV", model.samples.kmp && "KMP", model.samples.sf2 && "SF2"].filter(Boolean).join(" · ")) : t("model_no_manual")), h("td", {}, h("span", { className: `lamp ${model.tested ? "good" : "wait"}` }, t(model.tested ? "model_tested" : "model_not_tested"))))))))];
 
-const LINKS = [["https://www.korg.com/us/features/arrangers/bonusware/", "link_bonusware"], ["https://www.korg.com/us/support/download/", "link_support"], ["https://shop.korg.com/PA", "link_shop"], ["https://www.korg.com/us/products/synthesizers/pa5x/", "link_pa5x"]];
-const korgLinks = () => [h("h2", {}, t("korg_links")), h("p", {}, t("links_help")), h("ul", { className: "list" }, LINKS.map(([address, name]) => h("li", {}, h("div", { className: "what" }, h("b", {}, t(name)), ltr(address.replace("https://", ""))), h("a", { className: "button small", href: address, target: "_blank", rel: "noopener noreferrer" }, icon("link"), t("link_open")))))];
+/** What is offered where, as these pages said it on 24 December 2026. models: the ones that have something of their own
+    there. None: the page is about all of them. */
+const LINKS = [
+  { name: "bonusware", address: "https://www.korg.com/us/features/arrangers/bonusware/", models: ["pa4x", "pa4x-oriental", "pa3x", "pa3xle", "pa1000", "pa900", "pa700", "pa700-oriental", "pa600", "pa600qt", "pa300", "havian30", "pa50", "microarranger", "pa2xpro", "pa1xpro", "pa1xelite", "pa1x", "pa800", "pa588", "pa500", "pa80", "pa60"] },
+  { name: "shop", address: "https://shop.korg.com/PA", models: ["pa5x", "pa4x", "pa3x", "pa2xpro", "pa1000", "pa900", "pa800", "pa700", "pa700-oriental", "pa600", "pa588", "pa500", "pa300", "havian30"] },
+  { name: "support", address: "https://www.korg.com/us/support/download/" },
+  { name: "pa5x", address: "https://www.korg.com/us/support/download/product/0/895/", models: ["pa5x"] },
+  { name: "oriental", address: "https://www.korg.com/us/products/synthesizers/pa4x_oriental/", models: ["pa4x-oriental"] },
+  { name: "manager", address: "https://www.korgpamanager.com/features/" },
+];
+let linkModel = "";              // only what there is for this one
+
+function korgLinks() {
+  const fact = (label, value) => h("div", {}, h("dt", {}, t(label)), h("dd", {}, value));
+  const source = ({ name, address, models }) => h("li", {}, h("div", { className: "what" }, h("b", {}, t(`link_${name}`)), h("span", {}, t(`link_${name}_what`)), h("span", { className: "muted" }, ltr(address.replace("https://www.", "").replace("https://", "")))),
+    h("a", { className: "button small", href: address, target: "_blank", rel: "noopener noreferrer", "aria-label": `${t("link_open")}: ${t(`link_${name}`)}` }, icon("link"), t("link_open")),
+    h("dl", {}, fact("link_models", models && korg ? ltr(models.map((id) => modelName(id).replaceAll(" ", "\u00a0")).join(", ")) : t("link_all_models")), fact("link_license", t(`link_${name}_license`)), fact("link_fits", t(`link_${name}_fits`))));
+  return [h("h2", {}, t("korg_links")), h("p", {}, t("links_help")),
+    part("div", "part", () => [korg?.models.length, linkModel], () => [
+      field(t("link_model"), choice(t("link_model"), [["", t("link_all_models")], ...(korg?.models ?? []).map((model) => [model.id, model.name])], linkModel, (model) => { linkModel = model; refresh(); })),
+      h("ul", { className: "list sources" }, LINKS.filter(({ models }) => !linkModel || !models || models.includes(linkModel)).map(source))])];
+}
