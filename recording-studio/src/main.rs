@@ -5,11 +5,15 @@ mod activity;
 mod band;
 mod card;
 #[cfg(unix)]
+mod chain;
+#[cfg(unix)]
 mod clap;
 mod disk;
 mod dsp;
 mod engine;
 mod files;
+#[cfg(unix)]
+mod foreign;
 mod formats;
 mod instruments;
 mod korg;
@@ -20,9 +24,11 @@ mod midi;
 mod model;
 mod pack;
 mod pages;
-#[cfg(unix)]
 mod plug;
 #[cfg(unix)]
+mod rack;
+#[cfg(not(unix))]
+#[path = "norack.rs"]
 mod rack;
 mod sample;
 mod server;
@@ -34,6 +40,8 @@ mod users;
 #[cfg(unix)]
 mod vst3;
 mod wav;
+#[cfg(unix)]
+mod wire;
 
 use crate::server::{App, VERSION, router};
 use crate::studio::{Studio, lock, run_engine};
@@ -86,13 +94,13 @@ fn main() {
         }
         #[cfg(unix)]
         ["plugs"] => {
-            rack::main();
+            chain::main();
             Ok(())
         }
         #[cfg(unix)]
         ["try-plugs", kind, path, skip] => {
             let kind = if *kind == "clap" { plug::Kind::Clap } else { plug::Kind::Vst3 };
-            rack::check(kind, Path::new(path), skip.parse().unwrap_or(0));
+            chain::check(kind, Path::new(path), skip.parse().unwrap_or(0));
             Ok(())
         }
         ["run"] => run(&folder, false),

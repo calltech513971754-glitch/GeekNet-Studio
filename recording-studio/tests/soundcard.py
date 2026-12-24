@@ -219,15 +219,17 @@ def is_pulled_out(client, computer):
     choose(client, BUILT_IN, BUILT_IN, 1024)
     song(client, "pulled out")
     client.do("record", **{"from": 0})
+    client.until(lambda state: state["now"]["recording"], 20, "the recording")
+    began, first = time.monotonic(), client.state()["now"]
     client.until(lambda state: state["now"]["position"] > RATE * 2, 20, "two seconds")
-    before = client.state()["now"]
+    took, before = time.monotonic() - began, client.state()["now"]
     address = computer.shell("basename $(readlink -f /sys/class/sound/card0/device)")
     assert re.fullmatch(r"[\da-f:.]+", address), address
     computer.shell(f"echo 1 > /sys/bus/pci/devices/{address}/remove")
     client.until(lambda state: not state["whole"]["card"] and "card_lost" in codes(client), 20, "the loss of the card")
     client.until(lambda state: client.project()["tracks"][1]["takes"], 20, "the take")
     kept, notes = length(client), [(note["code"], note.get("more")) for note in client.whole()["notes"]]
-    print("pulled out:", {name: before[name] for name in ("position", "latency", "gaps", "late", "load")}, client.project()["tracks"][1]["takes"], notes, flush=True)
+    print("pulled out:", [{name: now[name] for name in ("position", "latency", "gaps", "skipped", "late", "load")} for now in (first, before)], f"{took:.2f} seconds", client.project()["tracks"][1]["takes"], notes, flush=True)
     assert kept > 1.5, kept
     client.until(lambda state: BUILT_IN not in [card["id"] for card in state["whole"]["cards"]], 20, "a list without it")
     computer.shell("echo 1 > /sys/bus/pci/rescan")

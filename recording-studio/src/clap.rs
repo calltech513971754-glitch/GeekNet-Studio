@@ -3,7 +3,8 @@
 //! CLAP knows two threads. The settings are only touched by the main one. The sound is worked on by one other at a
 //! time, and whoever stops and starts it counts as that one meanwhile.
 
-use crate::plug::{About, Block, Desk, Knob, MOST, Made, Module, Place, Port, Sides, Sound, Trouble, Wants, text_at, text_in, trouble};
+use crate::foreign::{Block, Desk, MOST, Made, Module, Place, Port, Sound, Trouble, Wants, text_at, text_in, trouble};
+use crate::plug::{About, Knob, Sides};
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;

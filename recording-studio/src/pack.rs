@@ -214,7 +214,7 @@ mod tests {
         }
         let mut track = Track::new(1, "זמר".into());
         track.takes.push(Take { id: 2, file: "take-1.wav".into(), from: 0, length: 100, at: 0, created: 0, tuned: None });
-        let project = Project { format: 1, name: "שיר".into(), client: String::new(), notes: String::new(), stage: "idea".into(), created: 5, rate: 48000, tempo: 100.0, beats: 4, next: 2, tracks: vec![track], master: Master::default() };
+        let project = Project { format: 1, name: "שיר".into(), client: String::new(), notes: String::new(), stage: "idea".into(), created: 5, rate: 48000, tempo: 100.0, beats: 4, next: 2, tracks: vec![track], master: Master::default(), plugs: vec![] };
         for (path, data) in [("audio/take-1.wav", vec![7; 3 << 20]), ("versions/5-ראשון.json", b"{}".to_vec()), ("exports/שיר - 5.mp3", vec![1; 5000]), ("exports/.half.mp3", vec![1])] {
             std::fs::write(folder.join("song").join(path), data).unwrap();
         }

@@ -1,7 +1,9 @@
 //! Files that come in, such as a backing track, and songs that go out.
 
-use crate::dsp::{BLOCK, Between, Mixer, QUIET, product};
-use crate::model::{Project, Strip};
+use crate::dsp::{BLOCK, Between, Mixer, QUIET, Stereo, product};
+use crate::model::{Plug, Project, Strip};
+use crate::plug::{Fit, Fitted};
+use crate::rack::{Fault, Patient};
 use crate::tape::{Tape, pieces};
 use crate::wav::Writer;
 use flacenc::component::BitRepr;
@@ -188,9 +190,37 @@ fn weave(sides: &[Vec<f32>; 2], channels: usize, together: &mut Vec<f32>) {
 
 pub const FORMATS: [&str; 3] = ["wav", "flac", "mp3"];
 
+/// One track on its way into the mix.
+struct Strand {
+    tape: Tape,
+    at: i64,
+    plugs: Option<Patient>,
+}
+
+impl Strand {
+    fn next(&mut self, index: usize, mixer: &mut Mixer, block: &mut Stereo) -> Result<(), Fault> {
+        let mut play = |block: &mut Stereo| {
+            let [left, right] = block;
+            self.tape.read(self.at, left, right);
+            self.at += BLOCK as i64;
+            mixer.treat(index, block, BLOCK);
+            Ok(())
+        };
+        match &mut self.plugs {
+            Some(plugs) => plugs.run(block, play),
+            None => play(block),
+        }
+    }
+}
+
+/// After the end of the song it goes on for as long as something is heard, but not longer than this, in seconds.
+const TAIL: usize = 10;
+const SILENT: f32 = 1e-4;
+
 /// Plays the project into memory, without a sound card. only: one track, with its own treatment, as a stem.
-/// Every stem is as long as the song, so they fall into place in any other program.
-pub fn render(project: &Project, folder: &Path, only: Option<u32>, progress: &dyn Fn(f32) -> bool) -> Result<[Vec<f32>; 2], &'static str> {
+/// Every stem begins with the song, so they fall into place in any other program. folder: that of the project.
+/// fitted: a plug-in as it is installed here.
+pub fn render(project: &Project, folder: &Path, only: Option<u32>, fitted: &dyn Fn(&Plug) -> Fitted, progress: &dyn Fn(f32) -> bool) -> Result<[Vec<f32>; 2], Fault> {
     let mut project = project.clone();
     if let Some(id) = only {
         project.tracks.retain(|track| track.id == id);
@@ -199,40 +229,69 @@ pub fn render(project: &Project, folder: &Path, only: Option<u32>, progress: &dy
         }
         // The treatment of the whole mix belongs to the whole mix.
         project.master = crate::model::Master { volume: 0.0, tones: [0.0; 5], press: 0.0, limit: false, ..project.master };
+        project.plugs.clear();
     }
+    let fit = |plugs: &[Plug]| -> Result<Option<Patient>, Fault> {
+        let plugs: Vec<Fitted> = plugs.iter().filter(|plug| plug.on).map(fitted).collect();
+        let fit = Fit { rate: project.rate, offline: true, tempo: project.tempo, beats: project.beats, states: folder.join("plugs"), plugs };
+        (!fit.plugs.is_empty()).then(|| Patient::new(fit)).transpose()
+    };
     let strips: Vec<Strip> = project.tracks.iter().map(|track| track.strip).collect();
     let mut mixer = Mixer::new(project.rate, &strips, project.master, project.tempo);
-    let mut tapes: Vec<Tape> = project.tracks.iter().map(|track| Tape::new(&pieces(track, folder), project.rate)).collect();
-    if tapes.iter().any(|tape| tape.missing) {
-        return Err("file_missing");
+    let mut strands = vec![];
+    for track in &project.tracks {
+        // What passes the treatment by passes the plug-ins by as well.
+        let plugs = if track.strip.bypass { None } else { fit(&track.plugs)? };
+        strands.push(Strand { tape: Tape::new(&pieces(track, &folder.join("audio")), project.rate), at: 0, plugs });
     }
+    let mut whole = fit(&project.plugs)?;
+    if strands.iter().any(|strand| strand.tape.missing) {
+        return Err(("file_missing", None));
+    }
+    for plugs in strands.iter_mut().filter_map(|strand| strand.plugs.as_mut()).chain(&mut whole) {
+        plugs.begin()?;
+    }
+    let foreign = whole.is_some() || strands.iter().any(|strand| strand.plugs.is_some());
     let wet = project.tracks.iter().any(|track| !track.strip.bypass && (track.strip.room > 0.0 || track.strip.echo > 0.0));
-    let (delay, length) = (mixer.delay(), project.length() as usize);
-    let tail = if wet { (project.master.room_seconds.max(2.0) * project.rate as f32) as usize } else { 0 };
-    let mut result = [0, 1].map(|_| Vec::with_capacity(length + tail + delay + BLOCK));
-    while result[0].len() < length + tail + delay {
+    let (delay, length, rate) = (mixer.delay(), project.length() as usize, project.rate as usize);
+    // Nobody knows how long the sound of a plug-in goes on, so there it is listened for.
+    let least = length + if wet { (project.master.room_seconds.max(2.0) * rate as f32) as usize } else { 0 };
+    let most = if foreign { least.max(length + TAIL * rate) } else { least };
+    let mut result = [0, 1].map(|_| Vec::with_capacity(least + delay + BLOCK));
+    let mut last = 0; // where something was heard last
+    while result[0].len() < most + delay && (result[0].len() < least + delay || result[0].len() < last + 2 * rate) {
         let (mut mix, at) = (QUIET, result[0].len());
-        mixer.begin(&mut mix);
-        for (index, tape) in tapes.iter_mut().enumerate() {
-            let mut block = QUIET;
-            let [left, right] = &mut block;
-            tape.read(at as i64, left, right);
-            mixer.add(index, &mut block, BLOCK, &mut mix);
+        let mut gather = |mix: &mut Stereo| {
+            mixer.begin(mix);
+            for (index, strand) in strands.iter_mut().enumerate() {
+                let mut block = QUIET;
+                strand.next(index, &mut mixer, &mut block)?;
+                mixer.add(index, &block, BLOCK, mix);
+            }
+            mixer.gather(mix, BLOCK);
+            Ok(())
+        };
+        match &mut whole {
+            Some(plugs) => plugs.run(&mut mix, gather)?,
+            None => gather(&mut mix)?,
         }
         mixer.finish(&mut mix, BLOCK);
+        if let Some(index) = (0..BLOCK).rev().find(|index| mix.iter().any(|side| side[*index].abs() > SILENT)) {
+            last = at + index + 1;
+        }
         for side in 0..2 {
             result[side].extend_from_slice(&mix[side]);
         }
-        if at / BLOCK % 200 == 0 && !progress(at as f32 / (length + tail) as f32) {
-            return Err("cancelled");
+        if at / BLOCK % 200 == 0 && !progress((at as f32 / least as f32).min(1.0)) {
+            return Err(("cancelled", None));
         }
     }
-    if tapes.iter().any(|tape| tape.missing) {
-        return Err("file_missing");
+    if strands.iter().any(|strand| strand.tape.missing) {
+        return Err(("file_missing", None));
     }
     for side in &mut result {
         side.drain(..delay);
-        side.truncate(length + tail);
+        side.truncate(least.max(last.saturating_sub(delay)).min(most));
     }
     Ok(result)
 }
@@ -310,6 +369,79 @@ fn save(target: &Path, data: &[u8]) -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    mod plugs {
+        use super::*;
+        use crate::model::{Clip, Master, Take, Track};
+        use crate::plug::Kind;
+        use crate::rack::tests::{DELAY, GAIN, Shelf, TROUBLE};
+
+        fn sound(place: usize) -> f32 {
+            ((place as f64 * 0.0131).sin() * 0.2 + (place as f64 * 0.2777).sin() * 0.1) as f32
+        }
+
+        /// Two tracks with the same sound of a second and a half.
+        fn song(shelf: &Shelf) -> Project {
+            std::fs::create_dir_all(shelf.0.join("audio")).unwrap();
+            let mut writer = Writer::create(&shelf.0.join("audio/tone.wav"), 1, 48000).unwrap();
+            writer.write(&(0..72000).map(sound).collect::<Vec<_>>()).unwrap();
+            writer.finish().unwrap();
+            let track = |id: u32| Track {
+                takes: vec![Take { id: 10, file: "tone.wav".into(), from: 0, length: 72000, at: 0, created: 0, tuned: None }],
+                clips: vec![Clip { id: 11, take: 10, at: 0, from: 0, length: 72000, fade_in: 0, fade_out: 0 }],
+                ..Track::new(id, format!("Track {id}"))
+            };
+            let master = Master { limit: true, ..Master::default() };
+            let text = String::new;
+            Project { format: 1, name: "Song".into(), client: text(), notes: text(), stage: "idea".into(), created: 0, rate: 48000, tempo: 120.0, beats: 4, next: 100, tracks: vec![track(1), track(2)], master, plugs: vec![] }
+        }
+
+        /// A plug-in in the project whose settings the shelf has as set1.plug and so on.
+        fn plug(shelf: &Shelf, id: u32, knobs: &[(u32, f64)]) -> Plug {
+            shelf.set(id, knobs);
+            Plug { id, kind: Kind::Clap, code: "geeknet.test.gain".into(), name: "Gain".into(), maker: String::new(), on: true, state: Some(format!("set{id}.plug")) }
+        }
+
+        fn make(shelf: &Shelf, project: &Project, only: Option<u32>) -> Result<[Vec<f32>; 2], Fault> {
+            let fitted = |plug: &Plug| Fitted { code: plug.code.clone(), state: plug.state.as_ref().map(|name| shelf.0.join(name)), ..shelf.plug(plug.id, "gain") };
+            render(project, &shelf.0, only, &fitted, &|_| true)
+        }
+
+        #[test]
+        fn a_song_goes_out_with_its_plug_ins() {
+            let shelf = Shelf::new("song");
+            let mut project = song(&shelf);
+            let same = |sides: &[Vec<f32>; 2], loud: f32| {
+                assert_eq!(sides[0].len(), 72000);
+                (200..71800).for_each(|place| assert!((sides[0][place] - sound(place) * loud).abs() < 1e-5 && sides[1][place] == sides[0][place], "{place}: {} {}", sides[0][place], sound(place) * loud));
+            };
+            same(&make(&shelf, &project, None).unwrap(), 2.0);
+            // One with a delay, one without: they come out together. The mix has some of its own.
+            project.tracks[0].plugs = vec![plug(&shelf, 21, &[(GAIN, -6.020_6), (DELAY, 5000.0)]), plug(&shelf, 22, &[(DELAY, 33.0)])];
+            same(&make(&shelf, &project, None).unwrap(), 1.5);
+            project.plugs = vec![plug(&shelf, 23, &[(GAIN, -6.020_6), (DELAY, 9600.0)])];
+            same(&make(&shelf, &project, None).unwrap(), 0.75);
+            same(&make(&shelf, &project, Some(1)).unwrap(), 0.5); // a stem has what belongs to its track
+            same(&make(&shelf, &project, Some(2)).unwrap(), 1.0);
+            // One that is switched off, and a track whose treatment is.
+            project.plugs[0].on = false;
+            project.tracks[0].strip.bypass = true;
+            same(&make(&shelf, &project, None).unwrap(), 2.0);
+        }
+
+        #[test]
+        fn a_song_does_not_go_out_without_one_of_its_plug_ins() {
+            let shelf = Shelf::new("without");
+            let mut project = song(&shelf);
+            project.tracks[0].plugs = vec![plug(&shelf, 21, &[]), Plug { code: "geeknet.test.other".into(), ..plug(&shelf, 22, &[]) }];
+            assert_eq!(make(&shelf, &project, None).err(), Some(("plug_failed", Some(22))));
+            project.tracks[0].plugs[1] = plug(&shelf, 23, &[(TROUBLE, 1.0)]);
+            assert_eq!(make(&shelf, &project, None).err(), Some(("plug_failed", Some(23))));
+            project.tracks[0].plugs[1].state = Some("gone.plug".into());
+            assert_eq!(make(&shelf, &project, None).err(), Some(("plug_failed", Some(23))));
+        }
+    }
 
     #[test]
     fn another_sample_rate_changes_neither_pitch_nor_place() {

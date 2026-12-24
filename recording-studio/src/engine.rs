@@ -10,10 +10,12 @@
 
 use crate::band::{self, Band, Part, Play, Style};
 use crate::card::{self, Faults, Open, Wish};
-use crate::dsp::{BLOCK, Cue, Mixer, QUIET, Stereo, amplitude};
+use crate::dsp::{BLOCK, Cue, Delay, Mixer, QUIET, Stereo, amplitude};
 use crate::instruments::{Loaded, Own};
 use crate::midi::{self, Beat, Wires};
 use crate::model::{MAX_TRACKS, Master, OWN, Strip};
+use crate::plug::{Fit, Fitted};
+use crate::rack::{Patch, Racks};
 use crate::tape::{Piece, Tape};
 use crate::wav::{Writer, repair};
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -38,19 +40,31 @@ pub struct Line {
     pub monitor: bool,
     pub strip: Strip,
     pub cue: Option<f32>, // how loud it is in the singer's headphones
+    pub plugs: Vec<Fitted>, // after the studio's own treatment, and before the fader
+}
+
+impl Line {
+    /// Somebody hears an input through it at this moment.
+    fn live(&self) -> bool {
+        self.monitor && !self.inputs.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Song {
     pub tracks: Vec<Line>,
     pub master: Master,
     pub tempo: f64,
     pub beats: u32,
+    pub rate: u32,
+    pub plugs: Vec<Fitted>, // of the whole mix, before its volume and the limiter
+    pub states: PathBuf,    // where the settings of the plug-ins are kept
 }
 
 impl Default for Song {
     fn default() -> Self {
-        Song { tracks: vec![], master: Master::default(), tempo: 120.0, beats: 4 }
+        Song { tracks: vec![], master: Master::default(), tempo: 120.0, beats: 4, rate: 48000, plugs: vec![], states: PathBuf::new() }
     }
 }
 
@@ -83,6 +97,10 @@ pub enum Ask {
     Phones(Phones),
     /// How loud a track is in the singer's headphones. None: as loud as in the mix.
     Cue { track: usize, level: Option<f32> },
+    /// A knob of a plug-in. serial: see Fitted.
+    Turn { plug: u32, knob: u32, value: f64, serial: u64 },
+    /// One more try with a plug-in that fell too often.
+    Again { plug: u32 },
     /// The desk speaks to the singer.
     Talk { on: bool },
     /// from may be before the beginning of the song, for a count-in. With reels it also records.
@@ -289,6 +307,8 @@ struct Shared {
     band: AtomicU32, // whether it plays, its part and its chord
     beat: AtomicU64,
     probe: AtomicU64,
+    most: AtomicU32, // the most frames that the card asked for at once
+    skipped: AtomicU64, // frames of the output that the card lost
 }
 
 /// Keeps the highest until it is read. Numbers that are not negative sort like their bits.
@@ -300,6 +320,9 @@ fn drop_to_zero(place: &AtomicU32) -> f32 {
     f32::from_bits(place.swap(0, Relaxed))
 }
 
+/// The music goes down and up again within so many frames when it has to begin anew.
+const DIP: usize = 256;
+
 /// Something to play, made ready outside the sound card's threads.
 struct Scene {
     mixer: Mixer,
@@ -308,9 +331,14 @@ struct Scene {
     tapes: Vec<Consumer<[f32; 2]>>,
     owed: Vec<usize>, // frames that came too late, to be skipped
     monitors: Vec<Option<(u16, u16)>>,
+    patches: Vec<Option<Box<Patch>>>, // the way of each track through its plug-ins
+    whole: Option<Box<Patch>>,        // and that of the mix
+    held: Option<Box<Delay>>,         // the singer's own mix is as late as the other one
     route: Route,
-    when: Option<u64>, // the frame of the output at which elapsed is zero
-    began: Arc<AtomicU64>,
+    when: Option<u64>, // the frame of the output at which it begins
+    lead: i64,         // so many frames before elapsed is zero, for the tracks that need them for their plug-ins
+    stops: bool,       // what is played before it does not go on in it
+    began: Arc<AtomicU64>, // the frame of the output at which elapsed is zero
     counted: i64, // clicks are heard before this place, also when the metronome is off
     playing: bool,
     tempo: f64,
@@ -331,6 +359,7 @@ enum Tell {
     Cue(usize, Option<f32>),
     Talk(bool),
     Probe(Box<[f32]>),
+    Patch(usize, Box<Patch>), // the same plug-ins in another process. The mix comes after the last track
 }
 
 enum Trash {
@@ -338,6 +367,7 @@ enum Trash {
     Scene(#[allow(dead_code)] Box<Scene>),
     Probe(#[allow(dead_code)] Box<[f32]>),
     Catch(#[allow(dead_code)] Box<Catch>),
+    Patch(#[allow(dead_code)] Box<Patch>),
 }
 
 /// Where the recorded samples go.
@@ -487,6 +517,10 @@ struct Speak {
     elapsed: i64,
     fade: f32,
     stopping: bool,
+    falls: bool, // the music goes down, because it begins anew in a moment
+    dip: f32,
+    starts: bool, // the band begins as soon as the song does
+    before: Option<(Route, i64)>, // of the music that went on in another scene: its way, and when that one began
     click: (bool, f32),
     ringing: Option<(usize, bool)>,
     phones: Phones,
@@ -507,6 +541,7 @@ impl Speak {
         let frames = data.len() / self.channels;
         let gap = self.faults.new_gap[1].swap(false, Relaxed);
         let missed = self.clock.missed(time, frames, gap);
+        self.shared.skipped.fetch_add(missed, Relaxed);
         if missed > 0 && self.scene.playing {
             // The singer did not stand still. What could not be heard is skipped, and the song stays with the voice.
             self.elapsed += missed as i64;
@@ -520,6 +555,7 @@ impl Speak {
             self.obey(told);
         }
         self.hear(frames);
+        self.shared.most.fetch_max(frames as u32, Relaxed);
         let mut done = 0;
         while done < frames {
             let now = self.clock.index + done as u64;
@@ -529,12 +565,18 @@ impl Speak {
                 if when <= now {
                     self.change(now);
                 } else {
-                    count = count.min((when - now) as usize);
+                    let left = (when - now) as usize;
+                    self.falls = next.stops && left <= DIP;
+                    count = count.min(if next.stops && left > DIP { left - DIP } else { left });
                 }
             }
             if self.scene.playing {
-                // Not over the place where a loop goes back.
-                count = count.min(self.scene.route.place(self.elapsed).1.max(1) as usize);
+                // Not over the place where the song begins, or where a loop goes back.
+                count = count.min(if self.elapsed < 0 { -self.elapsed } else { self.scene.route.place(self.elapsed).1.max(1) } as usize);
+            }
+            if self.starts && self.elapsed >= 0 {
+                self.starts = false;
+                self.band.obey(Play::Start(self.part));
             }
             let [mix, cue] = self.block(done, count, now);
             let own = self.own();
@@ -551,6 +593,9 @@ impl Speak {
                 }
             }
             done += count;
+        }
+        for patch in self.scene.patches.iter().chain([&self.scene.whole]).flatten() {
+            patch.wake();
         }
         self.clock.index += frames as u64;
         self.shared.out_index.store(self.clock.index, Release);
@@ -593,6 +638,7 @@ impl Speak {
                     throw(&mut self.trash, Trash::Scene(old));
                 }
                 self.stopping = self.scene.playing;
+                (self.falls, self.starts) = (false, false);
             }
             Tell::Strip(track, strip) => {
                 for scene in [Some(&mut self.scene), self.next.as_mut()].into_iter().flatten() {
@@ -620,6 +666,15 @@ impl Speak {
                 }
             }
             Tell::Talk(on) => self.talking = on,
+            Tell::Patch(place, mut patch) => {
+                let scene = self.next.as_mut().unwrap_or(&mut self.scene);
+                let old = if place == scene.patches.len() { Some(&mut scene.whole) } else { scene.patches.get_mut(place) };
+                if let Some(Some(old)) = old && old.delay() == patch.delay() {
+                    patch.take_over(old);
+                    std::mem::swap(old, &mut patch);
+                }
+                throw(&mut self.trash, Trash::Patch(patch));
+            }
             Tell::Probe(sound) => {
                 if let Some((old, _)) = self.probe.replace((sound, 0)) {
                     throw(&mut self.trash, Trash::Probe(old));
@@ -644,16 +699,24 @@ impl Speak {
                 new.set_master(master, tempo);
             }
         }
+        // What is on its way through plug-ins comes out in the new scene too.
+        for new in next.patches.iter_mut().chain([&mut next.whole]).flatten() {
+            if let Some(old) = self.scene.patches.iter_mut().chain([&mut self.scene.whole]).flatten().find(|old| old.key == new.key) {
+                new.take_over(old);
+            }
+        }
+        if let (Some(new), Some(old)) = (&mut next.held, &mut self.scene.held) && new.frames() == old.frames() {
+            std::mem::swap(new, old);
+        }
         // When it came too late, what should have been heard by now is skipped.
         let late = (now - next.when.unwrap_or(now)) as usize;
+        self.before = (self.scene.playing && next.playing && !next.stops).then_some((self.scene.route, self.elapsed - late as i64));
         next.owed.iter_mut().for_each(|owed| *owed = late);
-        next.began.store(now - late as u64, Release);
-        self.elapsed = late as i64;
-        self.fade = if self.scene.playing && next.playing { 1.0 } else { 0.0 };
-        self.stopping = false;
-        if next.playing && next.band && !(self.scene.playing && self.scene.band) {
-            self.band.obey(Play::Start(self.part));
-        }
+        self.elapsed = late as i64 - next.lead;
+        next.began.store((now as i64 - self.elapsed) as u64, Release);
+        self.fade = if next.playing { 1.0 } else { 0.0 };
+        (self.stopping, self.falls) = (false, false);
+        self.starts = next.playing && next.band && !(self.scene.playing && self.scene.band && !self.starts);
         let old = std::mem::replace(&mut self.scene, next);
         throw(&mut self.trash, Trash::Scene(old));
     }
@@ -689,7 +752,8 @@ impl Speak {
     /// The keys and the band. What they play is recorded as it is heard here, so it needs no correction.
     fn perform(&mut self, count: usize) {
         let pace = self.scene.tempo / 60.0 / self.clock.rate;
-        let song = self.scene.playing.then(|| (self.scene.route.place(self.elapsed).0 as f64 * pace, pace));
+        // Before the beginning it stands there and waits.
+        let song = self.scene.playing.then(|| (self.scene.route.place(self.elapsed.max(0)).0 as f64 * pace, if self.elapsed < 0 { 0.0 } else { pace }));
         for side in &mut self.synth {
             side[..count].fill(0.0);
         }
@@ -760,7 +824,13 @@ impl Speak {
                     block[1][index] += frame[right as usize];
                 }
             }
-            scene.mixer.add(track, &mut block, count, &mut mix);
+            scene.mixer.treat(track, &mut block, count);
+            if let Some(patch) = &mut scene.patches[track] {
+                // What goes in now is heard later, so it comes from a place that lies ahead.
+                let ahead = self.elapsed + patch.delay() as i64;
+                patch.run(&mut block, count, (scene.playing && ahead >= 0).then(|| scene.route.place(ahead).0), scene.mixer.channels[track].settings.bypass);
+            }
+            scene.mixer.add(track, &block, count, &mut mix);
             if let Some(own) = scene.cue.as_mut() {
                 own.add(track, &block, count, &scene.mixer.channels[track].settings, &mut cue);
             }
@@ -774,11 +844,24 @@ impl Speak {
                 }
             }
         }
+        scene.mixer.gather(&mut mix, count);
+        if let Some(patch) = &mut scene.whole {
+            patch.run(&mut mix, count, (scene.playing && self.elapsed >= 0).then(|| scene.route.place(self.elapsed).0), false);
+        }
         scene.mixer.finish(&mut mix, count);
         if let Some(own) = &mut scene.cue {
             own.finish(&mut cue, count, phones.volume);
+            if let Some(held) = &mut scene.held {
+                held.run(&mut cue, count);
+            }
             raise(&shared.phones[0], own.peaks[0]);
             raise(&shared.phones[1], own.peaks[1]);
+        }
+        if self.falls || self.dip < 1.0 {
+            for index in 0..count {
+                self.dip = (self.dip + if self.falls { -1.0 } else { 1.0 } / DIP as f32).clamp(0.0, 1.0);
+                mix.iter_mut().chain(&mut cue).for_each(|side| side[index] *= self.dip);
+            }
         }
         raise(&shared.mix[0], scene.mixer.peaks[0]);
         raise(&shared.mix[1], scene.mixer.peaks[1]);
@@ -812,7 +895,7 @@ impl Speak {
         if self.scene.playing {
             self.fade = target;
             self.elapsed += count as i64;
-            self.shared.position.store(self.scene.route.place(self.elapsed).0, Release);
+            self.shared.position.store(self.scene.route.place(self.elapsed.max(0)).0, Release);
             if self.stopping {
                 (self.scene.playing, self.stopping) = (false, false);
                 if self.scene.band {
@@ -852,10 +935,13 @@ impl Speak {
         let (scene, rate) = (&self.scene, self.clock.rate);
         let mut clicks = None;
         let (beat, volume) = (rate * 60.0 / scene.tempo, amplitude(self.click.1));
-        let delay = scene.mixer.delay() as i64; // the music comes out this much later
+        // The music comes out this much later.
+        let delay = scene.mixer.delay() as i64 + scene.whole.as_ref().map_or(0, |patch| patch.delay() as i64);
         for index in 0..count {
-            if scene.playing && self.elapsed + index as i64 >= delay {
-                let place = scene.route.place(self.elapsed + index as i64 - delay).0;
+            // What is heard now was given before, maybe still in the scene before this one.
+            let heard = self.elapsed + index as i64 - delay;
+            let place = if heard >= 0 { Some(scene.route.place(heard).0) } else { self.before.filter(|before| before.1 + heard >= 0).map(|(route, began)| route.place(began + heard).0) };
+            if scene.playing && let Some(place) = place {
                 let number = (place as f64 / beat).ceil();
                 if (number * beat).ceil() as i64 == place && (self.click.0 || place < scene.counted) {
                     self.ringing = Some((0, (number as i64).rem_euclid(scene.beats) == 0));
@@ -876,27 +962,49 @@ impl Speak {
 
 // ---------------------------------------------------------------- the disk
 
+/// One track, and how many frames before the others it is read, because it comes later out of its plug-ins.
+struct Early(Tape, Producer<[f32; 2]>, i64);
+
 struct Spool {
-    tapes: Vec<(Tape, Producer<[f32; 2]>)>,
+    tapes: Vec<Early>,
     route: Route,
     elapsed: i64,
+    rises: bool, // the music begins here, and does not go on
 }
 
 impl Spool {
     /// Reads ahead as far as there is room, or up to so many frames. Says whether there was anything to do.
     fn fill(&mut self, most: i64) -> bool {
+        const PIECE: usize = 4096;
         let start = self.elapsed;
-        let (mut left, mut right) = ([0.0; 4096], [0.0; 4096]);
-        while self.elapsed - start < most && self.tapes.iter().all(|(_, ring)| ring.slots() >= 4096) && !self.tapes.is_empty() {
-            let (place, straight) = self.route.place(self.elapsed);
-            let count = straight.min(4096) as usize;
-            for (tape, ring) in &mut self.tapes {
-                tape.read(place, &mut left[..count], &mut right[..count]);
-                if let Ok(chunk) = ring.write_chunk_uninit(count) {
-                    chunk.fill_from_iter(left[..count].iter().zip(&right[..count]).map(|(left, right)| [*left, *right]));
+        let (mut left, mut right) = ([0.0; PIECE], [0.0; PIECE]);
+        while self.elapsed - start < most && self.tapes.iter().all(|Early(_, ring, _)| ring.slots() >= PIECE) && !self.tapes.is_empty() {
+            for Early(tape, ring, early) in &mut self.tapes {
+                let mut done = 0;
+                while done < PIECE {
+                    let at = self.elapsed + *early + done as i64;
+                    let (place, straight) = if at < 0 { (i64::MIN, -at) } else { self.route.place(at) };
+                    let count = straight.min((PIECE - done) as i64) as usize;
+                    let (left, right) = (&mut left[done..done + count], &mut right[done..done + count]);
+                    if at < 0 {
+                        left.fill(0.0);
+                        right.fill(0.0);
+                    } else {
+                        tape.read(place, left, right);
+                    }
+                    if self.rises && at < DIP as i64 {
+                        for (index, (left, right)) in left.iter_mut().zip(right).enumerate() {
+                            let gain = ((at + index as i64 + 1) as f32 / DIP as f32).clamp(0.0, 1.0);
+                            (*left, *right) = (*left * gain, *right * gain);
+                        }
+                    }
+                    done += count;
+                }
+                if let Ok(chunk) = ring.write_chunk_uninit(PIECE) {
+                    chunk.fill_from_iter(left.iter().zip(&right).map(|(left, right)| [*left, *right]));
                 }
             }
-            self.elapsed += count as i64;
+            self.elapsed += PIECE as i64;
         }
         self.elapsed > start
     }
@@ -1076,7 +1184,13 @@ pub struct Engine {
     band: bool, // it goes with what is played now
     wires: Option<Wires>,
     beat: Arc<Beat>,
+    racks: Racks,
+    placed: Vec<Placed>, // as the card's thread was told last
+    refits: bool,        // it is not right any more
 }
+
+/// Which process with plug-ins a track has, and by how many frames it comes later out of it.
+type Placed = Option<(u64, usize)>;
 
 fn chosen(slot: usize, loaded: Option<Arc<Loaded>>) -> Play {
     if slot == 0 { Play::Own(loaded) } else { Play::Kit(loaded) }
@@ -1114,6 +1228,9 @@ impl Engine {
             band: false,
             wires: None,
             beat: Arc::default(),
+            racks: Racks::default(),
+            placed: vec![None],
+            refits: false,
         }
     }
 
@@ -1186,6 +1303,7 @@ impl Engine {
                     master.limit = self.song.master.limit;
                 }
                 (self.song.master, self.song.tempo) = (master, tempo);
+                self.racks.tempo(tempo);
                 self.tell(Tell::Master(master, tempo));
                 Ok(())
             }
@@ -1206,6 +1324,14 @@ impl Engine {
                     line.cue = level;
                     self.tell(Tell::Cue(track, level));
                 }
+                Ok(())
+            }
+            Ask::Turn { plug, knob, value, serial } => {
+                self.racks.turn(plug, knob, value, serial);
+                Ok(())
+            }
+            Ask::Again { plug } => {
+                self.racks.again(plug);
                 Ok(())
             }
             Ask::Talk { on } => {
@@ -1305,6 +1431,8 @@ impl Engine {
             band: AtomicU32::new(15 << 4),
             beat: AtomicU64::new(0),
             probe: AtomicU64::new(u64::MAX),
+            most: AtomicU32::new(0),
+            skipped: AtomicU64::new(0),
         });
         let faults = Arc::new(Faults::default());
         let (tell, told) = RingBuffer::new(1024);
@@ -1313,6 +1441,7 @@ impl Engine {
         let (out_trash, trash_b) = RingBuffer::new(256);
         let (in_stamps, stamps_a) = RingBuffer::new(4096);
         let (out_stamps, stamps_b) = RingBuffer::new(4096);
+        self.placed = self.chains(wish.rate, wish.buffer as usize, false);
         let (scene, rate) = (Box::new(self.scene(wish.rate, vec![], false)), wish.rate as f64);
         let (calls, click, phones, talking) = ((faults.clone(), shared.clone()), self.click, self.phones, self.talking);
         let (band, mut settings, part) = (Band::new(wish.rate), self.keys.plays(None), self.keys.part);
@@ -1340,6 +1469,10 @@ impl Engine {
                 elapsed: 0,
                 fade: 0.0,
                 stopping: false,
+                falls: false,
+                dip: 1.0,
+                starts: false,
+                before: None,
                 click,
                 ringing: None,
                 phones,
@@ -1367,20 +1500,79 @@ impl Engine {
         self.device = None;
     }
 
+    /// Which process with plug-ins each track gets, and how much later it comes out of it. The mix comes after them.
+    fn chains(&self, rate: u32, buffer: usize, recording: bool) -> Vec<Placed> {
+        // Where somebody hears an input through it, it has only as much time as the card takes. Otherwise more, so that
+        // it is ready in time although the computer is busy.
+        let behind = |live: bool| if live { buffer } else { (buffer * 2).max(1024) * self.faster.ceil() as usize };
+        let mut chains: Vec<Placed> = self.song.tracks.iter().map(|line| self.racks.about(rate, &line.plugs, behind(line.live()))).collect();
+        // The plug-ins of the mix would let a singer hear everything later, the own voice too.
+        let sings = recording || self.song.tracks.iter().any(Line::live);
+        chains.push(if sings { None } else { self.racks.about(rate, &self.song.plugs, behind(false)) });
+        chains
+    }
+
+    /// How many frames the card asks for at once.
+    fn buffer(&self) -> usize {
+        self.device.as_ref().map_or(0, |device| device.shared.most.load(Relaxed).max(device.wish.buffer) as usize)
+    }
+
+    /// The processes that the song needs. Those that are there already stay.
+    fn fit(&mut self) {
+        let song = &self.song;
+        let fit = |plugs: &Vec<Fitted>| Fit { rate: song.rate, offline: false, tempo: song.tempo, beats: song.beats, states: song.states.clone(), plugs: plugs.clone() };
+        let chains = song.tracks.iter().map(|line| fit(&line.plugs)).chain([fit(&song.plugs)]).collect();
+        self.racks.want(chains);
+    }
+
+    /// Something is new about the plug-ins. The card's thread hears of it as soon as nothing is recorded any more, or at
+    /// once when it changes nothing in the time.
+    fn refit(&mut self) {
+        let Some(rate) = self.device.as_ref().map(|device| device.wish.rate) else {
+            self.refits = false;
+            return;
+        };
+        let chains = self.chains(rate, self.buffer(), self.recording.is_some());
+        let late = |chains: &[Placed]| chains.iter().map(|chain| chain.map(|chain| chain.1)).collect::<Vec<_>>();
+        if late(&chains) == late(&self.placed) {
+            for (place, (new, old)) in chains.iter().zip(&self.placed.clone()).enumerate() {
+                if new != old && let Some(patch) = self.patch(rate, place, *new) {
+                    self.tell(Tell::Patch(place, patch));
+                }
+            }
+            (self.placed, self.refits) = (chains, false);
+        } else if self.recording.is_none() {
+            self.refits = false;
+            let _ = self.change_song(self.song.clone());
+        }
+    }
+
+    fn patch(&self, rate: u32, place: usize, chain: Placed) -> Option<Box<Patch>> {
+        let plugs = self.song.tracks.get(place).map_or(&self.song.plugs, |line| &line.plugs);
+        self.racks.patch(rate, plugs, chain?)
+    }
+
     /// The song as the card's thread needs it.
     fn scene(&self, rate: u32, tapes: Vec<Consumer<[f32; 2]>>, playing: bool) -> Scene {
         let strips: Vec<Strip> = self.song.tracks.iter().map(|line| line.strip).collect();
         let tapes = if playing { tapes } else { strips.iter().map(|_| RingBuffer::new(1).1).collect() };
         let levels = || self.song.tracks.iter().map(|line| line.cue).collect();
+        let mut patches: Vec<Option<Box<Patch>>> = self.placed.iter().enumerate().map(|(place, chain)| self.patch(rate, place, *chain)).collect();
+        let whole = patches.pop().flatten();
         Scene {
             mixer: Mixer::new(rate, &strips, self.song.master, self.song.tempo),
             cue: self.phones.output.map(|_| Box::new(Cue::new(rate, levels(), &strips, self.song.master, self.song.tempo))),
             keep: false,
             owed: vec![0; tapes.len()],
             tapes,
+            patches,
+            held: whole.as_ref().filter(|_| self.phones.output.is_some()).map(|patch| Box::new(Delay::new(patch.delay()))),
+            whole,
             monitors: self.song.tracks.iter().map(|line| if line.monitor { line.inputs.first().map(|first| (*first, *line.inputs.get(1).unwrap_or(first))) } else { None }).collect(),
             route: self.route,
             when: None,
+            lead: 0,
+            stops: false,
             began: Arc::new(AtomicU64::new(u64::MAX)),
             counted: self.counted,
             playing,
@@ -1390,8 +1582,9 @@ impl Engine {
         }
     }
 
-    /// Reads the first part of the tracks and hands the rest to the thread that reads ahead.
-    fn ready(&self, rate: u32, silent: Option<(i64, i64)>, silenced: &[usize]) -> Scene {
+    /// Reads the first part of the tracks and hands the rest to the thread that reads ahead. anew: the music begins, and
+    /// does not only go on in another way. Then it waits until the track with the slowest plug-ins is there.
+    fn ready(&self, rate: u32, silent: Option<(i64, i64)>, silenced: &[usize], anew: bool) -> Scene {
         let (mut tapes, mut rings) = (vec![], vec![]);
         for (index, line) in self.song.tracks.iter().enumerate() {
             let mut pieces = line.pieces.clone();
@@ -1399,13 +1592,14 @@ impl Engine {
                 pieces = carve(pieces, from, to);
             }
             let (ring, consumer) = RingBuffer::new(rate as usize * 2);
-            tapes.push((Tape::new(&pieces, rate), ring));
+            tapes.push(Early(Tape::new(&pieces, rate), ring, self.placed[index].map_or(0, |chain| chain.1 as i64)));
             rings.push(consumer);
         }
-        let mut spool = Spool { tapes, route: self.route, elapsed: 0 };
-        spool.fill(rate as i64 / 2);
+        let lead = if anew { tapes.iter().map(|early| early.2).max().unwrap_or(0) } else { 0 };
+        let mut spool = Spool { tapes, route: self.route, elapsed: -lead, rises: anew };
+        spool.fill(rate as i64 / 2 + lead);
         let _ = self.spools.send(Some(spool));
-        self.scene(rate, rings, true)
+        Scene { lead, stops: anew, ..self.scene(rate, rings, true) }
     }
 
     fn change_song(&mut self, song: Song) -> Result<(), &'static str> {
@@ -1417,15 +1611,20 @@ impl Engine {
         }
         let same = song.tracks.len() == self.song.tracks.len();
         self.song = song;
+        self.fit();
         let Some(device) = &self.device else { return Ok(()) };
         let (rate, playing) = (device.wish.rate, device.shared.playing.load(Acquire));
+        // What is on its way through plug-ins goes on when the same ones are there. Otherwise the music begins anew here.
+        let chains = self.chains(rate, self.buffer(), false);
+        let anew = chains.iter().flatten().any(|chain| !self.placed.contains(&Some(*chain))) || chains.last() != self.placed.last();
+        self.placed = chains;
         let mut scene = if playing {
             // It is made ready for a moment that is still ahead, so that the music does not stumble.
             let (now, position) = (device.shared.out_index.load(Acquire), device.shared.position.load(Acquire));
             let ahead = rate as i64 / 4 * self.faster.ceil() as i64;
             let route = Route::new(position, self.route.around);
             self.route = Route::new(route.place(ahead).0, self.route.around);
-            let mut scene = self.ready(rate, None, &[]);
+            let mut scene = self.ready(rate, None, &[], anew);
             scene.when = Some(now + ahead as u64);
             scene
         } else {
@@ -1464,7 +1663,8 @@ impl Engine {
     fn latency(&mut self) -> Option<f64> {
         let shift = self.shift()?;
         let device = self.device.as_ref()?;
-        Some((shift + device.shared.behind.load(Acquire)) as f64 * 1000.0 / device.wish.rate as f64)
+        let plugs = self.song.tracks.iter().zip(&self.placed).filter(|(line, _)| line.live()).filter_map(|(_, chain)| *chain).map(|chain| chain.1).max().unwrap_or(0);
+        Some((shift + device.shared.behind.load(Acquire) + plugs as i64) as f64 * 1000.0 / device.wish.rate as f64)
     }
 
     fn play(&mut self, from: i64, counted: i64, around: Option<(i64, i64)>, until: Option<i64>, reels: Vec<Reel>) -> Result<(), &'static str> {
@@ -1482,8 +1682,12 @@ impl Engine {
         }
         (self.route, self.counted, self.until, self.rewind) = (Route::new(from, around), counted, until, false);
         self.band = self.keys.with_song || reels.iter().any(|reel| reel.inputs.iter().any(|input| *input >= OWN + 2));
+        // From one place to another the music goes down and up again, which takes a moment.
+        let when = device.shared.playing.load(Acquire).then(|| device.shared.out_index.load(Acquire) + 2 * self.buffer() as u64 + DIP as u64);
+        let placed = self.chains(rate, self.buffer(), !reels.is_empty());
         if reels.is_empty() {
-            let scene = self.ready(rate, None, &[]);
+            (self.placed, self.refits) = (placed, false);
+            let scene = Scene { when, ..self.ready(rate, None, &[], true) };
             self.tell(Tell::Scene(Box::new(scene)));
             return Ok(());
         }
@@ -1507,9 +1711,10 @@ impl Engine {
                 catches.push(catch);
             }
         }
+        (self.placed, self.refits) = (placed, false);
         // The tracks that are recorded are not heard from the tape meanwhile.
         let recorded: Vec<usize> = reels.iter().map(|reel| reel.track).collect();
-        let scene = self.ready(rate, Some((counted.max(from), until.unwrap_or(i64::MAX))), &recorded);
+        let scene = Scene { when, ..self.ready(rate, Some((counted.max(from), until.unwrap_or(i64::MAX))), &recorded, true) };
         let (began, delay) = (scene.began.clone(), scene.mixer.delay() as i64);
         rolls.iter_mut().filter(|roll| !roll.own).for_each(|roll| roll.shift = shift + delay);
         let device = self.device.as_mut().ok_or("no_card")?;
@@ -1641,6 +1846,10 @@ impl Engine {
         self.rolling();
         self.shift();
         self.loaded();
+        if self.racks.tick(&mut self.say) || self.refits {
+            self.refits = true;
+            self.refit();
+        }
         let mut gone = None;
         if let Some(device) = &mut self.device {
             for trash in &mut device.trash {
@@ -1732,7 +1941,9 @@ impl Engine {
             "load": round(drop_to_zero(&shared.load)),
             "late": shared.late.load(Relaxed),
             "gaps": device.faults.gaps.load(Relaxed),
+            "skipped": shared.skipped.load(Relaxed),
             "latency": latency,
+            "plugs": self.racks.now(),
         });
         (self.say)(now);
     }
@@ -2291,6 +2502,233 @@ mod tests {
         assert!((peak - 0.25 * amplitude(-6.0)).abs() < 1e-3, "{peak}");
         assert!(Phones { output: Some(4), ..Phones::default() }.valid() && Phones { output: Some(4), ..Phones::default() }.outputs() == 6);
         assert!(!Phones { output: Some(1), ..Phones::default() }.valid() && !Phones { talk: Some(64), ..Phones::default() }.valid() && !Phones { volume: f32::NAN, ..Phones::default() }.valid());
+    }
+
+    #[cfg(unix)]
+    mod plugs {
+        use super::*;
+        use crate::rack::tests::{DELAY, FOLLOW, GAIN, Shelf, TROUBLE};
+
+        impl Bench {
+            /// Waits until so many processes with plug-ins are there, and the card's thread has them.
+            fn fitted(&mut self, count: usize) {
+                (0..count).for_each(|_| drop(self.until("plug_ready", 20.0)));
+                self.until("now", 1.0);
+                assert!(!self.engine.refits);
+            }
+
+            fn listen(&mut self, inputs: Vec<u16>) -> Consumer<f32> {
+                let (ring, heard) = RingBuffer::new(1 << 19);
+                let catch = Catch { inputs, ring, gaps: RingBuffer::new(4).0, frames: 0, pending: 0, first: Default::default() };
+                let _ = self.engine.device.as_mut().unwrap().ask.push(Some(Box::new(catch)));
+                heard
+            }
+
+            /// Pieces that the plug-ins did not have ready in time, on a computer that is busy with other tests.
+            fn late(&mut self) -> bool {
+                self.said.lock().unwrap().clear();
+                let now = self.until("now", 1.0);
+                now["plugs"].as_array().unwrap().iter().any(|plug| plug["late"] != 0)
+            }
+        }
+
+        const HALF: f64 = -6.020_599_913_279_624;
+
+        /// Tests with a real clock are tried again when the computer was too busy.
+        fn patiently(test: impl Fn(usize) -> bool) {
+            assert!((0..5).any(test), "never in time");
+        }
+
+        /// One track with plug-ins that need a long time, the same one without them, and one between. What the
+        /// microphone hears is all of them at the same place, to the sample.
+        #[test]
+        fn tracks_with_plug_ins_stay_with_the_others() {
+            patiently(|round| {
+                let mut bench = Bench::new(&format!("plugs{round}"), 1.0, 48000, 256);
+                let (shelf, (line, sound)) = (Shelf::new(&format!("stay{round}")), bench.music(48000, 4));
+                let with = |plugs| Line { plugs, ..line.clone() };
+                let tracks = vec![with(vec![shelf.set(1, &[(GAIN, HALF), (DELAY, 3000.0)])]), line.clone(), with(vec![shelf.set(2, &[(GAIN, HALF)]), shelf.set(3, &[(GAIN, HALF), (DELAY, 77.0)])])];
+                let strip = |line: Line| Line { strip: Strip { volume: -12.0, ..Strip::default() }, ..line };
+                let master = Master { limit: true, ..Master::default() };
+                // The plug-ins of the mix are not used while something is recorded.
+                let song = Song { tracks: tracks.into_iter().map(strip).collect(), master, plugs: vec![shelf.set(4, &[(GAIN, -30.0), (DELAY, 500.0)])], states: shelf.0.clone(), ..Song::default() };
+                bench.engine.ask(Ask::Song(song));
+                bench.fitted(3);
+                let reels = vec![Reel { track: 7, path: bench.path("take.wav"), inputs: vec![0] }, Reel { track: 8, path: bench.path("count.wav"), inputs: vec![1] }];
+                bench.engine.ask(Ask::Play { from: -24000, counted: -1_000_000_000, around: None, until: None, reels });
+                let ahead = bench.until("rolling", 3.0)["ahead"][0].as_i64().unwrap();
+                bench.run_to(96000);
+                bench.engine.ask(Ask::Stop);
+                assert_eq!(bench.until("recorded", 3.0)["error"], Value::Null);
+                if bench.late() {
+                    return false;
+                }
+                count(&bench.path("count.wav"), 90000);
+                let (take, loud) = (whole(&bench.path("take.wav")), amplitude(-12.0) * (0.5 + 1.0 + 0.25));
+                for place in 4800..90000 {
+                    let recorded = take[(place + 24000 - ahead) as usize];
+                    assert!((recorded - sound(place) * loud).abs() < 1e-4, "{place}: {recorded} {}", sound(place) * loud);
+                }
+                // The first sound of the song is there too, although the slowest plug-ins had to begin before it.
+                assert!((0..256).any(|place| take[(place + 24000 - ahead) as usize].abs() > 0.01));
+                true
+            });
+        }
+
+        /// The plug-ins of the mix make everything later: the metronome waits for the music, and so does the singer's own
+        /// mix. Whatever is changed meanwhile, nothing moves, and in a loop the plug-ins know the place in the song.
+        #[test]
+        fn the_metronome_and_the_singer_wait_for_the_plug_ins_of_the_mix() {
+            patiently(|round| {
+                let mut bench = Bench::new(&format!("whole{round}"), 1.0, 48000, 256);
+                let shelf = Shelf::new(&format!("whole{round}"));
+                let mut writer = Writer::create(&bench.folder.join("beats.wav"), 1, 48000).unwrap();
+                writer.write(&(0..240_000).map(|place| if place % 24000 == 0 { 0.5 } else { 0.0 }).collect::<Vec<_>>()).unwrap();
+                writer.finish().unwrap();
+                let piece = Piece { path: bench.path("beats.wav"), at: 0, from: 0, length: 240_000, fade_in: 0, fade_out: 0 };
+                let line = Line { pieces: vec![piece], plugs: vec![shelf.set(1, &[(DELAY, 900.0)])], ..Line::default() };
+                let master = Master { limit: true, ..Master::default() };
+                let song = Song { tracks: vec![line], master, plugs: vec![shelf.set(2, &[(DELAY, 5000.0)])], states: shelf.0.clone(), ..Song::default() };
+                bench.engine.ask(Ask::Phones(Phones { output: Some(2), ..Phones::default() }));
+                bench.engine.ask(Ask::Click { on: true, volume: -6.0 });
+                bench.engine.ask(Ask::Song(song.clone()));
+                bench.fitted(2);
+                bench.engine.ask(Ask::Play { from: 12000, counted: 0, around: None, until: None, reels: vec![] });
+                let mut heard = bench.listen(vec![0, 7]);
+                bench.run_to(60000);
+                bench.engine.ask(Ask::Song(Song { beats: 3, ..song }));
+                bench.run_to(160_000);
+                if bench.late() {
+                    return false;
+                }
+                let samples: Vec<f32> = std::iter::from_fn(|| heard.pop().ok()).collect();
+                let (desk, singer): (Vec<f32>, Vec<f32>) = samples.chunks_exact(2).map(|frame| (frame[0], frame[1])).unzip();
+                for side in [&desk, &singer] {
+                    // In the first frame of a beat there is only the music, and right after it the metronome.
+                    let beats: Vec<usize> = (1000..side.len() - 1000).filter(|at| side[*at] > 0.45 && side[at - 1].abs() < 1e-6 && side[at - 900].abs() < 1e-6 && side[at + 1].abs() > 1e-3).collect();
+                    assert!(beats.len() >= 5 && beats.windows(2).all(|pair| pair[1] - pair[0] == 24000), "{beats:?}");
+                }
+                assert!((0..desk.len()).all(|at| (desk[at] - singer[at]).abs() < 1e-5));
+                true
+            });
+        }
+
+        #[test]
+        fn plug_ins_know_the_place_in_a_loop() {
+            patiently(|round| {
+                let mut bench = Bench::new(&format!("places{round}"), 1.0, 48000, 256);
+                let shelf = Shelf::new(&format!("places{round}"));
+                let plugs = vec![shelf.set(1, &[(FOLLOW, 1.0), (DELAY, 700.0)])];
+                bench.engine.ask(Ask::Song(Song { tracks: vec![Line { plugs, ..Line::default() }], master: Master { limit: false, ..Master::default() }, states: shelf.0.clone(), ..Song::default() }));
+                bench.fitted(1);
+                let mut heard = bench.listen(vec![0]);
+                bench.run_to(0);
+                std::thread::sleep(Duration::from_millis(100));
+                bench.engine.ask(Ask::Play { from: 1000, counted: 0, around: Some((10000, 30000)), until: None, reels: vec![] });
+                std::thread::sleep(Duration::from_millis(1500));
+                if bench.late() {
+                    return false;
+                }
+                let samples: Vec<f32> = std::iter::from_fn(|| heard.pop().ok()).collect();
+                let begin = samples.windows(2).position(|pair| pair[0] < -0.4 && pair[1] >= 0.0).unwrap() as i64 + 1;
+                let route = Route::new(1000, Some((10000, 30000)));
+                // In the block where the loop goes back it may be told a moment later.
+                let wrong = (0..samples.len() as i64 - begin).filter(|elapsed| (samples[(begin + elapsed) as usize] - route.place(*elapsed).0 as f32 / 4_800_000.0).abs() > 1e-6).count();
+                assert!(samples.len() > 60000 && wrong < 3 * BLOCK, "{} {wrong}", samples.len());
+                true
+            });
+        }
+
+        /// A plug-in is added while the music plays, and later one falls while something is recorded.
+        #[test]
+        fn a_plug_in_comes_and_another_one_falls_while_the_music_plays() {
+            patiently(|round| {
+                let mut bench = Bench::new(&format!("comes{round}"), 1.0, 48000, 256);
+                let (shelf, (line, sound)) = (Shelf::new(&format!("comes{round}")), bench.music(48000, 5));
+                let master = Master { limit: false, ..Master::default() };
+                let plugs = vec![shelf.set(1, &[(GAIN, HALF), (DELAY, 1500.0)])];
+                let plain = Song { tracks: vec![line.clone(), line.clone()], master, states: shelf.0.clone(), ..Song::default() };
+                let fitted = Song { tracks: vec![Line { plugs, ..line.clone() }, line], ..plain.clone() };
+                bench.engine.ask(Ask::Song(plain));
+                bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels: vec![] });
+                let mut heard = bench.listen(vec![0]);
+                bench.run_to(20000);
+                bench.engine.ask(Ask::Song(fitted));
+                bench.fitted(1);
+                bench.run_to(120_000);
+                bench.engine.ask(Ask::Stop);
+                let samples: Vec<f32> = std::iter::from_fn(|| heard.pop().ok()).collect();
+                let at = |samples: &[f32], place: i64, loud: f32| (0..samples.len() - 50).find(|start| (0..50).all(|index| (samples[start + index] - sound(place + index as i64) * loud).abs() < 1e-5));
+                // First both as they are, and at the end one of them half as loud. Between them it waits for a moment.
+                let (first, last) = (at(&samples, 5000, 2.0), at(&samples, 110_000, 1.5));
+                if last.is_none() && bench.late() {
+                    return false;
+                }
+                let waited = last.unwrap() - first.unwrap() - 105_000;
+                assert!((1500..1500 + 1024 + 600).contains(&waited), "{waited}");
+
+                let reels = vec![Reel { track: 7, path: bench.path("take.wav"), inputs: vec![0] }, Reel { track: 8, path: bench.path("count.wav"), inputs: vec![1] }];
+                bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels });
+                let ahead = bench.until("rolling", 3.0)["ahead"][0].as_i64().unwrap();
+                bench.run_to(48000);
+                bench.engine.ask(Ask::Turn { plug: 1, knob: TROUBLE, value: 1.0, serial: 2 });
+                assert_eq!(bench.until("plug_fell", 5.0)["plugs"], json!([1]));
+                bench.until("plug_ready", 10.0);
+                let again = bench.engine.position();
+                bench.run_to(again + 40000);
+                bench.engine.ask(Ask::Stop);
+                let done = bench.until("recorded", 3.0);
+                assert_eq!((&done["error"], &done["lost"]), (&Value::Null, &json!(0)));
+                count(&bench.path("count.wav"), 90000); // not one sample of the recording is missing
+                let take = whole(&bench.path("take.wav"));
+                let loud = |place: i64| {
+                    let (recorded, sound) = (take[(place - ahead) as usize], sound(place));
+                    if (recorded - sound * 1.5).abs() < 1e-5 { 1.5 } else if (recorded - sound * 2.0).abs() < 1e-5 { 2.0 } else { 0.0 }
+                };
+                // Until it falls it is half as loud, then as it is, then half as loud again. It never leaves its place.
+                assert!((4800..48000).all(|place| loud(place) == 1.5));
+                assert!((again + 20000..again + 38000).all(|place| loud(place) == 1.5), "{again}");
+                let without = (48000..again + 20000).filter(|place| loud(*place) == 2.0).count();
+                let other = (48000..again + 20000).filter(|place| loud(*place) == 0.0).count();
+                assert!(without > 500 && other <= 4 * 128, "{without} {other}");
+                true
+            });
+        }
+
+        /// A singer hears the own voice through the plug-ins, with as little delay as the card allows. What is recorded is
+        /// the voice as it was sung.
+        #[test]
+        fn a_voice_is_heard_through_its_plug_ins_and_recorded_without_them() {
+            patiently(|round| {
+                let mut bench = Bench::new(&format!("voice{round}"), 1.0, 48000, 512);
+                let shelf = Shelf::new(&format!("voice{round}"));
+                let line = |plugs| Line { inputs: vec![2], monitor: true, plugs, ..Line::default() };
+                let song = |plugs, whole| Song { tracks: vec![line(plugs)], master: Master { limit: false, ..Master::default() }, plugs: whole, states: shelf.0.clone(), ..Song::default() };
+                bench.engine.ask(Ask::Song(song(vec![], vec![])));
+                std::thread::sleep(Duration::from_millis(100));
+                bench.said.lock().unwrap().clear();
+                let before = bench.until("now", 1.0)["latency"].as_f64().unwrap();
+                bench.engine.ask(Ask::Song(song(vec![shelf.set(1, &[(GAIN, HALF), (DELAY, 48.0)])], vec![shelf.set(2, &[(DELAY, 9000.0)])])));
+                bench.fitted(2);
+                bench.said.lock().unwrap().clear();
+                let after = bench.until("now", 1.0)["latency"].as_f64().unwrap();
+                assert!((after - before - (512.0 + 48.0) / 48.0).abs() < 0.1, "{before} {after}");
+                let reels = vec![Reel { track: 0, path: bench.path("voice.wav"), inputs: vec![2] }, Reel { track: 1, path: bench.path("heard.wav"), inputs: vec![0] }];
+                bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels });
+                bench.run_to(48000);
+                bench.engine.ask(Ask::Stop);
+                bench.until("recorded", 3.0);
+                if bench.late() {
+                    return false;
+                }
+                let (voice, heard) = (whole(&bench.path("voice.wav")), whole(&bench.path("heard.wav")));
+                let way = (after * 48.0).round() as usize;
+                for index in 20000..40000 {
+                    assert!((heard[index] - voice[index - way] * 0.5).abs() < 1e-5, "{index}");
+                }
+                true
+            });
+        }
     }
 
     #[test]

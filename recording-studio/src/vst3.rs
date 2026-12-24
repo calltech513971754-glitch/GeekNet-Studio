@@ -5,7 +5,8 @@
 //! one. The studio carries between them what they have to tell each other.
 
 use crate::disk::hex;
-use crate::plug::{About, Block, Desk, Knob, MOST, Made, Module, Place, Port, Sides, Sound, Trouble, Wants, text_in, trouble, words};
+use crate::foreign::{Block, Desk, MOST, Made, Module, Place, Port, Sound, Trouble, Wants, text_in, trouble, words};
+use crate::plug::{About, Knob, Sides};
 use ::vst3::Steinberg::Vst::IAttributeList_::AttrID;
 use ::vst3::Steinberg::Vst::BusDirections_::{kInput, kOutput};
 use ::vst3::Steinberg::Vst::MediaTypes_::{kAudio, kEvent};
@@ -725,7 +726,9 @@ impl Sound for Vst3Sound {
     }
 
     fn turn(&mut self, turns: &[(u32, f64)]) {
-        turns.chunks(TURNS).for_each(|turns| drop(self.process(0, turns)));
+        for turns in turns.chunks(TURNS) {
+            self.process(0, turns);
+        }
     }
 
     fn stop(&mut self) {

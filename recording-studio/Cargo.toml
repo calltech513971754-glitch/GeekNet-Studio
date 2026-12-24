@@ -40,6 +40,11 @@ alsa = "0.11"
 [target.'cfg(target_os = "macos")'.dependencies]
 audio_thread_priority = { version = "0.35", default-features = false }
 
+# Plug-ins that do what no plug-in should do, for the tests.
+[[example]]
+name = "testplug"
+crate-type = ["cdylib"]
+
 [profile.release]
 debug = 1
 

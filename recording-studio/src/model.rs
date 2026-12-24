@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::plug::{Kind, MOST_PLUGS};
 use crate::tune::{Note, STEPS, Wishes, sound_plan};
 
 pub const MAX_TRACKS: usize = 48;
@@ -76,6 +77,25 @@ impl Master {
     }
 }
 
+/// A plug-in as it stands in a track, or in the whole mix.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Plug {
+    pub id: u32,
+    pub kind: Kind,
+    pub code: String, // its own number, by which it is found on any computer
+    pub name: String,
+    pub maker: String,
+    pub on: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>, // the file with its settings, in the project's folder. None: as it comes
+}
+
+/// Plug-ins that stand one after the other.
+fn sound_plugs(plugs: &[Plug]) -> bool {
+    let plain = |text: &str, most: usize| text.chars().count() <= most && !text.chars().any(char::is_control);
+    plugs.len() <= MOST_PLUGS && plugs.iter().all(|plug| !plug.code.is_empty() && plain(&plug.code, 200) && plain(&plug.name, 120) && plain(&plug.maker, 120) && plug.state.as_deref().is_none_or(safe_state))
+}
+
 /// One recording, or one round of a loop. The file is never changed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Take {
@@ -124,13 +144,15 @@ pub struct Track {
     pub side: bool,   // whether B is heard now
     #[serde(default)]
     pub cue: Option<f32>, // decibels in the singer's headphones. None: as loud as in the mix
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugs: Vec<Plug>, // after the strip's own treatment, and before the fader
     pub takes: Vec<Take>,
     pub clips: Vec<Clip>,
 }
 
 impl Track {
     pub fn new(id: u32, name: String) -> Self {
-        Track { id, name, inputs: vec![], armed: false, monitor: false, strip: Strip::default(), other: Strip::default(), side: false, cue: None, takes: vec![], clips: vec![] }
+        Track { id, name, inputs: vec![], armed: false, monitor: false, strip: Strip::default(), other: Strip::default(), side: false, cue: None, plugs: vec![], takes: vec![], clips: vec![] }
     }
 
     pub fn take(&self, id: u32) -> Option<&Take> {
@@ -197,6 +219,8 @@ pub struct Project {
     pub next: u32,
     pub tracks: Vec<Track>,
     pub master: Master,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugs: Vec<Plug>, // of the whole mix, before its volume and the limiter
 }
 
 pub const STAGES: [&str; 5] = ["idea", "recording", "editing", "mixing", "done"];
@@ -216,6 +240,11 @@ impl Project {
         self.tracks.iter_mut().find(|track| track.id == id)
     }
 
+    /// Every plug-in, of the tracks and of the mix.
+    pub fn plugs(&mut self) -> impl Iterator<Item = &mut Plug> {
+        self.tracks.iter_mut().flat_map(|track| &mut track.plugs).chain(&mut self.plugs)
+    }
+
     /// Whether everything in it makes sense, also when the file was changed by hand.
     pub fn valid(&self) -> bool {
         // Months of sound, and far from the numbers that a computer cannot add up any more.
@@ -225,9 +254,11 @@ impl Project {
             && (30.0..=300.0).contains(&self.tempo)
             && (1..=16).contains(&self.beats)
             && self.master.valid()
+            && sound_plugs(&self.plugs)
             && self.tracks.len() <= MAX_TRACKS
             && self.tracks.iter().all(|track| {
                 track.strip.valid()
+                    && sound_plugs(&track.plugs)
                     && track.other.valid()
                     && track.cue.is_none_or(|level| (-60.0..=12.0).contains(&level))
                     && track.inputs.len() <= 2
@@ -248,6 +279,11 @@ impl Project {
 /// Only names that the studio itself gives, so a project file cannot point anywhere else.
 pub fn safe_file(name: &str) -> bool {
     name.strip_suffix(".wav").is_some_and(|stem| !stem.is_empty() && stem.len() <= 64 && stem.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
+}
+
+/// The same for the settings of a plug-in, which are named after what is in them.
+pub fn safe_state(name: &str) -> bool {
+    name.strip_suffix(".plug").is_some_and(|stem| stem.len() == 32 && stem.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
 }
 
 #[cfg(test)]

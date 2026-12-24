@@ -1,315 +1,152 @@
-//! The process that runs the plug-ins of one track, and both ends of the way to it.
+//! Plug-ins as the engine and the export have them: a process for each track that has some, and one for the whole mix.
 //!
-//! The sound goes there and back through memory that both processes see. The engine never waits for it: it gives a
-//! block, and takes what came of one that it gave before. When nothing came, because a plug-in fell, hangs or is too
-//! slow, the track is heard without its plug-ins, in the same place of the song.
+//! The card's thread never waits for them. It gives a block, and takes what came of one that it gave before. When
+//! nothing came, because a plug-in fell, hangs or is too slow, the track is heard without its plug-ins, in the same
+//! place of the song, and the process is started again meanwhile.
 
-use crate::disk::{hex, random, write};
-use crate::dsp::{BLOCK, Stereo};
-use crate::plug::{About, Block, Desk, Kind, Library, MOST, Made, Place, Sides, Sound, Trouble};
-use serde::{Deserialize, Serialize};
+use crate::dsp::{BLOCK, Delay, QUIET, Stereo};
+use crate::plug::{Fit, Fitted, Kind};
+use crate::wire::{RING, Say, Wire};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::cell::UnsafeCell;
-use std::ffi::CString;
-use std::fs::File;
-use std::io::{BufRead, BufReader, PipeWriter, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering::*};
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::io::{BufRead, BufReader, PipeWriter, Write};
+use std::os::fd::AsRawFd;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-/// How many plug-ins one track may have.
-pub const MOST_PLUGS: usize = 8;
-/// No plug-in may delay a track by more than this, in seconds.
-const LONGEST: usize = 2;
-const MOST_STATE: usize = 32 << 20;
-
-/// One plug-in of a track, as the engine is told.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Fitted {
-    pub id: u32,
-    pub kind: Kind,
-    pub path: PathBuf,
-    pub code: String,
-    pub on: bool,
-    pub state: Option<PathBuf>, // the file with its settings
-    pub serial: u64,            // grows whenever the settings are to be read from that file again
-}
-
-/// All that the process has to know at first.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Fit {
-    pub rate: u32,
-    pub offline: bool, // for an export, which has time
-    pub tempo: f64,
-    pub beats: u32,
-    pub states: PathBuf, // the folder where the settings are kept
-    pub plugs: Vec<Fitted>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "do", rename_all = "snake_case")]
-pub enum Say {
-    Fit { wire: String, fit: Fit },
-    Turn { plug: u32, knob: u32, value: f64, serial: u64 },
-    Load { plug: u32, state: Option<PathBuf>, serial: u64 },
-    On { plug: u32, on: bool },
-    Song { tempo: f64, beats: u32 },
-}
-
-// ---------------------------------------------------------------- the memory between them
-
-/// Frames that are on their way at most.
-const RING: usize = 1 << 15;
-const MARKS: usize = 1024;
-
-#[repr(C)]
-struct Board {
-    sent: AtomicU64, // frames that were given, from the beginning
-    done: AtomicU64, // and that came back
-    works: AtomicU32, // which plug-in works right now, counted from one. 0: none
-    spent: AtomicU32, // the largest part of the time that they needed, as the bits of a number
-    marked: AtomicU64,
-    marks: [[AtomicI64; 2]; MARKS], // from this frame on, the place in the song. The lowest number: it stands still
-    given: UnsafeCell<[[f32; RING]; 2]>,
-    back: UnsafeCell<[[f32; RING]; 2]>,
-}
-
-/// The memory, on one side of it.
-pub struct Wire {
-    board: *mut Board,
-    name: CString,
-}
-
-// SAFETY: each half of a ring is written by one side only, and read after the other has said so with a counter.
-unsafe impl Send for Wire {}
-unsafe impl Sync for Wire {}
-
-impl Wire {
-    fn open(name: CString, new: bool) -> std::io::Result<Self> {
-        let size = size_of::<Board>();
-        // SAFETY: a piece of memory with a name that nobody else knows. It begins as zeros, which are a good Board.
-        unsafe {
-            let file = libc::shm_open(name.as_ptr(), if new { libc::O_CREAT | libc::O_EXCL | libc::O_RDWR } else { libc::O_RDWR }, 0o600 as libc::c_uint);
-            if file < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            let file = File::from_raw_fd(file);
-            if new {
-                file.set_len(size as u64)?;
-            } else if file.metadata()?.len() < size as u64 {
-                return Err(std::io::ErrorKind::InvalidData.into());
-            }
-            let place = libc::mmap(std::ptr::null_mut(), size, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, file.as_raw_fd(), 0);
-            if place == libc::MAP_FAILED {
-                return Err(std::io::Error::last_os_error());
-            }
-            if new {
-                std::ptr::write_bytes(place as *mut u8, 0, size); // so that the card's thread never waits for memory
-            }
-            Ok(Wire { board: place as *mut Board, name })
-        }
-    }
-
-    fn board(&self) -> &Board {
-        unsafe { &*self.board }
-    }
-
-    /// Both have it now, so nobody else has to find it.
-    fn forget_name(&self) {
-        unsafe { libc::shm_unlink(self.name.as_ptr()) };
-    }
-
-    /// Copies frames into a ring or out of it, over its end if need be.
-    fn copy<const N: usize>(ring: &UnsafeCell<[[f32; RING]; 2]>, at: u64, block: &mut [[f32; N]; 2], frames: usize, into: bool) {
-        let start = (at % RING as u64) as usize;
-        let first = frames.min(RING - start);
-        for (side, block) in block.iter_mut().enumerate() {
-            for (from, to, count) in [(start, 0, first), (0, first, frames - first)] {
-                // SAFETY: inside both, and the other process does not touch these frames now.
-                unsafe {
-                    let ring = (*ring.get().cast::<[f32; RING]>().add(side)).as_mut_ptr().add(from);
-                    let block = block.as_mut_ptr().add(to);
-                    if into { std::ptr::copy_nonoverlapping(block, ring, count) } else { std::ptr::copy_nonoverlapping(ring, block, count) }
-                }
-            }
-        }
-    }
-
-    /// Which plug-in works right now, counted from one.
-    pub fn works(&self) -> usize {
-        self.board().works.load(Relaxed) as usize
-    }
-
-    pub fn counts(&self) -> (u64, u64) {
-        (self.board().sent.load(Acquire), self.board().done.load(Acquire))
-    }
-
-    pub fn spent(&self) -> f32 {
-        f32::from_bits(self.board().spent.swap(0, Relaxed))
-    }
-}
-
-impl Drop for Wire {
-    fn drop(&mut self) {
-        self.forget_name();
-        unsafe { libc::munmap(self.board as *mut libc::c_void, size_of::<Board>()) };
-    }
-}
-
-// ---------------------------------------------------------------- the engine's end
-
-/// The process, as the one that started it holds it. Without it the process ends.
-pub struct Rack {
-    child: Child,
-    to: ChildStdin,
+/// A process with plug-ins, as the one that started it holds it.
+struct Rack {
+    child: Option<Child>,
+    to: mpsc::Sender<Say>,
     from: mpsc::Receiver<Value>,
-    pub wire: Arc<Wire>,
+    wire: Arc<Wire>,
     wake: Arc<PipeWriter>,
+    late: Arc<AtomicU32>,
 }
 
 fn program() -> std::io::Result<Command> {
-    #[cfg(not(test))]
-    {
-        let mut command = Command::new(if cfg!(target_os = "linux") { "/proc/self/exe".into() } else { std::env::current_exe()? });
+    let mut command = Command::new(if cfg!(target_os = "linux") { "/proc/self/exe".into() } else { std::env::current_exe()? });
+    if cfg!(test) {
+        // The tests run in a program of their own, which has this one in it.
+        command.args(["--exact", "rack::tests::the_process_with_the_plug_ins", "--ignored", "--nocapture", "--test-threads=1"]).env("GEEKNET_TEST_PLUGS", "1");
+    } else {
         command.arg("plugs");
-        Ok(command)
     }
-    #[cfg(test)]
-    {
-        let mut command = Command::new(std::env::current_exe()?);
-        command.args(["--exact", "rack::tests::the_process_with_the_plug_ins", "--ignored", "--nocapture", "--test-threads=1"]);
-        Ok(command)
-    }
+    Ok(command)
 }
 
 impl Rack {
-    pub fn new(fit: Fit) -> std::io::Result<Rack> {
-        let name = format!("/geeknet-{}", random(8));
-        let wire = Arc::new(Wire::open(CString::new(name.clone()).expect("no zeros in it"), true)?);
+    fn new(fit: Fit) -> std::io::Result<Rack> {
+        let name = format!("/geeknet-{}", crate::disk::random(8));
+        let wire = Arc::new(Wire::open(&name, true)?);
         let (reader, wake) = std::io::pipe()?;
-        // SAFETY: only how this one file waits is changed: not at all, because the card's thread writes to it.
+        // SAFETY: only this end changes, and only in that it never waits, because the card's thread writes to it.
         unsafe { libc::fcntl(wake.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
-        // Its third file is where it hears that there is sound. What plug-ins complain about goes nowhere.
+        // Where others write their complaints it hears that there is sound.
         let mut child = program()?.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(reader).spawn()?;
-        let (Some(to), Some(out)) = (child.stdin.take(), child.stdout.take()) else { return Err(std::io::ErrorKind::BrokenPipe.into()) };
+        let (mut into, out) = (child.stdin.take().ok_or(std::io::ErrorKind::BrokenPipe)?, child.stdout.take().ok_or(std::io::ErrorKind::BrokenPipe)?);
+        let (to, orders) = mpsc::channel::<Say>();
+        // A process that hangs does not read any more, and nobody else should wait for it.
+        std::thread::spawn(move || {
+            for say in orders {
+                if writeln!(into, "{}", serde_json::to_string(&say).unwrap_or_default()).is_err() {
+                    break;
+                }
+            }
+        });
         let (sender, from) = mpsc::channel();
         std::thread::spawn(move || {
-            for line in BufReader::new(out).lines() {
-                let Ok(line) = line else { break };
-                if let Ok(value) = serde_json::from_str::<Value>(&line)
-                    && value.is_object()
-                    && sender.send(value).is_err()
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                let start = if cfg!(test) { line.find('{').unwrap_or(0) } else { 0 };
+                if let Ok(said @ Value::Object(_)) = serde_json::from_str(&line[start..])
+                    && sender.send(said).is_err()
                 {
                     break;
                 }
             }
         });
-        let mut rack = Rack { child, to, from, wire, wake: Arc::new(wake) };
-        rack.tell(&Say::Fit { wire: name, fit });
-        Ok(rack)
+        let _ = to.send(Say::Fit { wire: name, fit });
+        Ok(Rack { child: Some(child), to, from, wire, wake: Arc::new(wake), late: Arc::default() })
     }
 
-    pub fn tell(&mut self, say: &Say) {
-        // If it is gone, that is seen elsewhere.
-        let _ = writeln!(self.to, "{}", serde_json::to_string(say).unwrap_or_default()).and_then(|_| self.to.flush());
-    }
-
-    pub fn heard(&mut self) -> Option<Value> {
-        self.from.try_recv().ok()
-    }
-
-    /// Whether the process has ended, and it did not say anything more.
-    pub fn over(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(Some(_)) | Err(_))
-    }
-
-    pub fn wake(&self) -> bool {
-        (&*self.wake).write(&[1]).is_ok()
-    }
-
-    /// What the card's thread gets. behind: how many frames the process has time for. delay: what the plug-ins need.
-    pub fn patch(&self, key: u64, behind: usize, delay: usize) -> Patch {
-        let sent = self.wire.counts().0;
-        Patch { key, wire: self.wire.clone(), wake: self.wake.clone(), behind, dry: [0, 1].map(|_| vec![0.0; (behind + delay).max(1)]), at: 0, sent, first: sent, last: [0.0; 2], bent: 0, wet: false, late: 0 }
+    fn over(&mut self) -> bool {
+        self.child.as_mut().is_none_or(|child| matches!(child.try_wait(), Ok(Some(_)) | Err(_)))
     }
 }
 
 impl Drop for Rack {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            std::thread::spawn(move || child.wait());
+        }
     }
 }
 
-/// After it goes from the sound of the plug-ins to the one without them, the edge is bent straight over so many frames.
+// ---------------------------------------------------------------- in the card's thread
+
+/// Between the sound with the plug-ins and the one without them, the edge is bent straight over so many frames.
 const BEND: usize = 128;
 
-/// The way of a track through its plug-ins, in the card's thread. Nothing here waits.
+/// The way of a track through its plug-ins. Nothing here waits.
 pub struct Patch {
-    pub key: u64,
+    pub key: u64, // of the process
     wire: Arc<Wire>,
     wake: Arc<PipeWriter>,
+    late: Arc<AtomicU32>,
     behind: usize,
-    dry: [Vec<f32>; 2], // the sound as it came, exactly as late as the plug-ins give it back
-    at: usize,
+    dry: Delay, // the sound as it came, as late as it comes back
     sent: u64,
-    first: u64, // where it began. Nothing that was given before is taken
+    first: u64,        // from here on everything that comes back was made of what it was given
+    next: Option<i64>, // where in the song the next block is, when nothing jumps
+    marked: bool,
     last: [f32; 2],
     bent: usize,
     wet: bool,
-    pub late: u32, // blocks that did not come in time
 }
 
 impl Patch {
     /// How much later the track comes out.
     pub fn delay(&self) -> usize {
-        self.dry[0].len()
+        self.dry.frames()
     }
 
-    /// Goes on where another one was that had the same process. Nothing is heard of the change.
+    /// Goes on where another one was. Nothing is heard of it when both are equally late.
     pub fn take_over(&mut self, other: &mut Patch) {
-        if self.key == other.key && self.dry[0].len() == other.dry[0].len() {
-            std::mem::swap(self, other);
+        if self.key == other.key {
+            if self.delay() == other.delay() && self.behind == other.behind {
+                return std::mem::swap(self, other);
+            }
+            (self.sent, self.first) = (other.sent, other.sent + (self.delay() - self.behind) as u64);
+        }
+        if self.delay() == other.delay() {
+            std::mem::swap(&mut self.dry, &mut other.dry);
+            (self.last, self.bent, self.wet) = (other.last, other.bent, other.wet);
         }
     }
 
-    /// place: where in the song the block lies that is given. None: the song stands still.
-    pub fn run(&mut self, block: &mut Stereo, frames: usize, place: Option<i64>) {
-        let board = self.wire.board();
-        Wire::copy(&board.given, self.sent, block, frames, true);
-        let marked = board.marked.load(Relaxed);
-        let mark = &board.marks[(marked % MARKS as u64) as usize];
-        mark[0].store(self.sent as i64, Relaxed);
-        mark[1].store(place.unwrap_or(i64::MIN), Relaxed);
-        board.marked.store(marked + 1, Release);
+    /// place: where in the song this block is. None: it stands still. past: the plug-ins are not to be heard.
+    pub fn run(&mut self, block: &mut Stereo, frames: usize, place: Option<i64>, past: bool) {
+        let jumps = !self.marked || place != self.next;
+        self.wire.give(self.sent, block, frames, jumps.then_some(place));
+        (self.next, self.marked) = (place.map(|place| place + frames as i64), true);
         let wanted = self.sent as i64 - self.behind as i64;
         self.sent += frames as u64;
-        board.sent.store(self.sent, Release);
 
-        let length = self.dry[0].len();
-        for (side, block) in block.iter_mut().enumerate() {
-            let line = &mut self.dry[side];
-            for (index, sample) in block[..frames].iter_mut().enumerate() {
-                std::mem::swap(&mut line[(self.at + index) % length], sample);
-            }
-        }
-        self.at = (self.at + frames) % length;
-
-        // What came back, if it did and if it is a sound at all.
-        let mut wet: Stereo = [[0.0; BLOCK]; 2];
-        let there = wanted >= self.first as i64 && board.done.load(Acquire) >= wanted as u64 + frames as u64;
+        self.dry.run(block, frames);
+        let (due, mut wet) = (wanted >= self.first as i64, QUIET);
+        let there = due && self.wire.done() >= wanted as u64 + frames as u64;
         if there {
-            Wire::copy(&board.back, wanted as u64, &mut wet, frames, false);
+            self.wire.take(wanted as u64, &mut wet, frames);
+        } else if due {
+            self.late.fetch_add(1, Relaxed);
         }
-        let good = there && wet.iter().flat_map(|side| &side[..frames]).all(|sample| sample.abs() < 1000.0);
+        // A sound that is no sound any more is not given to anybody's ears.
+        let good = there && !past && wet.iter().all(|side| side[..frames].iter().all(|sample| sample.abs() < 1000.0));
         if good {
             *block = wet;
-        } else if wanted >= self.first as i64 {
-            self.late += 1;
         }
         if good != self.wet {
             (self.wet, self.bent) = (good, BEND);
@@ -317,498 +154,712 @@ impl Patch {
                 self.last[side] -= block[side][0];
             }
         }
-        if self.bent > 0 {
-            for index in 0..frames.min(self.bent) {
-                let rest = (self.bent - index) as f32 / BEND as f32;
-                (block[0][index], block[1][index]) = (block[0][index] + self.last[0] * rest, block[1][index] + self.last[1] * rest);
+        for index in 0..frames.min(self.bent) {
+            let rest = (self.bent - index) as f32 / BEND as f32;
+            for side in 0..2 {
+                block[side][index] += self.last[side] * rest;
             }
-            self.bent = self.bent.saturating_sub(frames);
         }
+        self.bent = self.bent.saturating_sub(frames);
         if self.bent == 0 {
             self.last = [block[0][frames - 1], block[1][frames - 1]];
         }
     }
 
-    /// Says that there is something to do. Once for each call of the card.
+    /// Says that there is something to do, once for each call of the card.
     pub fn wake(&self) {
         let _ = (&*self.wake).write(&[1]); // when it is full, the other side has enough to wake up for
     }
 }
 
-/// The same for an export, which waits for every block.
-pub struct Patient {
-    rack: Rack,
-    sent: u64,
-    taken: u64,
-    delay: usize, // frames that are still to be thrown away
-    place: i64,
+// ---------------------------------------------------------------- in the engine
+
+/// What a process was made for. With anything else it is another one.
+type Sort = (u32, PathBuf, Vec<(u32, Kind, PathBuf, String, bool)>);
+
+fn sort(fit: &Fit) -> Sort {
+    (fit.rate, fit.states.clone(), fit.plugs.iter().map(|plug| (plug.id, plug.kind, plug.path.clone(), plug.code.clone(), plug.out)).collect())
 }
 
-impl Patient {
-    pub fn new(fit: Fit) -> Result<Self, &'static str> {
-        let count = fit.plugs.len();
-        let rack = Rack::new(Fit { offline: true, ..fit }).map_err(|_| "plug_failed")?;
-        let deadline = Instant::now() + Duration::from_secs(20 + 20 * count as u64);
-        loop {
-            match rack.from.recv_timeout(Duration::from_millis(200)) {
-                Ok(said) if said["is"] == "ready" => {
-                    if said["plugs"].as_array().is_none_or(|plugs| plugs.iter().any(|plug| !plug["error"].is_null())) {
-                        return Err("plug_failed");
+struct Held {
+    key: u64,
+    fit: Fit, // as it was told last
+    rack: Rack,
+    began: Instant,
+    ready: Option<usize>, // the delay of its plug-ins
+    dead: bool,
+    unused: Option<Instant>,
+    went: (u64, Instant), // when it last came further
+}
+
+impl Held {
+    fn shares(&self, fit: &Fit) -> bool {
+        (self.fit.rate, &self.fit.states) == (fit.rate, &fit.states) && self.fit.plugs.iter().any(|plug| fit.plugs.iter().any(|other| other.id == plug.id))
+    }
+}
+
+/// All processes with plug-ins that the engine has.
+#[derive(Default)]
+pub struct Racks {
+    held: Vec<Held>,
+    keys: u64,
+    wanted: Vec<Fit>,
+    falls: Vec<(u32, Instant)>, // which plug-in, and when
+    failed: Vec<u32>,           // no process could be made for them
+    out: Vec<u32>,              // those that fell too often
+}
+
+/// A plug-in that falls so often within a minute is left out.
+const FALLS: usize = 3;
+
+impl Racks {
+    /// What the song needs. What is there already stays, and is only told what is new.
+    pub fn want(&mut self, mut chains: Vec<Fit>) {
+        chains.retain(|fit| !fit.plugs.is_empty());
+        self.out.retain(|id| chains.iter().flat_map(|fit| &fit.plugs).any(|plug| plug.id == *id));
+        self.wanted = chains;
+        self.fill();
+    }
+
+    /// One more try with a plug-in that fell too often.
+    pub fn again(&mut self, plug: u32) {
+        self.out.retain(|id| *id != plug);
+        self.fill();
+    }
+
+    fn fill(&mut self) {
+        for plug in self.wanted.iter_mut().flat_map(|fit| &mut fit.plugs) {
+            plug.out = self.out.contains(&plug.id);
+        }
+        for held in &mut self.held {
+            let wanted = !held.dead && self.wanted.iter().any(|fit| sort(fit) == sort(&held.fit));
+            held.unused = if wanted { None } else { held.unused.or(Some(Instant::now())) };
+        }
+        for fit in &self.wanted {
+            if let Some(held) = self.held.iter_mut().find(|held| held.unused.is_none() && sort(&held.fit) == sort(fit)) {
+                for (before, now) in held.fit.plugs.iter().zip(&fit.plugs) {
+                    if before.on != now.on {
+                        let _ = held.rack.to.send(Say::On { plug: now.id, on: now.on });
                     }
-                    rack.wire.forget_name();
-                    let delay = said["delay"].as_u64().unwrap_or(0) as usize;
-                    return Ok(Patient { rack, sent: 0, taken: 0, delay, place: 0 });
+                    if before.serial != now.serial {
+                        let _ = held.rack.to.send(Say::Load { plug: now.id, state: now.state.clone(), serial: now.serial });
+                    }
                 }
-                Ok(_) => {}
-                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
-                Err(_) => return Err("plug_failed"),
+                if (held.fit.tempo, held.fit.beats) != (fit.tempo, fit.beats) {
+                    let _ = held.rack.to.send(Say::Song { tempo: fit.tempo, beats: fit.beats });
+                }
+                held.fit = fit.clone();
+            } else if !fit.plugs.iter().all(|plug| plug.out) {
+                match Rack::new(fit.clone()) {
+                    Ok(rack) => {
+                        self.keys += 1;
+                        let now = Instant::now();
+                        self.held.push(Held { key: self.keys, fit: fit.clone(), rack, began: now, ready: None, dead: false, unused: None, went: (0, now) });
+                    }
+                    Err(error) => {
+                        eprintln!("A process for plug-ins cannot be started: {error}");
+                        self.failed.extend(fit.plugs.iter().map(|plug| plug.id));
+                    }
+                }
             }
         }
     }
 
-    pub fn delay(&self) -> usize {
-        self.delay
+    /// The song got faster or slower.
+    pub fn tempo(&mut self, tempo: f64) {
+        self.wanted.iter_mut().for_each(|fit| fit.tempo = tempo);
+        self.fill();
     }
 
-    /// How many frames can be given before some have to be taken.
-    pub fn room(&self) -> usize {
-        RING / 2 - (self.sent - self.taken) as usize
+    pub fn turn(&mut self, plug: u32, knob: u32, value: f64, serial: u64) {
+        for fitted in self.wanted.iter_mut().flat_map(|fit| &mut fit.plugs).filter(|fitted| fitted.id == plug) {
+            fitted.serial = serial;
+        }
+        for held in self.held.iter_mut().filter(|held| held.unused.is_none()) {
+            if let Some(fitted) = held.fit.plugs.iter_mut().find(|fitted| fitted.id == plug) {
+                fitted.serial = serial;
+                let _ = held.rack.to.send(Say::Turn { plug, knob, value, serial });
+            }
+        }
     }
 
-    pub fn give(&mut self, block: &mut Stereo, frames: usize) {
-        let board = self.rack.wire.board();
-        Wire::copy(&board.given, self.sent, block, frames, true);
-        let marked = board.marked.load(Relaxed);
-        let mark = &board.marks[(marked % MARKS as u64) as usize];
-        mark[0].store(self.sent as i64, Relaxed);
-        mark[1].store(self.place, Relaxed);
-        board.marked.store(marked + 1, Release);
-        self.place += frames as i64;
-        self.sent += frames as u64;
-        board.sent.store(self.sent, Release);
-        self.rack.wake();
+    /// Hears what the processes say, and starts those again that fell. Says whether something changed that the card's
+    /// thread has to know.
+    pub fn tick(&mut self, say: &mut dyn FnMut(Value)) -> bool {
+        let (mut changed, mut fell) = (false, vec![]);
+        if !self.failed.is_empty() {
+            let failed = std::mem::take(&mut self.failed);
+            self.out.extend(&failed);
+            say(json!({"is": "plug_fell", "plugs": failed, "hung": false, "out": true}));
+            self.fill();
+        }
+        for held in &mut self.held {
+            while let Ok(mut said) = held.rack.from.try_recv() {
+                match said["is"].as_str() {
+                    Some("ready") => {
+                        held.rack.wire.forget_name();
+                        (held.ready, held.went.1, changed) = (said["delay"].as_u64().map(|delay| delay as usize), Instant::now(), true);
+                        said["is"] = "plug_ready".into();
+                        said["took"] = (held.began.elapsed().as_millis() as u64).into();
+                    }
+                    Some("delay") => {
+                        (held.ready, changed) = (said["delay"].as_u64().map(|delay| delay as usize), true);
+                        continue;
+                    }
+                    Some("plug_state") => {
+                        // The last settings are given to it again when it has to be started again.
+                        let (id, state) = (said["plug"].as_u64(), said["state"].as_str().map(|name| held.fit.states.join(name)));
+                        for fitted in held.fit.plugs.iter_mut().chain(self.wanted.iter_mut().flat_map(|fit| &mut fit.plugs)) {
+                            if Some(fitted.id as u64) == id && Some(fitted.serial) == said["serial"].as_u64() {
+                                fitted.state = state.clone();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if held.unused.is_none() {
+                    say(said);
+                }
+            }
+            if held.dead || held.unused.is_some() {
+                continue;
+            }
+            // It hangs when it does not come further although there is something to do.
+            let (sent, done) = (held.rack.wire.sent(), held.rack.wire.done());
+            if done != held.went.0 || held.ready.is_some() && sent == done {
+                held.went = (done, Instant::now());
+            }
+            let patience = Duration::from_secs(if held.ready.is_some() { 2 } else { 10 + 20 * held.fit.plugs.len() as u64 });
+            let hangs = held.went.1.elapsed() > patience;
+            if hangs || held.rack.over() {
+                // What it said last is heard in the next round, if there is anything left.
+                (held.dead, held.unused) = (true, Some(Instant::now()));
+                fell.push((held.rack.wire.works().checked_sub(1).and_then(|at| held.fit.plugs.get(at)).map(|plug| plug.id), held.fit.plugs.iter().map(|plug| plug.id).collect::<Vec<_>>(), hangs));
+                if let Some(child) = &mut held.rack.child {
+                    let _ = child.kill();
+                }
+            }
+        }
+        for (which, all, hangs) in fell {
+            // Nobody knows which one it was when it fell between two pieces of sound. Then all of them count.
+            let now = Instant::now();
+            self.falls.retain(|(_, when)| now.duration_since(*when) < Duration::from_secs(60));
+            let blamed = which.map_or(all, |which| vec![which]);
+            self.falls.extend(blamed.iter().map(|id| (*id, now)));
+            let out = blamed.iter().any(|id| self.falls.iter().filter(|(other, _)| other == id).count() >= FALLS);
+            if out {
+                self.out.extend(&blamed);
+                self.falls.retain(|(id, _)| !blamed.contains(id));
+            }
+            say(json!({"is": "plug_fell", "plugs": blamed, "hung": hangs, "out": out}));
+            self.fill();
+        }
+        // One that is not needed any more is kept until the one after it is ready, and for a moment longer.
+        let waiting: Vec<bool> = self.held.iter().map(|held| self.held.iter().any(|other| other.unused.is_none() && other.ready.is_none() && other.shares(&held.fit))).collect();
+        let mut waiting = waiting.into_iter();
+        self.held.retain(|held| waiting.next() == Some(true) || held.unused.is_none_or(|since| since.elapsed() < Duration::from_secs(1)));
+        changed
     }
 
-    pub fn take(&mut self, block: &mut Stereo, frames: usize) -> Result<(), &'static str> {
-        let (deadline, mut turns) = (Instant::now() + Duration::from_secs(30), 0u32);
-        while self.rack.wire.board().done.load(Acquire) < self.taken + frames as u64 {
+    /// The process for these plug-ins, or the one before it while the new one is not ready yet, and its delay.
+    fn find(&self, rate: u32, plugs: &[Fitted]) -> Option<(&Held, usize)> {
+        let fit = self.wanted.iter().find(|fit| fit.rate == rate && fit.plugs.iter().map(|plug| plug.id).eq(plugs.iter().map(|plug| plug.id)))?;
+        let ready = |held: &&Held| held.ready.is_some();
+        let right = self.held.iter().filter(ready).find(|held| held.unused.is_none() && sort(&held.fit) == sort(fit));
+        let held = right.or_else(|| self.held.iter().rev().filter(ready).find(|held| held.shares(fit)))?;
+        Some((held, held.ready?))
+    }
+
+    /// For which process a chain would be made now, and how late it would be. behind: how many frames it has time for.
+    pub fn about(&self, rate: u32, plugs: &[Fitted], behind: usize) -> Option<(u64, usize)> {
+        self.find(rate, plugs).map(|(held, delay)| (held.key, behind + delay))
+    }
+
+    /// The way through it, for a chain as it was told before.
+    pub fn patch(&self, rate: u32, plugs: &[Fitted], (key, whole): (u64, usize)) -> Option<Box<Patch>> {
+        let (held, delay) = self.find(rate, plugs).filter(|(held, delay)| held.key == key && *delay < whole)?;
+        let behind = whole - delay;
+        let (rack, sent) = (&held.rack, held.rack.wire.sent());
+        Some(Box::new(Patch { key: held.key, wire: rack.wire.clone(), wake: rack.wake.clone(), late: rack.late.clone(), behind, dry: Delay::new(behind + delay), sent, first: sent + delay as u64, next: None, marked: false, last: [0.0; 2], bent: 0, wet: false }))
+    }
+
+    /// How they are, for the pages.
+    pub fn now(&self) -> Vec<Value> {
+        let held = self.held.iter().filter(|held| held.unused.is_none() && held.ready.is_some());
+        held.map(|held| json!({"plug": held.fit.plugs[0].id, "load": (held.rack.wire.spent() * 1000.0).round() / 1000.0, "late": held.rack.late.load(Relaxed)})).collect()
+    }
+}
+
+// ---------------------------------------------------------------- in an export
+
+/// The same for an export, which waits for everything.
+pub struct Patient {
+    rack: Rack,
+    plugs: Vec<u32>,
+    until: Instant, // by then it has to be ready
+    sent: u64,
+    taken: u64,
+}
+
+/// What went wrong, and in which plug-in, as far as that is known. A song never goes out without something that
+/// belongs to it, so nothing goes out then.
+pub type Fault = (&'static str, Option<u32>);
+
+const FAILED: &str = "plug_failed";
+/// So many frames are on their way at once.
+const AHEAD: u64 = RING as u64 / 2;
+
+impl Patient {
+    /// Only starts it, so that several can begin at the same time.
+    pub fn new(fit: Fit) -> Result<Self, Fault> {
+        let plugs: Vec<u32> = fit.plugs.iter().map(|plug| plug.id).collect();
+        let until = Instant::now() + Duration::from_secs(20 + 20 * plugs.len() as u64);
+        let rack = Rack::new(Fit { offline: true, ..fit }).map_err(|_| (FAILED, None))?;
+        Ok(Patient { rack, plugs, until, sent: 0, taken: 0 })
+    }
+
+    fn fault(&self) -> Fault {
+        (FAILED, self.rack.wire.works().checked_sub(1).and_then(|at| self.plugs.get(at)).copied())
+    }
+
+    /// Waits until its plug-ins are there.
+    pub fn begin(&mut self) -> Result<(), Fault> {
+        loop {
+            match self.rack.from.recv_timeout(Duration::from_millis(200)) {
+                Ok(said) if said["is"] == "ready" => {
+                    self.rack.wire.forget_name();
+                    self.taken = said["delay"].as_u64().unwrap_or(0);
+                    let bad = said["plugs"].as_array().into_iter().flatten().find(|plug| !plug["error"].is_null());
+                    return bad.map_or(Ok(()), |plug| Err((FAILED, plug["id"].as_u64().map(|id| id as u32))));
+                }
+                Ok(_) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < self.until => {}
+                Err(_) => return Err(self.fault()),
+            }
+        }
+    }
+
+    /// The next block of what comes out, in its place: how late the plug-ins are is taken away. feed makes the next
+    /// block for them. They get many of them ahead, so that several processes work at the same time.
+    pub fn run(&mut self, block: &mut Stereo, mut feed: impl FnMut(&mut Stereo) -> Result<(), Fault>) -> Result<(), Fault> {
+        let (size, mut turns) = (BLOCK as u64, 0u32);
+        let (mut done, mut since) = (self.rack.wire.done(), Instant::now());
+        loop {
+            while self.sent + size <= self.taken.min(self.rack.wire.done()) + AHEAD {
+                let mut next = QUIET;
+                feed(&mut next)?;
+                self.rack.wire.give(self.sent, &mut next, BLOCK, (self.sent == 0).then_some(Some(0)));
+                self.sent += size;
+                let _ = (&*self.rack.wake).write(&[1]);
+            }
+            let now = self.rack.wire.done();
+            if now >= self.taken + size {
+                break;
+            }
+            if now != done {
+                (done, since) = (now, Instant::now());
+            }
             turns += 1;
-            if turns < 200 {
+            if turns < 100 {
                 std::thread::yield_now();
                 continue;
             }
-            std::thread::sleep(Duration::from_micros(50));
-            if turns % 1000 == 0 && (self.rack.over() || Instant::now() > deadline) {
-                return Err("plug_failed");
+            std::thread::sleep(Duration::from_micros(100));
+            if turns.is_multiple_of(500) && (self.rack.over() || since.elapsed() > Duration::from_secs(30)) {
+                return Err(self.fault());
             }
         }
-        Wire::copy(&self.rack.wire.board().back, self.taken, block, frames, false);
-        self.taken += frames as u64;
-        if block.iter().flat_map(|side| &side[..frames]).all(|sample| sample.abs() < 1000.0) { Ok(()) } else { Err("plug_failed") }
+        self.rack.wire.take(self.taken, block, BLOCK);
+        self.taken += size;
+        if block.iter().flatten().all(|sample| sample.abs() < 1000.0) { Ok(()) } else { Err(self.fault()) }
     }
 }
 
-// ---------------------------------------------------------------- the process itself
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::path::Path;
 
-/// One plug-in in the chain, as the thread sees it that works on the sound.
-struct Link {
-    sound: Option<Box<dyn Sound>>, // None: it could not be made, and the sound goes past it
-    turns: Vec<(u32, f64)>,
-    on: bool,
-    mix: f32,           // from 0, without it, to 1
-    dry: [Vec<f32>; 2], // as late as the plug-in is
-    at: usize,
-}
+    /// Not a test: the process that the others start. Without the word from them it does nothing.
+    #[test]
+    #[ignore = "the other tests start it"]
+    fn the_process_with_the_plug_ins() {
+        if std::env::var_os("GEEKNET_TEST_PLUGS").is_some() {
+            crate::chain::main();
+        }
+    }
 
-impl Link {
-    fn run(&mut self, block: &mut Block, frames: usize, place: Place) {
-        let Some(sound) = &mut self.sound else { return };
-        let mut wet = *block;
-        let worked = sound.run(&mut wet, frames, place, &self.turns);
-        self.turns.clear();
-        let length = self.dry[0].len();
-        if length > 0 {
-            for (line, block) in self.dry.iter_mut().zip(block.iter_mut()) {
-                for (index, sample) in block[..frames].iter_mut().enumerate() {
-                    std::mem::swap(&mut line[(self.at + index) % length], sample);
+    /// A folder with the plug-ins for the tests, as one would install them, which are in examples/testplug.rs.
+    pub struct Shelf(pub PathBuf);
+
+    impl Shelf {
+        pub fn new(name: &str) -> Self {
+            let folder = std::env::temp_dir().join(format!("geeknet-plugs-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            let program = if cfg!(target_os = "macos") { folder.join("test.clap/Contents/MacOS/test") } else { folder.join("test.clap") };
+            std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+            let built = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("examples");
+            std::fs::copy(built.join(format!("libtestplug.{}", if cfg!(target_os = "macos") { "dylib" } else { "so" })), &program).expect("cargo build --example testplug");
+            if cfg!(target_os = "macos") {
+                let about = r#"<plist version="1.0"><dict><key>CFBundleExecutable</key><string>test</string><key>CFBundleIdentifier</key><string>geeknet.test</string><key>CFBundlePackageType</key><string>BNDL</string></dict></plist>"#;
+                std::fs::write(folder.join("test.clap/Contents/Info.plist"), about).unwrap();
+            }
+            Shelf(folder)
+        }
+
+        pub fn path(&self) -> PathBuf {
+            self.0.join("test.clap")
+        }
+
+        pub fn plug(&self, id: u32, code: &str) -> Fitted {
+            Fitted { id, kind: Kind::Clap, path: self.path(), code: format!("geeknet.test.{code}"), on: true, state: None, serial: 1, out: false }
+        }
+
+        /// The same with settings that were kept before.
+        #[allow(dead_code)]
+        pub fn set(&self, id: u32, knobs: &[(u32, f64)]) -> Fitted {
+            let mut values = [0f64; 5];
+            knobs.iter().for_each(|(knob, value)| values[*knob as usize] = *value);
+            let state = self.0.join(format!("set{id}.plug"));
+            std::fs::write(&state, values.iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
+            Fitted { state: Some(state), ..self.plug(id, "gain") }
+        }
+
+        pub fn fit(&self, plugs: Vec<Fitted>) -> Fit {
+            Fit { rate: 48000, offline: false, tempo: 120.0, beats: 4, states: self.0.clone(), plugs }
+        }
+    }
+
+    impl Drop for Shelf {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub const GAIN: u32 = 0;
+    pub const DELAY: u32 = 1;
+    pub const TROUBLE: u32 = 2;
+    pub const FOLLOW: u32 = 3;
+
+    /// A card's thread that waits for the plug-ins, so that a test does not depend on how busy the computer is.
+    struct Card {
+        shelf: Shelf,
+        racks: Racks,
+        said: Vec<Value>,
+        patch: Option<Box<Patch>>,
+        frame: u64,
+        given: Vec<f32>,
+        came: Vec<f32>,
+    }
+
+    const TIME: usize = 512;
+
+    impl Card {
+        fn new(name: &str, codes: &[&str]) -> Self {
+            let shelf = Shelf::new(name);
+            let mut card = Card { racks: Racks::default(), said: vec![], patch: None, frame: 0, given: vec![], came: vec![], shelf };
+            card.racks.want(vec![card.shelf.fit(codes.iter().enumerate().map(|(index, code)| card.shelf.plug(index as u32 + 1, code)).collect())]);
+            card
+        }
+
+        fn tick(&mut self) -> bool {
+            self.racks.tick(&mut |said| self.said.push(said))
+        }
+
+        /// Waits until it is said, and gives it back.
+        fn until(&mut self, what: &str) -> Value {
+            let end = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < end {
+                self.tick();
+                if let Some(at) = self.said.iter().position(|said| said["is"] == what) {
+                    return self.said.drain(..=at).next_back().unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            panic!("never said {what}: {:?}", self.said);
+        }
+
+        /// Turns a knob, and waits until the plug-in has it.
+        fn turn(&mut self, plug: u32, knob: u32, value: f64, serial: u64) {
+            self.racks.turn(plug, knob, value, serial);
+            loop {
+                let said = self.until("plug_turned");
+                if (&said["plug"], &said["knob"], &said["value"]) == (&json!(plug), &json!(knob), &json!(value)) {
+                    return;
                 }
             }
-            self.at = (self.at + frames) % length;
         }
-        let good = worked && wet.iter().flat_map(|side| &side[..frames]).all(|sample| sample.is_finite());
-        let (start, target) = (self.mix, if self.on && good { 1.0 } else { 0.0 });
-        if !good {
-            self.mix = 0.0;
-            return;
-        }
-        for (block, wet) in block.iter_mut().zip(&wet) {
-            for index in 0..frames {
-                let mix = if target > start { (start + index as f32 / 480.0).min(1.0) } else { (start - index as f32 / 480.0).max(0.0) };
-                block[index] += (wet[index] - block[index]) * mix;
+
+        /// Takes the process as it is now.
+        fn fetch(&mut self) -> usize {
+            let plugs = self.racks.wanted[0].plugs.clone();
+            let placed = self.racks.about(48000, &plugs, TIME).unwrap();
+            let mut patch = self.racks.patch(48000, &plugs, placed).unwrap();
+            if let Some(old) = &mut self.patch {
+                patch.take_over(old);
             }
+            self.patch = Some(patch);
+            placed.1
         }
-        self.mix = if target > start { (start + frames as f32 / 480.0).min(1.0) } else { (start - frames as f32 / 480.0).max(0.0) };
-    }
 
-    fn set_delay(&mut self, delay: usize) {
-        (self.dry, self.at) = ([0, 1].map(|_| vec![0.0; delay]), 0);
-    }
-}
-
-struct Chain {
-    links: Vec<Link>,
-    tempo: f64,
-    beats: u32,
-}
-
-fn lock(chain: &Mutex<Chain>) -> MutexGuard<'_, Chain> {
-    chain.lock().unwrap_or_else(|broken| broken.into_inner())
-}
-
-/// Works on whatever was given, for as long as somebody gives.
-fn work(wire: &Wire, mut wake: File, chain: &Mutex<Chain>, rate: u32) {
-    crate::plug::come_first(rate);
-    let (board, mut bell, mut mark) = (wire.board(), [0; 64], 0u64);
-    let mut done = 0;
-    loop {
-        match wake.read(&mut bell) {
-            Ok(1..) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            _ => leave(), // the other side is gone
-        }
-        let sent = board.sent.load(Acquire);
-        if sent - done > RING as u64 / 2 {
-            done = sent; // it stood still for too long, and what waited is old
-        }
-        while done < sent {
-            let began = Instant::now();
-            // Never over a place where the song jumps.
-            let marked = board.marked.load(Acquire);
-            mark = mark.max(marked.saturating_sub(MARKS as u64 - 8));
-            let from = |number: u64| board.marks[(number % MARKS as u64) as usize][0].load(Relaxed) as u64;
-            while mark + 1 < marked && from(mark + 1) <= done {
-                mark += 1;
-            }
-            let until = if mark + 1 < marked { from(mark + 1).max(done + 1) } else { sent };
-            let frames = (sent.min(until) - done).min(MOST as u64) as usize;
-            let place = board.marks[(mark % MARKS as u64) as usize][1].load(Relaxed);
-            let mut block: Block = [[0.0; MOST]; 2];
-            Wire::copy(&board.given, done, &mut block, frames, false);
-            {
-                let mut chain = lock(chain);
-                let place = Place { at: (place != i64::MIN).then(|| place + (done - from(mark)) as i64), tempo: chain.tempo, beats: chain.beats };
-                for (index, link) in chain.links.iter_mut().enumerate() {
-                    board.works.store(index as u32 + 1, Relaxed);
-                    link.run(&mut block, frames, place);
+        /// Runs so many blocks. waits: the card is patient. Without it the plug-ins never answer in time.
+        fn run(&mut self, blocks: usize, waits: bool, past: bool) {
+            for _ in 0..blocks {
+                let patch = self.patch.as_mut().unwrap();
+                let mut block = QUIET;
+                for index in 0..BLOCK {
+                    let time = (self.frame + index as u64) as f32;
+                    (block[0][index], block[1][index]) = ((time * 0.031).sin() * 0.25, (time * 0.031).cos() * 0.25);
                 }
-                board.works.store(0, Relaxed);
-            }
-            Wire::copy(&board.back, done, &mut block, frames, true);
-            done += frames as u64;
-            board.done.store(done, Release);
-            let part = began.elapsed().as_secs_f32() / (frames as f32 / rate as f32);
-            board.spent.fetch_max(part.to_bits(), Relaxed);
-        }
-    }
-}
-
-/// Without tidying up: what a plug-in does at its end could still go wrong.
-fn leave() -> ! {
-    unsafe { libc::_exit(0) }
-}
-
-/// The settings of a plug-in, as the main thread sees them.
-struct Front {
-    id: u32,
-    desk: Option<Box<dyn Desk>>,
-    error: Option<Trouble>,
-    sides: Sides,
-    serial: u64,
-    turned: Option<Instant>, // its settings changed, and are not kept yet
-    restarted: Instant,
-}
-
-fn settings(path: &Path) -> Option<Vec<u8>> {
-    std::fs::metadata(path).is_ok_and(|about| about.len() <= MOST_STATE as u64).then(|| std::fs::read(path).ok()).flatten()
-}
-
-impl Front {
-    fn make(plug: &Fitted, fit: &Fit) -> (Front, Link) {
-        let made = Library::open(plug.kind, &plug.path).and_then(|library| library.make(&plug.code, fit.rate, fit.offline));
-        let mut front = Front { id: plug.id, desk: None, error: None, sides: Sides::default(), serial: plug.serial, turned: None, restarted: Instant::now() };
-        let mut link = Link { sound: None, turns: Vec::with_capacity(256), on: plug.on, mix: if plug.on { 1.0 } else { 0.0 }, dry: [vec![], vec![]], at: 0 };
-        match made {
-            Ok(Made { desk, sound, sides }) => {
-                (front.desk, front.sides, link.sound) = (Some(desk), sides, Some(sound));
-                let loaded = plug.state.as_ref().is_none_or(|path| settings(path).is_some_and(|state| front.desk.as_mut().is_some_and(|desk| desk.load(&state))));
-                if !loaded {
-                    front.error = Some(("plug_settings", String::new()));
-                }
-                // Many only know their delay after they have worked for a moment.
-                let sound = link.sound.as_mut().expect("it was just put there");
-                let mut nothing: Block = [[0.0; MOST]; 2];
-                sound.run(&mut nothing, MOST, Place { at: None, tempo: fit.tempo, beats: fit.beats }, &[]);
-                front.look_after(&mut link);
-            }
-            Err(error) => front.error = Some(error),
-        }
-        (front, link)
-    }
-
-    fn delay(&self) -> usize {
-        self.desk.as_ref().map_or(0, |desk| desk.delay())
-    }
-
-    /// Gives the plug-in what it asked for. Says whether its knobs are to be read again.
-    fn look_after(&mut self, link: &mut Link) -> bool {
-        let (Some(desk), Some(sound)) = (&mut self.desk, &mut link.sound) else { return false };
-        let wants = desk.tick();
-        if wants.again {
-            sound.stop();
-            let restarted = desk.restart();
-            if restarted.is_err() || !sound.start() {
-                (self.error, link.sound) = (Some(("plug_not_started", String::new())), None);
-            }
-        }
-        if link.dry[0].len() != desk.delay() {
-            link.set_delay(desk.delay());
-        }
-        wants.fresh
-    }
-}
-
-/// What the program does that is called with "plugs". It ends when nobody speaks to it any more.
-pub fn main() {
-    let (mut out, wake) = own_files();
-    let (sender, orders) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lines() {
-            let Some(say) = line.ok().and_then(|line| serde_json::from_str::<Say>(&line).ok()) else { break };
-            if sender.send(say).is_err() {
-                break;
-            }
-        }
-        leave();
-    });
-    let Ok(Say::Fit { wire, fit }) = orders.recv() else { leave() };
-    let Some(wire) = CString::new(wire).ok().and_then(|name| Wire::open(name, false).ok()) else { leave() };
-    let mut say = move |line: Value| {
-        if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
-            leave();
-        }
-    };
-    let (mut fronts, mut links) = (vec![], vec![]);
-    for (number, plug) in fit.plugs.iter().take(MOST_PLUGS).enumerate() {
-        wire.board().works.store(number as u32 + 1, Relaxed); // so that it is known which one fell
-        let (front, link) = Front::make(plug, &fit);
-        (fronts.push(front), links.push(link));
-    }
-    wire.board().works.store(0, Relaxed);
-    let too_late = |fronts: &[Front]| fronts.iter().map(Front::delay).sum::<usize>() > LONGEST * fit.rate as usize;
-    if too_late(&fronts) {
-        for (front, link) in fronts.iter_mut().zip(&mut links).filter(|(front, _)| front.delay() > 0) {
-            (front.desk, front.error, link.sound) = (None, Some(("plug_too_late", String::new())), None);
-            link.set_delay(0);
-        }
-    }
-    let ready = |fronts: &[Front]| {
-        let plugs: Vec<Value> = fronts.iter().map(|front| json!({"id": front.id, "delay": front.delay(), "mono": front.sides.outputs == 1 || front.sides.inputs == 1, "error": front.error.as_ref().map(|error| error.0), "why": front.error.as_ref().map(|error| &error.1)})).collect();
-        json!({"is": "ready", "delay": fronts.iter().map(Front::delay).sum::<usize>(), "plugs": plugs})
-    };
-    for front in &mut fronts {
-        if let Some(desk) = &mut front.desk {
-            say(json!({"is": "knobs", "plug": front.id, "knobs": desk.knobs()}));
-            front.turned = Some(Instant::now()); // how it is at the beginning is kept, so that a change can be undone
-        }
-    }
-    say(ready(&fronts));
-    let mut delay: usize = fronts.iter().map(Front::delay).sum();
-    let chain = Arc::new(Mutex::new(Chain { links, tempo: fit.tempo, beats: fit.beats }));
-    let (theirs, rate) = (chain.clone(), fit.rate);
-    std::thread::spawn(move || work(&wire, wake, &theirs, rate));
-
-    loop {
-        let heard = orders.recv_timeout(Duration::from_millis(if cfg!(target_os = "macos") { 2 } else { 10 }));
-        run_loop();
-        let find = |fronts: &[Front], id: u32| fronts.iter().position(|front| front.id == id);
-        match heard {
-            Ok(Say::Turn { plug, knob, value, serial }) => {
-                if let Some(at) = find(&fronts, plug)
-                    && value.is_finite()
-                    && let Front { desk: Some(desk), turned, serial: last, .. } = &mut fronts[at]
-                {
-                    desk.turned(knob, value);
-                    let turns = &mut lock(&chain).links[at].turns;
-                    turns.retain(|(other, _)| *other != knob);
-                    if turns.len() < 60 {
-                        turns.push((knob, value));
-                    }
-                    (*turned, *last) = (Some(Instant::now()), serial);
-                    say(json!({"is": "turned", "plug": plug, "knob": knob, "value": value, "text": desk.text(knob, value)}));
+                self.given.extend(&block[0]);
+                patch.run(&mut block, BLOCK, Some(self.frame as i64 + 96000), past);
+                self.came.extend(&block[0]);
+                self.frame += BLOCK as u64;
+                patch.wake();
+                let end = Instant::now() + Duration::from_secs(5);
+                while waits && patch.wire.done() < patch.wire.sent() && Instant::now() < end {
+                    std::thread::sleep(Duration::from_micros(100));
                 }
             }
-            Ok(Say::Load { plug, state, serial }) => {
-                if let Some(at) = find(&fronts, plug)
-                    && let Front { desk: Some(desk), turned, serial: last, .. } = &mut fronts[at]
-                {
-                    (*turned, *last) = (None, serial);
-                    lock(&chain).links[at].turns.clear();
-                    if state.is_some_and(|path| settings(&path).is_some_and(|state| desk.load(&state))) {
-                        say(json!({"is": "knobs", "plug": plug, "knobs": desk.knobs()}));
-                    } else {
-                        say(json!({"is": "trouble", "plug": plug, "error": "plug_settings"}));
-                    }
-                }
-            }
-            Ok(Say::On { plug, on }) => {
-                if let Some(at) = find(&fronts, plug) {
-                    lock(&chain).links[at].on = on;
-                }
-            }
-            Ok(Say::Song { tempo, beats }) => {
-                let mut chain = lock(&chain);
-                (chain.tempo, chain.beats) = (tempo, beats);
-            }
-            Ok(Say::Fit { .. }) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => leave(),
         }
-        for (at, front) in fronts.iter_mut().enumerate() {
-            let fresh = {
-                let mut chain = lock(&chain);
-                let link = &mut chain.links[at];
-                let settled = front.turned.is_some_and(|turned| turned.elapsed() > Duration::from_millis(100));
-                if settled && !link.turns.is_empty() && let Some(sound) = &mut link.sound {
-                    // No sound came that would have brought them along.
-                    let turns = std::mem::take(&mut link.turns);
-                    sound.turn(&turns);
-                }
-                if front.restarted.elapsed() > Duration::from_millis(100) {
-                    front.restarted = Instant::now();
-                    front.look_after(link)
-                } else {
-                    false
-                }
+
+        /// The last block that came is this much of what was given so many frames before.
+        fn expect(&self, delay: usize, amplitude: f32) {
+            let last = self.came.len() - BLOCK;
+            for index in last..self.came.len() {
+                assert!((self.came[index] - self.given[index - delay] * amplitude).abs() < 1e-5, "{index}: {} {}", self.came[index], self.given[index - delay] * amplitude);
+            }
+        }
+
+        /// Nothing jumps in what came: it would click.
+        fn smooth(&self) {
+            for (index, pair) in self.came.windows(2).enumerate().skip(TIME * 2) {
+                assert!((pair[1] - pair[0]).abs() < 0.02, "{index}: {pair:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_track_goes_through_its_plug_ins() {
+        let mut card = Card::new("through", &["gain", "mono"]);
+        let knobs = card.until("plug_knobs");
+        let names: Vec<_> = knobs["knobs"].as_array().unwrap().iter().map(|knob| (knob["name"].as_str().unwrap(), knob["group"].as_str().unwrap(), knob["text"].as_str().unwrap(), knob["steps"].as_u64().unwrap())).collect();
+        assert_eq!(names, [("Gain", "Sound", "0.0 dB", 0), ("Delay", "Sound", "0 samples", 9600), ("Trouble", "Tests/More", "None", 4), ("Follow", "Tests/More", "Off", 1), ("Twice", "Tests/More", "0.0 dB", 0)]);
+        assert_eq!(knobs["knobs"][2]["choices"], json!(["None", "Falls", "Hangs", "Nonsense", "Falls later"]));
+        let ready = card.until("plug_ready");
+        assert_eq!((&ready["delay"], &ready["plugs"][0]["mono"], &ready["plugs"][1]["mono"], &ready["plugs"][1]["error"]), (&json!(0), &json!(false), &json!(true), &Value::Null), "{ready}");
+        assert_eq!(card.fetch(), TIME);
+        // The second one has one side: it gets the middle of both. Without it both sides are as they were.
+        let middle = |card: &Card, index: usize| ((index as f32 * 0.031).sin() + (index as f32 * 0.031).cos()) * 0.125 - card.came[index + TIME];
+        card.run(20, true, false);
+        assert!((3000..4000).all(|index| middle(&card, index).abs() < 1e-5));
+        let mut plugs = card.racks.wanted[0].plugs.clone();
+        plugs[1].on = false;
+        card.racks.want(vec![card.shelf.fit(plugs)]);
+        std::thread::sleep(Duration::from_millis(100));
+        card.run(20, true, false);
+        card.expect(TIME, 1.0);
+        // How they are at the beginning is kept, and a knob that is turned as well.
+        let first = card.until("plug_state");
+        assert_eq!((&first["plug"], &first["serial"], card.shelf.0.join(first["state"].as_str().unwrap()).exists()), (&json!(1), &json!(1), true));
+        card.racks.turn(1, GAIN, -6.0, 2);
+        assert_eq!(card.until("plug_turned"), json!({"is": "plug_turned", "plug": 1, "knob": 0, "value": -6.0, "text": "-6.0 dB"}));
+        card.run(20, true, false);
+        card.expect(TIME, 0.501_187);
+        card.smooth();
+        let mut second = card.until("plug_state");
+        while second["plug"] != 1 {
+            second = card.until("plug_state");
+        }
+        assert_eq!(second["serial"], 2);
+        let knobs = card.until("plug_knobs");
+        assert_eq!((&knobs["knobs"][0]["value"], &knobs["knobs"][4]["text"]), (&json!(-6.0), &json!("-12.0 dB"))); // one moved the other
+        // Back to how it was at first, as after an undo.
+        let mut plugs = card.racks.wanted[0].plugs.clone();
+        assert_eq!(plugs[0].state, Some(card.shelf.0.join(second["state"].as_str().unwrap())));
+        (plugs[0].state, plugs[0].serial) = (Some(card.shelf.0.join(first["state"].as_str().unwrap())), 3);
+        card.racks.want(vec![card.shelf.fit(plugs)]);
+        assert_eq!(card.until("plug_knobs")["knobs"][0]["text"], "0.0 dB");
+        card.run(20, true, false);
+        card.expect(TIME, 1.0);
+        // Heard past the plug-ins, at the same place.
+        card.turn(1, GAIN, -20.0, 4);
+        card.run(10, true, true);
+        card.expect(TIME, 1.0);
+        card.run(10, true, false);
+        card.expect(TIME, 0.1);
+        assert_eq!(card.racks.held[0].rack.late.load(Relaxed), 0);
+        let now = card.racks.now();
+        assert!(now.len() == 1 && now[0]["plug"] == 1 && now[0]["load"].as_f64().unwrap() > 0.0 && now[0]["late"] == 0, "{now:?}");
+    }
+
+    #[test]
+    fn a_plug_in_that_changes_its_delay_is_waited_for() {
+        let mut card = Card::new("delay", &["gain"]);
+        card.until("plug_ready");
+        assert_eq!(card.fetch(), TIME);
+        card.run(10, true, false);
+        card.expect(TIME, 1.0);
+        card.racks.turn(1, DELAY, 1000.0, 2);
+        let end = Instant::now() + Duration::from_secs(5);
+        while !card.tick() && Instant::now() < end {
+            card.run(1, true, false);
+        }
+        assert_eq!(card.fetch(), TIME + 1000);
+        card.run(20, true, false);
+        card.expect(TIME + 1000, 1.0);
+        // It knows where in the song each piece of sound is that it gets.
+        card.turn(1, FOLLOW, 1.0, 3);
+        card.run(20, true, false);
+        for index in card.came.len() - BLOCK..card.came.len() {
+            let place = (96000 + index - TIME - 1000) as f32 / 4_800_000.0;
+            assert!((card.came[index] - place).abs() < 1e-6, "{index}: {} {place}", card.came[index]);
+        }
+        // Another process with the same settings, as when the project is opened again.
+        card.until("plug_state");
+        let state = card.racks.wanted[0].plugs[0].state.clone();
+        assert!(state.is_some());
+        let mut again = Racks::default();
+        again.want(vec![card.shelf.fit(vec![Fitted { state, ..card.shelf.plug(9, "gain") }])]);
+        let (end, mut said) = (Instant::now() + Duration::from_secs(5), vec![]);
+        while !again.tick(&mut |line| said.push(line)) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        assert_eq!((&said[0]["knobs"][1]["value"], &said[0]["knobs"][3]["value"], &said[1]["delay"]), (&json!(1000.0), &json!(1.0), &json!(1000)));
+    }
+
+    #[test]
+    fn one_that_falls_or_hangs_is_started_again_and_the_music_goes_on() {
+        let mut card = Card::new("falls", &["mono", "gain"]);
+        card.until("plug_ready");
+        card.fetch();
+        card.turn(2, GAIN, -6.0, 2);
+        card.run(10, true, false);
+        while card.until("plug_state")["serial"] != 2 {}
+        assert!(card.racks.wanted[0].plugs[1].state.is_some());
+        for (trouble, hung) in [(1.0, false), (2.0, true)] {
+            let key = card.racks.held.last().unwrap().key;
+            card.turn(2, TROUBLE, trouble, 3);
+            // From here on nothing comes back. What is heard is the track without its plug-ins, where it was.
+            card.run(1, false, false);
+            let end = Instant::now() + Duration::from_secs(10);
+            while !card.said.iter().any(|said| said["is"] == "plug_fell") && Instant::now() < end {
+                card.run(4, false, false);
+                card.tick();
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(card.until("plug_fell"), json!({"is": "plug_fell", "plugs": [2], "hung": hung, "out": false}));
+            card.expect(TIME, 1.0);
+            // The process that comes after it has the last settings that were kept, and takes its place.
+            card.until("plug_ready");
+            assert_eq!(card.fetch(), TIME);
+            assert_ne!(card.patch.as_ref().unwrap().key, key);
+            card.run(20, true, false);
+            let amplitude = card.came[card.came.len() - 1] / ((card.given[card.given.len() - 1 - TIME] + ((card.frame as f32 - 1.0 - TIME as f32) * 0.031).cos() * 0.25) / 2.0);
+            assert!((amplitude - 0.501_187).abs() < 1e-3, "{amplitude}");
+            card.smooth();
+        }
+    }
+
+    #[test]
+    fn nonsense_is_not_given_to_anybodys_ears() {
+        let mut card = Card::new("nonsense", &["gain"]);
+        card.until("plug_ready");
+        card.fetch();
+        card.turn(1, TROUBLE, 3.0, 2);
+        card.run(20, true, false);
+        card.expect(TIME, 1.0);
+        assert_eq!(card.until("plug_trouble"), json!({"is": "plug_trouble", "plug": 1, "error": "plug_bad_sound"}));
+        card.turn(1, TROUBLE, 0.0, 3);
+        card.turn(1, GAIN, -6.0, 4);
+        card.run(20, true, false);
+        card.expect(TIME, 0.501_187);
+        card.smooth();
+        card.run(20, true, false);
+        assert_eq!(card.until("plug_trouble")["error"], Value::Null);
+    }
+
+    #[test]
+    fn one_that_falls_again_and_again_is_left_out() {
+        let mut card = Card::new("again", &["gain", "falls"]);
+        for number in 1..=FALLS {
+            assert_eq!(card.until("plug_fell"), json!({"is": "plug_fell", "plugs": [2], "hung": false, "out": number == FALLS}));
+        }
+        let ready = card.until("plug_ready");
+        assert_eq!((&ready["plugs"][0]["error"], &ready["plugs"][1]["error"]), (&Value::Null, &json!("plug_out")));
+        card.fetch();
+        card.run(10, true, false);
+        card.expect(TIME, 1.0);
+        // Somebody wants to try it once more.
+        card.racks.again(2);
+        card.until("plug_fell");
+        // What is not there, and what is no plug-in, is no reason to fall for the others.
+        let mut plugs = vec![card.shelf.plug(1, "gain"), card.shelf.plug(2, "nothing"), card.shelf.plug(3, "gain"), card.shelf.plug(4, "gain")];
+        plugs[2].path = card.shelf.0.join("gone.clap");
+        plugs[3].path = card.shelf.0.join("text.clap");
+        std::fs::write(&plugs[3].path, "this is not a program").unwrap();
+        card.racks.want(vec![card.shelf.fit(plugs)]);
+        let ready = card.until("plug_ready");
+        let errors: Vec<_> = ready["plugs"].as_array().unwrap().iter().map(|plug| plug["error"].as_str().unwrap_or("")).collect();
+        assert_eq!(errors, ["", "plug_not_there", "plug_no_file", "plug_no_file"]);
+    }
+
+    #[test]
+    fn nothing_is_left_behind() {
+        let mut card = Card::new("behind", &["gain"]);
+        card.until("plug_ready");
+        let child = card.racks.held[0].rack.child.as_ref().unwrap().id();
+        let alive = || Path::new(&format!("/proc/{child}")).exists();
+        assert!(alive() || !cfg!(target_os = "linux"));
+        card.racks.want(vec![]);
+        let end = Instant::now() + Duration::from_secs(5);
+        while (alive() || !card.racks.held.is_empty()) && Instant::now() < end {
+            card.tick();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!alive() && card.racks.held.is_empty());
+    }
+
+    #[test]
+    fn an_export_waits_for_every_piece() {
+        let shelf = Shelf::new("export");
+        for delay in [0, 1000, 9600] {
+            let mut patient = Patient::new(shelf.fit(vec![shelf.set(1, &[(DELAY, delay as f64)]), shelf.set(2, &[(DELAY, delay as f64)]), shelf.plug(3, "gain")])).unwrap();
+            patient.begin().unwrap();
+            let sound = |at: usize| (at as f32 * 0.01).sin();
+            let (mut given, mut came) = (0, 0);
+            for _ in 0..2000 {
+                let mut block = QUIET;
+                let feed = |block: &mut Stereo| {
+                    block[0].iter_mut().enumerate().for_each(|(index, sample)| *sample = sound(given + index));
+                    given += BLOCK;
+                    Ok(())
+                };
+                patient.run(&mut block, feed).unwrap();
+                assert!((0..BLOCK).all(|index| block[0][index] == sound(came + index)), "{delay} {came}");
+                came += BLOCK;
+            }
+        }
+    }
+
+    #[test]
+    fn an_export_ends_when_a_plug_in_does_not_work() {
+        let shelf = Shelf::new("ends");
+        let begin = |plugs: Vec<Fitted>| Patient::new(shelf.fit(plugs)).unwrap().begin().err();
+        assert_eq!(begin(vec![shelf.plug(1, "gain"), shelf.plug(2, "nothing")]), Some((FAILED, Some(2))));
+        assert_eq!(begin(vec![shelf.plug(1, "gain"), shelf.plug(2, "falls")]), Some((FAILED, Some(2))));
+        // One gives back nonsense, and one works for half a second and falls then.
+        for (trouble, least) in [(3.0, 0), (4.0, 10)] {
+            let mut patient = Patient::new(shelf.fit(vec![shelf.plug(1, "gain"), shelf.set(2, &[(TROUBLE, trouble)])])).unwrap();
+            patient.begin().unwrap();
+            let mut run = || {
+                patient.run(&mut { QUIET }, |block| {
+                    block[0].fill(0.1);
+                    Ok(())
+                })
             };
-            let settled = front.turned.is_some_and(|turned| turned.elapsed() > Duration::from_millis(250));
-            let Some(desk) = &mut front.desk else { continue };
-            if settled {
-                front.turned = None;
-                if let Some(state) = desk.save().filter(|state| state.len() <= MOST_STATE) {
-                    let name = format!("{}.plug", &hex(&Sha256::digest(&state))[..32]);
-                    let path = fit.states.join(&name);
-                    if path.exists() || write(&path, &state).is_ok() {
-                        say(json!({"is": "state", "plug": front.id, "state": name, "serial": front.serial}));
-                    }
-                }
-            }
-            if settled || fresh {
-                // One knob may have moved others.
-                say(json!({"is": "knobs", "plug": front.id, "knobs": desk.knobs()}));
-            }
-        }
-        let now: usize = fronts.iter().map(Front::delay).sum();
-        if now != delay {
-            delay = now;
-            say(json!({"is": "delay", "delay": delay}));
+            let ended = (0..200).find_map(|round| run().err().map(|fault| (round, fault)));
+            assert!(ended.is_some_and(|(round, fault)| round >= least && fault == (FAILED, Some(2))), "{ended:?}");
         }
     }
-}
-
-/// On a Mac, many plug-ins do a part of their work in the main thread's loop.
-fn run_loop() {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        crate::plug::mac::CFRunLoopRunInMode(crate::plug::mac::kCFRunLoopDefaultMode, 0.004, 0);
-    }
-}
-
-/// Plug-ins print whatever they like, and that goes nowhere. The studio's own two ways are kept apart from it: where
-/// the lines go, and where it hears that there is sound.
-fn own_files() -> (File, File) {
-    // SAFETY: only this process's own first files are changed, before any other thread runs.
-    unsafe {
-        let (lines, wake) = (libc::dup(1), libc::dup(2));
-        if let Ok(nothing) = File::options().write(true).open("/dev/null") {
-            let nothing = nothing.into_raw_fd();
-            (libc::dup2(nothing, 1), libc::dup2(nothing, 2));
-        }
-        (File::from_raw_fd(lines), File::from_raw_fd(wake))
-    }
-}
-
-// ---------------------------------------------------------------- trying what there is
-
-/// What an attempt has shown.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Tried {
-    pub mono: bool, // it makes one side of two
-    pub delay: usize,
-    pub knobs: usize,
-    pub load: f32,   // the part of one processor that it needs
-    pub keeps: bool, // whether its settings can be kept
-}
-
-/// Tries every plug-in of a file, and says a line before and after each. The process that asked for it knows by them
-/// which one it was when this one falls.
-pub fn check(kind: Kind, path: &Path, skip: usize) {
-    let (mut out, _) = own_files();
-    let mut say = |line: Value| drop(writeln!(out, "{line}").and_then(|_| out.flush()));
-    let library = match Library::open(kind, path) {
-        Ok(library) => library,
-        Err((error, why)) => return say(json!({"is": "refused", "error": error, "why": why})),
-    };
-    for (number, about) in library.list().into_iter().enumerate().skip(skip) {
-        say(json!({"is": "trying", "number": number, "about": about}));
-        let (tried, error, why) = match attempt(&library, &about) {
-            Ok(tried) => (Some(tried), None, String::new()),
-            Err((error, why)) => (None, Some(error), why),
-        };
-        say(json!({"is": "tried", "number": number, "found": tried, "error": error, "why": why}));
-    }
-    say(json!({"is": "through"}));
-    leave();
-}
-
-/// A second of something like a voice, and its settings out and in again.
-fn attempt(library: &Library, about: &About) -> Result<Tried, Trouble> {
-    const RATE: u32 = 48000;
-    let Made { desk, sound, sides } = library.make(&about.code, RATE, false)?;
-    let mut front = Front { id: 0, desk: Some(desk), error: None, sides, serial: 0, turned: None, restarted: Instant::now() };
-    let mut link = Link { sound: Some(sound), turns: vec![], on: true, mix: 1.0, dry: [vec![], vec![]], at: 0 };
-    let place = Place { at: None, tempo: 120.0, beats: 4 };
-    let (mut seed, mut time, mut frames) = (1u32, 0usize, 0);
-    let began = Instant::now();
-    for number in 0..94 {
-        let mut block: Block = [[0.0; MOST]; 2];
-        for index in 0..MOST {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            let open = if number / 12 % 2 == 0 { 0.25 } else { 0.0 };
-            let tone = (time as f32 * 220.0 / RATE as f32 * std::f32::consts::TAU).sin();
-            (block[0][index], block[1][index]) = ((tone * 0.8 + (seed >> 16) as f32 / 65536.0 * 0.2) * open, tone * open);
-            time += 1;
-        }
-        // Not only whole blocks: a loop in the song cuts them anywhere.
-        let count = if number % 5 == 4 { 77 } else { MOST };
-        frames += count;
-        if !link.sound.as_mut().is_some_and(|sound| sound.run(&mut block, count, place, &[])) {
-            return Err(("plug_failed", String::new()));
-        }
-        if block.iter().flat_map(|side| &side[..count]).any(|sample| !sample.is_finite() || sample.abs() > 1000.0) {
-            return Err(("plug_bad_sound", String::new()));
-        }
-    }
-    let load = began.elapsed().as_secs_f32() / (frames as f32 / RATE as f32);
-    front.look_after(&mut link);
-    let desk = front.desk.as_mut().expect("it was just put there");
-    let (knobs, keeps) = (desk.knobs().len(), desk.save().is_some_and(|state| desk.load(&state)));
-    let mut block: Block = [[0.1; MOST]; 2];
-    if !link.sound.as_mut().is_some_and(|sound| sound.run(&mut block, MOST, place, &[])) {
-        return Err(("plug_failed", String::new()));
-    }
-    let delay = front.delay();
-    if delay > LONGEST * RATE as usize {
-        return Err(("plug_too_late", String::new()));
-    }
-    Ok(Tried { mono: sides.inputs == 1 || sides.outputs == 1, delay, knobs, load, keeps })
 }

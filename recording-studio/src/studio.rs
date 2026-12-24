@@ -12,8 +12,10 @@ use crate::engine::{Ask, Keys, Line, Phones, Reel, Route, Song, Touch};
 use crate::instruments::Own;
 use crate::files;
 use crate::midi;
-use crate::model::{Clip, MAX_TRACKS, Master, OWN, Project, RATES, STAGES, Strip, Take, Track, Tuned, new_id};
+use crate::model::{Clip, MAX_TRACKS, Master, OWN, Plug, Project, RATES, STAGES, Strip, Take, Track, Tuned, new_id};
 use crate::pack;
+use crate::plug::Fitted;
+use crate::rack::Fault;
 use crate::tape::{Tape, pieces};
 use crate::tune::{self, Note, Voice, Wishes};
 use crate::users::Role;
@@ -100,6 +102,7 @@ pub struct Export {
     pub part: f32,
     pub files: Vec<String>,
     pub error: Option<&'static str>,
+    pub plug: Option<u32>, // the plug-in that did not work
 }
 
 // ---------------------------------------------------------------- what can be done
@@ -570,8 +573,8 @@ impl Studio {
             return;
         };
         let (project, audio) = (&current.project, current.audio());
-        let tracks = project.tracks.iter().map(|track| Line { pieces: pieces(track, &audio), inputs: track.inputs.clone(), monitor: track.monitor, strip: track.strip, cue: track.cue }).collect();
-        let song = Song { tracks, master: project.master, tempo: project.tempo, beats: project.beats };
+        let tracks = project.tracks.iter().map(|track| Line { pieces: pieces(track, &audio), inputs: track.inputs.clone(), monitor: track.monitor, strip: track.strip, cue: track.cue, plugs: vec![] }).collect();
+        let song = Song { tracks, master: project.master, tempo: project.tempo, beats: project.beats, rate: project.rate, plugs: vec![], states: current.folder.join("plugs") };
         self.tell(&Ask::Song(song));
     }
 
@@ -822,6 +825,7 @@ impl Studio {
                     next: 0,
                     tracks: vec![],
                     master: Master::default(),
+                    plugs: vec![],
                 };
                 if !project.valid() {
                     return Err("bad_request");
@@ -1767,7 +1771,7 @@ pub fn export(studio: &Shared, stems: bool, format: String, peak: Option<f32>) -
             return Err("empty");
         }
         let (project, folder) = (current.project.clone(), current.folder.clone());
-        let export = Export { id: random(6), project: current.id.clone(), state: "working", part: 0.0, files: vec![], error: None };
+        let export = Export { id: random(6), project: current.id.clone(), state: "working", part: 0.0, files: vec![], error: None, plug: None };
         studio.exports = vec![export];
         studio.cancel = Arc::default();
         (project, folder, studio.cancel.clone())
@@ -1781,7 +1785,8 @@ pub fn export(studio: &Shared, stems: bool, format: String, peak: Option<f32>) -
         };
         let (count, done, mut made) = (parts.len(), AtomicU32::new(0), vec![]);
         let stamp = now();
-        let mut work = || -> Answer<()> {
+        let fitted = |plug: &Plug| Fitted { id: plug.id, kind: plug.kind, path: PathBuf::new(), code: plug.code.clone(), on: true, state: plug.state.as_ref().map(|name| folder.join("plugs").join(name)), serial: 0, out: false };
+        let mut work = || -> Result<(), Fault> {
             for part in &parts {
                 let progress = |share: f32| {
                     if let Some(export) = lock(&studio).exports.last_mut() {
@@ -1789,7 +1794,7 @@ pub fn export(studio: &Shared, stems: bool, format: String, peak: Option<f32>) -
                     }
                     !cancel.load(Relaxed)
                 };
-                let mut sides = files::render(&project, &folder.join("audio"), part.as_ref().map(|(_, id, _)| *id), &progress)?;
+                let mut sides = files::render(&project, &folder, part.as_ref().map(|(_, id, _)| *id), &fitted, &progress)?;
                 if let Some(peak) = peak.filter(|_| !stems) {
                     files::normalize(&mut sides, peak); // a stem keeps its own loudness, or the mix would change
                 }
@@ -1799,8 +1804,8 @@ pub fn export(studio: &Shared, stems: bool, format: String, peak: Option<f32>) -
                     None => format!("{title} - {stamp}.{format}"),
                 };
                 let beside = folder.join("exports").join(format!(".{}.{format}", random(6)));
-                files::write(&sides, project.rate, &format, &project.name, &beside).inspect_err(|_| drop(std::fs::remove_file(&beside)))?;
-                std::fs::rename(&beside, folder.join("exports").join(&name)).map_err(|_| "disk")?;
+                files::write(&sides, project.rate, &format, &project.name, &beside).inspect_err(|_| drop(std::fs::remove_file(&beside))).map_err(|error| (error, None))?;
+                std::fs::rename(&beside, folder.join("exports").join(&name)).map_err(|_| ("disk", None))?;
                 made.push(name);
                 done.fetch_add(1, Relaxed);
             }
@@ -1809,7 +1814,8 @@ pub fn export(studio: &Shared, stems: bool, format: String, peak: Option<f32>) -
         let result = work();
         let mut studio = lock(&studio);
         if let Some(export) = studio.exports.last_mut() {
-            (export.state, export.error, export.part, export.files) = (if result.is_ok() { "done" } else { "failed" }, result.err(), 1.0, made);
+            (export.state, export.part, export.files) = (if result.is_ok() { "done" } else { "failed" }, 1.0, made);
+            (export.error, export.plug) = result.err().map_or((None, None), |(error, plug)| (Some(error), plug));
         }
         studio.version += 1;
     });

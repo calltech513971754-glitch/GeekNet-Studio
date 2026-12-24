@@ -348,8 +348,8 @@ impl Channel {
         self.equalizer.set(&settings.tones, self.rate);
     }
 
-    /// Treats the sound and adds it to the mix. What was treated stays in the block, before the fader.
-    fn run(&mut self, block: &mut Stereo, frames: usize, silent: bool, mix: &mut Stereo, space: &mut Space) {
+    /// Treats the sound, which stays in the block. The fader comes later, because plug-ins may lie between them.
+    fn treat(&mut self, block: &mut Stereo, frames: usize) {
         let settings = self.settings;
         if !settings.bypass {
             self.gate.run(block, frames, settings.gate, self.rate);
@@ -360,6 +360,10 @@ impl Channel {
             self.esser.run(block, frames, settings.ess, self.rate);
             self.compressor.run(block, frames, settings.press, self.rate);
         }
+    }
+
+    fn add(&mut self, block: &Stereo, frames: usize, silent: bool, mix: &mut Stereo, space: &mut Space) {
+        let settings = self.settings;
         let volume = if silent { 0.0 } else { amplitude(settings.volume) };
         (self.peak, self.square) = self.fader.run(block, frames, volume, &settings, mix, space);
     }
@@ -515,6 +519,35 @@ impl Limiter {
     }
 }
 
+/// Holds a sound back by so many frames.
+pub struct Delay {
+    line: [Vec<f32>; 2],
+    at: usize,
+}
+
+impl Delay {
+    pub fn new(frames: usize) -> Self {
+        Delay { line: [0, 1].map(|_| vec![0.0; frames]), at: 0 }
+    }
+
+    pub fn frames(&self) -> usize {
+        self.line[0].len()
+    }
+
+    pub fn run<const N: usize>(&mut self, block: &mut [[f32; N]; 2], frames: usize) {
+        let length = self.frames();
+        if length == 0 {
+            return;
+        }
+        for (line, block) in self.line.iter_mut().zip(block.iter_mut()) {
+            for (index, sample) in block[..frames].iter_mut().enumerate() {
+                std::mem::swap(&mut line[(self.at + index) % length], sample);
+            }
+        }
+        self.at = (self.at + frames) % length;
+    }
+}
+
 // ---------------------------------------------------------------- the whole mix
 
 pub struct Mixer {
@@ -566,23 +599,33 @@ impl Mixer {
         if self.master.limit { self.limiter.gains.len() } else { 0 }
     }
 
-    /// Clears the mix. Then every track is added, and finish makes the result.
+    /// Clears the mix. Then every track is treated and added, and gather and finish make the result.
     pub fn begin(&mut self, mix: &mut Stereo) {
         *mix = QUIET;
         self.space.begin();
     }
 
-    pub fn add(&mut self, track: usize, block: &mut Stereo, frames: usize, mix: &mut Stereo) {
+    pub fn treat(&mut self, track: usize, block: &mut Stereo, frames: usize) {
+        self.channels[track].treat(block, frames);
+    }
+
+    /// block: the track after its treatment.
+    pub fn add(&mut self, track: usize, block: &Stereo, frames: usize, mix: &mut Stereo) {
         let soloed = self.channels.iter().any(|channel| channel.settings.solo);
         let channel = &mut self.channels[track];
         let silent = channel.settings.muted || soloed && !channel.settings.solo;
-        channel.run(block, frames, silent, mix, &mut self.space);
+        channel.add(block, frames, silent, mix, &mut self.space);
     }
 
-    pub fn finish(&mut self, mix: &mut Stereo, frames: usize) {
+    /// When every track is there: the room, and the treatment of the whole mix.
+    pub fn gather(&mut self, mix: &mut Stereo, frames: usize) {
         self.space.run(mix, frames);
         self.equalizer.run(mix, frames);
         self.compressor.run(mix, frames, self.master.press, self.rate);
+    }
+
+    /// Its volume, and the limiter as the very last.
+    pub fn finish(&mut self, mix: &mut Stereo, frames: usize) {
         let gain = self.volume.run(amplitude(self.master.volume), frames);
         for side in mix.iter_mut() {
             for (index, sample) in side[..frames].iter_mut().enumerate() {
@@ -676,7 +719,9 @@ mod tests {
                 block[1][index] = sound(at + index);
             }
             mixer.begin(&mut mix);
-            mixer.add(0, &mut block, BLOCK, &mut mix);
+            mixer.treat(0, &mut block, BLOCK);
+            mixer.add(0, &block, BLOCK, &mut mix);
+            mixer.gather(&mut mix, BLOCK);
             mixer.finish(&mut mix, BLOCK);
             for side in 0..2 {
                 result[side].extend_from_slice(&mix[side]);
@@ -734,8 +779,9 @@ mod tests {
         for _ in 0..3 {
             let mut mix = QUIET;
             mixer.begin(&mut mix);
-            mixer.add(0, &mut [[0.5; BLOCK]; 2], BLOCK, &mut mix);
-            mixer.add(1, &mut [[0.1; BLOCK]; 2], BLOCK, &mut mix);
+            mixer.add(0, &[[0.5; BLOCK]; 2], BLOCK, &mut mix);
+            mixer.add(1, &[[0.1; BLOCK]; 2], BLOCK, &mut mix);
+            mixer.gather(&mut mix, BLOCK);
             mixer.finish(&mut mix, BLOCK);
             if mixer.channels[0].peak == 0.0 {
                 assert!((mix[0][BLOCK - 1] - 0.1).abs() < 1e-6);
@@ -755,7 +801,8 @@ mod tests {
             cue.begin(&mut heard);
             for (track, strip) in strips.iter().enumerate() {
                 let mut block = [[0.5; BLOCK]; 2];
-                mixer.add(track, &mut block, BLOCK, &mut mix);
+                mixer.treat(track, &mut block, BLOCK);
+                mixer.add(track, &block, BLOCK, &mut mix);
                 cue.add(track, &block, BLOCK, strip, &mut heard);
             }
             mixer.finish(&mut mix, BLOCK);
