@@ -192,7 +192,12 @@ def stumbles(client, computer):
     client.do("stop")
     client.until(lambda state: not state["now"]["recording"] and client.project()["tracks"][1]["takes"], 20, "the take")
     assert "card_gaps" in codes(client), codes(client)
-    return near(places(client), 48, 8)
+    # The large part of the gap is counted at once, and its small rest when the card has run evenly for eight calls,
+    # which is a sixth of a second. So a single click may lie in between, up to a quarter of a buffer away.
+    found = places(client)
+    between = [click for click in found if abs(click) > 48]
+    assert len(between) <= 1 and max(map(abs, between), default=0) <= 256, f"everything after the gap in its place: {found}"
+    return near([click for click in found if abs(click) <= 48], 48, 7) + (f", and one right after the gap {between[0]}" if between else "")
 
 
 def sets_levels(client, _):
