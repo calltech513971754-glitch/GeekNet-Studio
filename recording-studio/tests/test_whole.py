@@ -317,6 +317,64 @@ class Song(unittest.TestCase):
         self.assertEqual([(clip["at"], clip["take"] == first["take"]) for clip in clips], [(0, True), (RATE, False), (2 * RATE, True)])
         self.assertEqual(clips[1]["length"], RATE)
 
+    def test_a_recording_is_paused_and_goes_on(self):
+        self.song(armed=0)
+        self.client.upload("import", sound(12, at=range(RATE // 2, 12 * RATE, RATE // 2)), name="clicks.wav")
+        self.client.do("add_track", name="קול")
+        self.arm(1, [0])
+        paused = lambda: self.client.whole()["current"]["paused"]
+        desk = lambda **more: self.client.do("desk", desk={**self.client.whole()["desk"], "looped": False, "punch": False, "count_in": 0, **more})
+
+        def sing(start, until, how):
+            takes = len(self.track(1)["takes"])
+            self.client.do("record", **{"from": start})
+            self.client.until(lambda state: state["now"].get("recording"), 20, "recording")
+            time.sleep(0.2)
+            if how:
+                self.client.until(lambda state: state["now"]["position"] > until, 20, "the place")
+                self.client.do(how)
+            self.client.until(lambda state: not state["recording"] and len(self.track(1)["takes"]) > takes, 20, "the take")
+            return self.track(1)["clips"]
+
+        desk()
+        self.client.do("pause")                     # nothing is recorded, so nothing is paused
+        self.assertIsNone(paused())
+        clip, = sing(0, RATE, "pause")
+        at = paused()
+        self.assertEqual(at, clip["at"] + clip["length"])
+        # Meanwhile it can be heard, which does not end the pause.
+        self.client.do("play", **{"from": 0})
+        self.client.until(lambda state: state["now"]["playing"], 5, "music")
+        self.client.do("stop")
+        self.client.until(lambda state: not state["now"]["playing"], 5, "silence")
+        self.assertEqual(paused(), at)
+        # After a count it goes on where it was, and every click is where it was played.
+        desk(count_in=1)
+        first, second = sing(at, at + RATE, "stop")
+        self.assertIsNone(paused())
+        self.assertEqual((first, second["at"]), (clip, at))
+        samples, _ = left_side(self.file(next(name for name in self.export(stems=True) if "קול" in name)))
+        for place in range(RATE // 2, at + second["length"] - 400, RATE // 2):
+            part = [abs(sample) for sample in samples[place - 400:place + 400]]
+            self.assertLessEqual(abs(part.index(max(part)) - 400), 1, place)
+            self.assertGreater(max(part), 0.3, place)
+        # In a part that is sung again, it goes on in the middle of the part and ends with it.
+        desk(around=[RATE, 9 * RATE], punch=True)
+        sing(0, 2 * RATE, "pause")
+        middle = paused()
+        clips = sing(middle, None, None)
+        self.assertEqual([clip["at"] for clip in clips], [0, RATE, middle])
+        self.assertEqual(clips[-1]["at"] + clips[-1]["length"], 9 * RATE)
+        self.assertIsNone(paused())
+        # Stop ends a pause, and so does another recording.
+        desk()
+        for ends in (lambda: self.client.do("stop"), lambda: sing(0, RATE, "stop")):
+            sing(0, RATE, "pause")
+            self.assertIsNotNone(paused())
+            ends()
+            self.assertIsNone(paused())
+        self.assertEqual(codes(self.client), [])
+
     def test_editing_changes_no_recording_and_every_step_can_be_undone(self):
         self.song(armed=2)
         self.client.record(0, 3 / FASTER)
@@ -573,7 +631,7 @@ class Strangers(unittest.TestCase):
         track = self.client.project()["tracks"][0]
         may = {     # the least that is needed
             "preview": [("GET", "state", None), ("GET", "projects", None), ("GET", "exports", None), ("GET", "korg", None)],
-            "musician": [("GET", "library", None), ("GET", "instruments", None), ("POST", "do", {"do": "stop"}), ("POST", "do", {"do": "play", "from": 0}), ("POST", "do", {"do": "desk", "desk": self.client.whole()["desk"]}), ("POST", "do", {"do": "keys", "keys": self.client.whole()["keys"]}),
+            "musician": [("GET", "library", None), ("GET", "instruments", None), ("POST", "do", {"do": "stop"}), ("POST", "do", {"do": "pause"}), ("POST", "do", {"do": "play", "from": 0}), ("POST", "do", {"do": "desk", "desk": self.client.whole()["desk"]}), ("POST", "do", {"do": "keys", "keys": self.client.whole()["keys"]}),
                          ("POST", "do", {"do": "cue", "track": track["id"], "level": None}), ("POST", "do", {"do": "phones_volume", "volume": 0})],
             "engineer": [("POST", "do", {"do": "strip", "track": track["id"], "strip": track["strip"]}), ("POST", "do", {"do": "add_track", "name": "חדש"}), ("POST", "do", {"do": "undo"}), ("POST", "do", {"do": "keep", "name": "x"}), ("POST", "korg", {"do": "begin"}),
                          ("POST", "do", {"do": "phones", "phones": self.client.whole()["phones"]})],
@@ -941,8 +999,10 @@ class Keeping(unittest.TestCase):
         track = client.project()["tracks"][-1]
         self.assertEqual((track["name"], track["clips"][0]["at"], track["clips"][0]["length"]), ("דבקה 112bpm", RATE, 4 * RATE))
         self.refused("bad_sound", lambda: client.post("library", {"do": "use", "id": midi["id"], "at": 0}))
+        numbers = lambda: [item["number"] for item in client.get("library")["items"]]
+        self.assertEqual(numbers(), [1, 2, 3])
         client.post("library", {"do": "remove", "id": loop["id"]})
-        self.assertEqual(len(client.get("library")["items"]), 2)
+        self.assertEqual(numbers(), [2, 3])
         self.assertEqual(client.send("GET", f"/api/library/{loop['id']}")[0], 404)
         self.assertEqual(len(list((self.studio.data / "library" / "removed").iterdir())), 1)        # moved aside, not deleted
 

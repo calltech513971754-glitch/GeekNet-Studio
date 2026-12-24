@@ -1,6 +1,7 @@
 """The program with the sound system of a real Linux: a small computer in QEMU, with the kernel of Ubuntu and the
 sound cards that the kernel can make by itself. One of them is a cable: what is played comes back on its input, which
-shows whether a recording lies where it was sung. Another is a card that can be pulled out.
+shows whether a recording lies where it was sung. Another is a card that can be pulled out. Two of its MIDI plugs lead
+to this program, which plays the keyboard and the KORG that stand there.
 
     python3 -B tests/soundcard.py PROGRAM FOLDER [CHECK ...]
 
@@ -10,6 +11,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -19,10 +21,12 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).parent))
 from client import Client, Refused
+from test_sounds import share
 from test_whole import PASSWORD, RATE, codes, left_side, sound
 
 PORT = 18590
-MODULES = ["snd-hda-codec-generic", "snd-hda-intel", "snd-aloop", "snd-dummy"]
+KEYBOARD, KORG = 7000, 7001     # the plugs of the small computer; here they are 11600 higher
+MODULES = ["snd-hda-codec-generic", "snd-hda-intel", "snd-aloop", "snd-dummy", "snd-virmidi"]
 CABLE, BACK, BUILT_IN = "alsa:hw:CARD=Loopback,DEV=0", "alsa:hw:CARD=Loopback,DEV=1", "alsa:hw:CARD=Intel,DEV=0"
 BEGIN = """#!/bin/busybox sh
 /bin/busybox --install -s /bin
@@ -87,7 +91,7 @@ class Computer:
         fast = ["-enable-kvm", "-cpu", "host"] if os.access("/dev/kvm", os.W_OK) else ["-accel", "tcg,thread=multi", "-cpu", "max"]
         self.process = subprocess.Popen(
             ["qemu-system-x86_64", *fast, "-m", "1024", "-smp", "2", "-nographic", "-no-reboot", "-kernel", disk(folder, program), "-initrd", folder / "disk.gz",
-             "-append", "console=ttyS0 quiet panic=-1", "-nic", f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{PORT}-:8490",
+             "-append", "console=ttyS0 quiet panic=-1", "-nic", "user,model=virtio-net-pci" + "".join(f",hostfwd=tcp:127.0.0.1:{here}-:{there}" for here, there in ((PORT, 8490), *((plug + 11600, plug) for plug in (KEYBOARD, KORG)))),
              "-audiodev", "none,id=sound", "-device", "intel-hda", "-device", "hda-duplex,audiodev=sound"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.said, self.turns = "", 0
@@ -114,10 +118,64 @@ class Computer:
         self.until(rf"(?m)^{mark}", seconds, since)
         return re.sub(r"\r|\x1b\[[\d;?]*[a-zA-Z]", "", self.said[since:]).rsplit(mark, 1)[0].split(f"''{mark[4:]}", 1)[-1].strip()
 
+    def until_shell(self, command, what, seconds=20):
+        end = time.monotonic() + seconds
+        while (said := self.shell(command)) != what:
+            assert time.monotonic() < end, f"not within {seconds} seconds: {command}: {said}"
+            time.sleep(0.1)
+
     def threads(self):
         """The names of the program's threads, with their priority and how they are scheduled: 1 is before everything."""
         said = self.shell("for task in /proc/[0-9]*/task/[0-9]*; do cut -d' ' -f2,40,41 $task/stat; done")
         return [tuple(line.rsplit(" ", 2)) for line in said.splitlines() if "cpal" in line]
+
+
+class Plug:
+    """What stands at the other end of a MIDI cable: it hears every byte that the studio sends, and can say something."""
+
+    def __init__(self, computer, port):
+        device = f"/dev/snd/midiC$(readlink /proc/asound/VirMIDI | tr -dc 0-9)D{port - KEYBOARD}"
+        computer.shell(f"nc -l -p {port} < {device} > {device} 2>/dev/null & true")
+        computer.until_shell(f"netstat -ltn | grep -c :{port}", "1")
+        self.socket = socket.create_connection(("127.0.0.1", port + 11600))
+        self.heard = bytearray()
+        threading.Thread(target=self.listen, daemon=True).start()
+
+    def listen(self):
+        while part := self.socket.recv(4096):
+            self.heard += part
+
+    def say(self, *data):
+        self.socket.sendall(bytes(data))
+
+    def until(self, check, what, seconds=10):
+        end = time.monotonic() + seconds
+        while not (found := check(messages(self.heard))):
+            assert time.monotonic() < end, f"not within {seconds} seconds: {what}; heard: {self.heard.hex(' ')}"
+            time.sleep(0.02)
+        return found
+
+
+def messages(data):
+    """The bytes of a MIDI cable as messages. A status that is the same as the one before may be left out."""
+    found, status, waits = [], None, []
+    for byte in data:
+        if byte >= 0xF8:
+            found.append((byte,))
+        elif byte == 0xF7 and waits[:1] == [0xF0]:
+            found.append((*waits, byte))
+            waits = []
+        elif byte & 0x80:
+            status, waits = byte, [byte]
+            if byte in (0xF0,):
+                continue
+        else:
+            waits = waits or [status]
+            waits.append(byte)
+        if waits and waits[0] != 0xF0 and len(waits) == {0xC0: 2, 0xD0: 2}.get(waits[0] & 0xF0, 3):
+            found.append(tuple(waits))
+            waits = []
+    return found
 
 
 def song(client, name, rate=RATE):
@@ -239,6 +297,95 @@ def is_pulled_out(client, computer):
     return f"{kept:.2f} seconds were kept, and the song was at {song_at:.2f}, after {gaps} gaps"
 
 
+def speaks_midi(client, computer):
+    """A keyboard plays the studio's sounds and is recorded. A KORG is asked what it is, gets a sound and the clock of the
+    song, is pulled out and is there again. All of it goes through the MIDI plugs of the kernel."""
+    choose(client, BACK, CABLE, 256)
+    keyboard, korg = Plug(computer, KEYBOARD), Plug(computer, KORG)
+    names = client.until(lambda state: len(state["whole"]["midi"]["inputs"]) >= 2 and state["whole"]["midi"]["inputs"], 20, "the MIDI plugs")
+    here, there = names[:2]
+    wires = {"keyboard": here, "channel": None, "korg_in": there, "korg_out": there, "clock": False}
+    client.do("wires", wires=wires)
+    connected = lambda state: state["whole"]["midi"]["korg"] == [True, True] and state["whole"]["midi"]["keyboard"]
+    client.until(connected, 20, "both are connected")
+
+    def asks(korg):
+        korg.heard.clear()
+        client.do("korg", ask={"what": "who"})
+        korg.until(lambda heard: (0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7) in heard, "the question what it is")
+        answer = [0xF0, 0x7E, 0x00, 0x06, 0x02, 0x42, 0x5E, 0x00, 0x04, 0x00, 0x00, 0x02, 0x01, 0x03, 0xF7]
+        korg.say(*answer)
+        client.until(lambda state: state["whole"]["korg"] and state["whole"]["korg"][-1]["bytes"] == answer, 10, "its answer")
+    asks(korg)
+    korg.heard.clear()
+    client.do("korg", ask={"what": "choose", "channel": 4, "high": 121, "low": 5, "program": 24})
+    korg.until(lambda heard: heard == [(0xB3, 0, 121), (0xB3, 32, 5), (0xC3, 24)], "a sound")
+
+    # The keyboard plays an A, and a track records it.
+    client.do("create", name="keyboard", client="", rate=RATE, tempo=120, beats=4)
+    client.do("keys", keys={**client.whole()["keys"], "sound": 11, "own": None, "split": None})
+    client.do("add_track", name="keys")
+    client.do("track", track=1, name="keys", inputs=[100, 101], armed=True, monitor=False)
+    client.until(lambda state: (state["whole"]["card"] or {}).get("rate") == RATE, 10, "the card")
+    client.do("record", **{"from": 0})
+    client.until(lambda state: state["now"]["recording"] and state["now"]["position"] > RATE // 2, 20, "recording")
+    keyboard.say(0x90, 69, 100)
+    time.sleep(1)
+    keyboard.say(0x80, 69, 0)
+    time.sleep(0.5)
+    client.do("stop")
+    client.until(lambda state: not state["now"]["recording"] and client.project()["tracks"][0]["takes"], 20, "the take")
+    client.do("export", stems=False, format="wav", peak=None)
+    done = client.until(lambda state: state["exports"] and state["exports"][-1]["state"] == "done" and state["exports"][-1], 60, "the export")
+    samples, _ = left_side(client.ask("GET", f"/api/exports/{quote(done['files'][0])}"))
+    first = next(at for at, sample in enumerate(samples) if abs(sample) > 0.02)
+    tone = samples[first + 4800:first + 4800 + RATE // 2]
+    key = max(range(57, 81), key=lambda key: share(tone, RATE, 440 * 2 ** ((key - 69) / 12)))
+    assert key == 69, f"the A is key 69, and not {key}"
+
+    # Twenty-four ticks in a beat, from the start of the song and from the middle of it.
+    client.do("wires", wires={**wires, "clock": True})
+    counted = []
+    for start, begins in ((0, [(0xFA,)]), (RATE * 3, [(0xF2, 24, 0), (0xFB,)])):
+        korg.heard.clear()
+        client.do("play", **{"from": start})
+        client.until(lambda state: state["now"]["position"] > start + 4 * RATE, 30, "four seconds")
+        client.do("stop")
+        heard = korg.until(lambda heard: heard[-1:] == [(0xFC,)] and heard, "the end")
+        heard = heard[1:] if heard[0] == (0xFC,) else heard
+        ticks = heard.count((0xF8,))
+        assert [one for one in heard if one != (0xF8,)] == [*begins, (0xFC,)] and heard[:len(begins)] == begins, heard[:4]
+        counted.append(ticks)
+        assert 4 * 48 - 2 <= ticks <= 4 * 48 + 48, f"{ticks} ticks in a little more than four seconds"
+
+    # When it is connected while the song plays, it goes on from there.
+    korg.heard.clear()
+    client.do("play", **{"from": 0})
+    korg.until(lambda heard: heard.count((0xF8,)) > 48, "a beat or two")
+    client.do("wires", wires={**wires, "clock": True, "korg_out": None})
+    korg.until(lambda heard: heard[-1:] == [(0xFC,)], "that it goes on alone")
+    korg.heard.clear()
+    client.do("wires", wires={**wires, "clock": True})
+    korg.until(lambda heard: [message[0] for message in heard[:3]] == [0xF2, 0xFB, 0xF8] and heard[0][1] >= 8, "the place in the song")
+    client.do("stop")
+
+    # It is pulled out and is back again, without anybody choosing it anew.
+    device = computer.shell("basename $(readlink -f /sys/class/sound/card$(readlink /proc/asound/VirMIDI | tr -dc 0-9)/device)")
+    computer.shell("killall nc")    # the kernel waits until nobody uses it
+    computer.shell(f"echo {device} > /sys/bus/platform/drivers/snd_virmidi/unbind")
+    client.until(lambda state: state["whole"]["midi"]["korg"] == [False, False] and not state["whole"]["midi"]["inputs"], 20, "the loss of the KORG")
+    try:
+        client.do("korg", ask={"what": "who"})
+        client.until(lambda state: "no_korg" in str(state["whole"]["notes"]), 5, "that there is no KORG")
+    except Refused as error:
+        assert error.code == "no_korg", error
+    computer.shell(f"echo {device} > /sys/bus/platform/drivers/snd_virmidi/bind")
+    client.until(connected, 20, "the KORG again")
+    asks(Plug(computer, KORG))
+    client.do("wires", wires={"keyboard": None, "channel": None, "korg_in": None, "korg_out": None, "clock": False})
+    return f"{here} and {there}, {counted} ticks in four seconds"
+
+
 def main():
     program, folder = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
     computer, began = Computer(folder, program), time.monotonic()
@@ -255,7 +402,7 @@ def main():
         assert not any(word in card for card in cards for word in ("plug", "null", "default", "dmix", "surround")), "only cards that exist"
         assert (cards[BUILT_IN]["inputs"], cards[BUILT_IN]["outputs"]) == (2, 2), "as many channels as the card has"
 
-        for check in (records_in_place, measures, stumbles, sets_levels, is_pulled_out):
+        for check in (records_in_place, measures, stumbles, sets_levels, speaks_midi, is_pulled_out):
             for _ in range(sys.argv[3:].count(check.__name__) if sys.argv[3:] else 1):
                 began = time.monotonic()
                 print(f"{check.__name__}: {check(client, computer)} ({time.monotonic() - began:.0f} seconds)", flush=True)

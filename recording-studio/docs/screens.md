@@ -50,6 +50,7 @@ On a phone the rail becomes a row on top, and the panels stand one below the oth
 | --- | --- |
 | Space | play and stop |
 | R | record |
+| P | pause the recording, and go on |
 | Home | to the beginning |
 | S, Delete | split the clip, remove it |
 | Ctrl Z, Ctrl Shift Z | undo, redo |

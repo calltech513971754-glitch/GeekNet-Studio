@@ -171,6 +171,7 @@ pub enum Act {
     Desk { desk: Desk },
     Play { from: i64 },
     Record { from: i64 },
+    Pause,
     Stop,
     // the sound card
     Cards,
@@ -228,7 +229,7 @@ impl Act {
         use Act::*;
         !matches!(
             self,
-            Turn { .. } | Play { .. } | Record { .. } | Stop | Desk { .. } | Cards | Card { .. } | Level { .. } | Phones { .. } | PhonesVolume { .. } | Measure { .. } | Keys { .. } | Wires { .. } | Korg { .. }
+            Turn { .. } | Play { .. } | Record { .. } | Pause | Stop | Desk { .. } | Cards | Card { .. } | Level { .. } | Phones { .. } | PhonesVolume { .. } | Measure { .. } | Keys { .. } | Wires { .. } | Korg { .. }
                 | KeepStyle { .. } | RemoveStyle { .. } | CancelExport | RemoveExport { .. } | PlugAgain { .. } | LookForPlugs
         )
     }
@@ -250,7 +251,7 @@ impl Act {
 
     pub fn role(&self) -> Role {
         match self {
-            Act::Play { .. } | Act::Record { .. } | Act::Stop | Act::Desk { .. } | Act::Open { .. } | Act::Keys { .. } | Act::KeepStyle { .. } => Role::Musician,
+            Act::Play { .. } | Act::Record { .. } | Act::Pause | Act::Stop | Act::Desk { .. } | Act::Open { .. } | Act::Keys { .. } | Act::KeepStyle { .. } => Role::Musician,
             Act::Cue { .. } | Act::PhonesVolume { .. } => Role::Musician, // a singer sets what is in the singer's own ears
             Act::Discard { .. } | Act::Card { .. } => Role::Admin,
             _ => Role::Engineer,
@@ -283,6 +284,7 @@ struct Current {
     /// What the last change was about, so that dragging a fader is one step.
     last: Option<(String, Instant)>,
     dirty: bool,
+    paused: Option<i64>, // the recording goes on from here
 }
 
 impl Current {
@@ -309,6 +311,7 @@ pub struct Studio {
     card: Value,
     now: Value,
     journal: Option<Journal>,
+    pausing: bool, // the recording that ends now goes on later
     notes: VecDeque<Value>,
     noted: u64,
     midi: Value,
@@ -480,6 +483,7 @@ impl Studio {
             card: Value::Null,
             now: json!({"card": false}),
             journal: None,
+            pausing: false,
             notes: VecDeque::new(),
             noted: 0,
             midi: Value::Null,
@@ -528,7 +532,7 @@ impl Studio {
         let mut state = json!({"version": self.version, "now": self.now, "computer": self.computer, "recording": self.busy(), "exports": self.exports, "packing": self.packing, "looking": self.looking});
         if seen != self.version {
             let current = self.current.as_ref().map(|current| {
-                json!({"id": current.id, "project": shown(&current.project), "length": current.project.length(), "undo": current.undo.len(), "redo": current.redo.len()})
+                json!({"id": current.id, "project": shown(&current.project), "length": current.project.length(), "undo": current.undo.len(), "redo": current.redo.len(), "paused": current.paused})
             });
             state["whole"] = json!({"current": current, "desk": self.desk, "cards": self.cards, "card": self.card, "wanted": {"input": self.settings.input, "output": self.settings.output, "buffer": self.settings.buffer}, "presets": self.settings.presets, "keys": self.settings.keys, "wires": self.settings.wires, "phones": self.settings.phones, "styles": self.settings.styles, "midi": self.midi, "korg": self.korg, "notes": self.notes});
             let plugs: serde_json::Map<String, Value> = self.fittings.iter().map(|(id, fitting)| (id.to_string(), json!({"state": fitting.state, "error": fitting.error, "why": fitting.why, "mono": fitting.mono, "delay": fitting.delay, "knobs": fitting.changed}))).collect();
@@ -860,7 +864,11 @@ impl Studio {
 
     fn recorded(&mut self, said: &Value) {
         let Some(journal) = self.journal.take() else { return };
-        self.finish(journal);
+        let pauses = std::mem::take(&mut self.pausing) && said["error"].is_null();
+        let (added, end) = self.finish(journal);
+        if let Some(current) = &mut self.current {
+            current.paused = (pauses && added > 0).then_some(end);
+        }
         for (what, code) in [("lost", "samples_lost"), ("gaps", "card_gaps")] {
             if said[what].as_u64().unwrap_or(0) > 0 {
                 self.note(code, said[what].clone());
@@ -871,9 +879,10 @@ impl Studio {
         }
     }
 
-    /// Makes a recording part of the project: after it ended, or after it was cut off.
-    fn finish(&mut self, journal: Journal) -> usize {
-        let Some(current) = &mut self.current else { return 0 };
+    /// Makes a recording part of the project: after it ended, or after it was cut off. Gives back how many takes there
+    /// are, and where the shortest of them ends.
+    fn finish(&mut self, journal: Journal) -> (usize, i64) {
+        let Some(current) = &mut self.current else { return (0, 0) };
         let audio = current.audio();
         let frames: Vec<u64> = journal.reels.iter().map(|(_, file)| Reader::open(&audio.join(file)).map_or(0, |reader| reader.frames)).collect();
         let before = current.project.clone();
@@ -897,7 +906,8 @@ impl Studio {
         }
         self.version += 1;
         self.song();
-        added
+        let ahead = |index| journal.ahead.as_ref().and_then(|ahead| ahead.get(index)).copied().unwrap_or(0);
+        (added, frames.iter().enumerate().map(|(index, frames)| journal.from + ahead(index) + *frames as i64).min().unwrap_or(0))
     }
 
     /// Finds a recording that was cut off by a crash or a power cut.
@@ -923,7 +933,7 @@ impl Studio {
             let _ = repair(&current.audio().join(file));
         }
         let placed = journal.ahead.is_some();
-        let added = self.finish(journal);
+        let (added, _) = self.finish(journal);
         if added > 0 {
             self.note(if placed { "recovered" } else { "recovered_unplaced" }, json!(added));
         }
@@ -1409,7 +1419,18 @@ impl Studio {
                 self.tell(&Ask::Play { from: from.clamp(0, 1 << 40), counted: 0, around, until: None, reels: vec![] });
             }
             Act::Record { from } => self.record(from.clamp(0, 1 << 40))?,
-            Act::Stop => self.tell(&Ask::Stop),
+            Act::Pause => {
+                // A loop begins anew by itself, so there it only stops.
+                self.pausing = self.journal.as_ref().is_some_and(|journal| journal.around.is_none());
+                self.tell(&Ask::Stop);
+            }
+            Act::Stop => {
+                self.pausing = false;
+                if let Some(current) = &mut self.current && self.now["playing"] != true && current.paused.take().is_some() {
+                    self.version += 1;
+                }
+                self.tell(&Ask::Stop);
+            }
 
             Act::Cards => self.tell(&Ask::Cards),
             Act::Card { input, output, buffer } => {
@@ -1528,7 +1549,7 @@ impl Studio {
         let rate = project.rate;
         tidy(&folder, &project);
         private_folder(&folder.join(PLUGS)).map_err(|_| "disk")?; // one that was made before has none
-        self.current = Some(Current { id: id.into(), folder, project, undo: vec![], redo: vec![], last: None, dirty: false });
+        self.current = Some(Current { id: id.into(), folder, project, undo: vec![], redo: vec![], last: None, dirty: false, paused: None });
         self.desk = Desk { click: self.desk.click, click_volume: self.desk.click_volume, count_in: self.desk.count_in, ..Desk::default() };
         self.version += 1;
         self.recover();
@@ -1586,7 +1607,9 @@ impl Studio {
         }
         let bar = (project.rate as f64 * 60.0 / project.tempo * project.beats as f64).round() as i64;
         let region = self.desk.around.filter(|_| self.desk.looped || self.desk.punch);
-        let counted = region.map_or(from, |(start, _)| start);
+        // After a pause it goes on in the middle of the part that is recorded again.
+        let goes_on = current.paused == Some(from) && !self.desk.looped && region.is_some_and(|(start, end)| (start..end).contains(&from));
+        let counted = region.filter(|_| !goes_on).map_or(from, |(start, _)| start);
         let journal = Journal {
             reels: kept,
             rate: project.rate,
@@ -1600,7 +1623,7 @@ impl Studio {
         current.save()?;
         write_json(&current.folder.join("recording.json"), &journal).map_err(|_| "disk")?;
         let ask = Ask::Play { from: journal.from, counted, around: journal.around, until: journal.until, reels };
-        self.journal = Some(journal);
+        (self.journal, self.pausing, current.paused) = (Some(journal), false, None);
         self.version += 1;
         self.tell(&ask);
         Ok(())

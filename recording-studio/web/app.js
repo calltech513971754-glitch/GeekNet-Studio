@@ -296,7 +296,11 @@ async function load() {
   loading ??= (async () => {
     const state = await ask(`state?seen=${whole?.version ?? 0}`);
     [computer, exporting, recording, now, packing, looking] = [state.computer, state.exports, state.recording, state.now, state.packing, state.looking];
-    if (state.whole) whole = { ...state.whole, version: state.version };
+    if (state.whole) {
+      const before = whole?.current?.paused ?? null;
+      whole = { ...state.whole, version: state.version };
+      if (paused() !== null && paused() !== before) cursor = paused();
+    }
   })().finally(() => { loading = null; });
   return loading;
 }
@@ -425,11 +429,11 @@ function notices() {
 function facts() {
   const fact = (name, content) => h("div", {}, h("dt", {}, t(name)), h("dd", {}, content));
   const moving = (pick) => { const text = ltr(""); return follow(text, () => { const words = pick(); if (text.textContent !== words) text.textContent = words; }); };
-  return part("dl", "facts", () => [whole.card, project()?.rate, project()?.tempo, project()?.name, recording, now.playing, Math.round((computer?.free ?? 0) / 1e8)], () => {
+  return part("dl", "facts", () => [whole.card, project()?.rate, project()?.tempo, project()?.name, recording, paused(), now.playing, Math.round((computer?.free ?? 0) / 1e8)], () => {
     const rate = project()?.rate ?? 48000, armed = Math.max(1, project()?.tracks.filter((track) => track.armed).length ?? 1);
     const left = computer?.free ? computer.free / (rate * 3 * armed) / 3600 : null;
     return [
-      fact("fact_state", h("span", { className: `lamp ${recording ? "record" : now.playing ? "good" : whole.card ? "good" : "wait"}` }, t(recording ? "state_recording" : now.playing ? "state_playing" : whole.card ? "state_ready" : "state_no_card"))),
+      fact("fact_state", h("span", { className: `lamp ${recording ? "record" : now.playing ? "good" : whole.card && paused() === null ? "good" : "wait"}` }, t(recording ? "state_recording" : now.playing ? "state_playing" : !whole.card ? "state_no_card" : paused() !== null ? "state_paused" : "state_ready"))),
       project() && fact("fact_time", moving(() => duration((now.position ?? 0) > 0 ? now.position / rate : 0))),
       project() && fact("fact_tempo", ltr(`${project().tempo} BPM`)),
       fact("fact_disk", computer?.free ? [ltr(size(computer.free)), h("span", { className: "muted" }, ` · ${t("hours_left", left > 99 ? "99+" : left.toFixed(1))}`)] : "—"),

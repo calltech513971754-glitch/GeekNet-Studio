@@ -4,11 +4,14 @@
 //! Only ordinary, documented messages are sent: choosing a sound or a style, asking what the instrument is, and
 //! the clock. Nothing that changes what is stored in an instrument.
 
+use crate::card;
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
+use rtrb::Consumer;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::*};
-use std::sync::mpsc::Sender;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,14 +35,8 @@ impl Wish {
     }
 }
 
-/// What the clock has to know of the music.
-#[derive(Default)]
-pub struct Beat {
-    pub playing: AtomicBool,
-    pub position: AtomicI64,
-    pub frames: AtomicU64, // in one beat, times a thousand
-    pub rate: AtomicU64,
-}
+/// When a tick is due, by the clock of the sound cards, and its number in the song. None: the music stopped.
+pub type Tick = (u64, Option<i64>);
 
 type Out = Arc<Mutex<Option<(String, MidiOutputConnection)>>>;
 
@@ -51,6 +48,7 @@ pub struct Wires {
     known: [Vec<String>; 2],
     looked: Option<Instant>,
     clock: Arc<AtomicBool>,
+    cards: Sender<Consumer<Tick>>,
 }
 
 /// The name without the numbers that ALSA gives anew every time.
@@ -62,11 +60,16 @@ fn plain(name: &str) -> String {
 }
 
 impl Wires {
-    pub fn new(heard: Sender<(String, Vec<u8>)>, beat: Arc<Beat>) -> Self {
+    pub fn new(heard: Sender<(String, Vec<u8>)>) -> Self {
         let (out, clock) = (Out::default(), Arc::new(AtomicBool::new(false)));
-        let (to, on) = (out.clone(), clock.clone());
-        std::thread::spawn(move || keep_time(to, on, beat));
-        Wires { wish: Wish::default(), heard, ins: vec![], out, known: Default::default(), looked: None, clock }
+        let (to, on, (cards, next)) = (out.clone(), clock.clone(), channel());
+        std::thread::spawn(move || keep_time(to, on, next));
+        Wires { wish: Wish::default(), heard, ins: vec![], out, known: Default::default(), looked: None, clock, cards }
+    }
+
+    /// Another sound card was opened, and the ticks come from it.
+    pub fn follow(&self, ticks: Consumer<Tick>) {
+        let _ = self.cards.send(ticks);
     }
 
     pub fn wish(&mut self, wish: Wish) {
@@ -117,7 +120,10 @@ impl Wires {
             }
         }
         if let Ok(mut out) = self.out.lock() {
-            if out.as_ref().is_some_and(|(name, _)| !known[1].contains(name) || self.wish.korg_out.as_ref() != Some(name)) {
+            if let Some((name, connection)) = out.as_mut() && (!known[1].contains(name) || self.wish.korg_out.as_ref() != Some(name)) {
+                if self.clock.load(Relaxed) {
+                    let _ = connection.send(&[0xFC]); // it would wait for the next tick
+                }
                 *out = None;
             }
             if out.is_none() && let (Some(name), Some(midi)) = (&self.wish.korg_out, outs) {
@@ -148,58 +154,87 @@ impl Wires {
     }
 }
 
-/// Twenty-four times in a beat, while the song plays. The place that the sound card tells moves in steps, so a
-/// clock of its own runs evenly and is only pulled gently towards it.
-fn keep_time(out: Out, on: Arc<AtomicBool>, beat: Arc<Beat>) {
-    let mut running: Option<(Instant, f64, i64)> = None; // a moment, the beat that it was, and the last tick sent
-    let send = |bytes: &[u8]| {
-        if let Ok(mut out) = out.lock() && let Some((_, connection)) = out.as_mut() {
-            let _ = connection.send(bytes);
+/// What the KORG is told of the music: where a song begins or jumps to, in sixteenths, and every tick from there on.
+#[derive(Default)]
+struct Baton {
+    next: Option<i64>, // the tick that it waits for
+}
+
+impl Baton {
+    /// What is said before a tick that is not the next one. In the middle of a sixteenth it waits for the one after it.
+    fn turn(&mut self, tick: i64) -> Vec<Vec<u8>> {
+        let mut says = vec![];
+        if let Some(next) = self.next.take() {
+            if (1..=6).contains(&(tick - next)) {
+                // They were lost together with some sound. The KORG gets them now, all at once.
+                self.next = Some(tick);
+                return vec![vec![0xF8]; (tick - next) as usize];
+            }
+            says.push(vec![0xFC]);
         }
-    };
+        if tick % 6 == 0 {
+            match (tick / 6).min(0x3FFF) {
+                0 => says.push(vec![0xFA]),
+                place => says.extend([vec![0xF2, (place & 0x7F) as u8, (place >> 7) as u8], vec![0xFB]]),
+            }
+            self.next = Some(tick);
+        }
+        says
+    }
+}
+
+/// Sends the ticks when they are due. The sound card's thread counts them, so they are as even as the music, and the
+/// KORG plays together with what is heard, however long the buffer is.
+fn keep_time(out: Out, on: Arc<AtomicBool>, cards: Receiver<Consumer<Tick>>) {
+    #[cfg(target_os = "linux")]
+    crate::linux::come_first(60);
+    let (mut ticks, mut waiting, mut baton, mut ready) = (None::<Consumer<Tick>>, VecDeque::new(), Baton::default(), 0);
+    // Gives back whether there is a KORG that hears it.
+    let send = |bytes: &[u8]| out.lock().is_ok_and(|mut out| out.as_mut().is_some_and(|(_, connection)| connection.send(bytes).is_ok()));
     loop {
-        if !on.load(Relaxed) || !beat.playing.load(Acquire) {
-            if running.take().is_some() {
-                send(&[0xFC]);
-            }
-            std::thread::sleep(Duration::from_millis(if on.load(Relaxed) { 2 } else { 100 }));
-            continue;
+        let (wanted, card) = (on.load(Relaxed), cards.try_recv().ok());
+        let closed = card.is_some() || ticks.as_ref().is_some_and(Consumer::is_abandoned);
+        let mut stops = closed || !wanted;
+        if closed {
+            ticks = card;
         }
-        let (frames, rate) = (beat.frames.load(Relaxed) as f64 / 1000.0, beat.rate.load(Relaxed) as f64);
-        if frames <= 0.0 || rate <= 0.0 {
-            std::thread::sleep(Duration::from_millis(10));
-            continue;
+        if stops {
+            waiting.clear();
         }
-        let told = beat.position.load(Acquire) as f64 / frames;
-        let now = Instant::now();
-        if told >= 0.0 {
-            let mut fresh = false;
-            let (moment, at, last) = running.get_or_insert_with(|| {
-                fresh = true;
-                (now, told, (told * 24.0).ceil() as i64 - 1)
-            });
-            let guess = *at + now.duration_since(*moment).as_secs_f64() * rate / frames;
-            if fresh || (told - guess).abs() * frames / rate > 0.15 {
-                // The song began, or jumped: the KORG is told the place, in sixteenths, and goes on from there.
-                let sixteenth = (told * 4.0).ceil() as i64;
-                if sixteenth == 0 {
-                    send(&[0xFA]);
-                } else {
-                    let place = sixteenth.min(0x3FFF);
-                    send(&[0xFC]);
-                    send(&[0xF2, (place & 0x7F) as u8, (place >> 7) as u8]);
-                    send(&[0xFB]);
-                }
-                (*moment, *at, *last) = (now, told, sixteenth * 6 - 1);
-            } else {
-                (*moment, *at) = (now, guess + (told - guess) * 0.02);
-                while ((*last + 1) as f64) <= *at * 24.0 {
-                    *last += 1;
-                    send(&[0xF8]);
+        while let Some(Ok((time, tick))) = ticks.as_mut().map(Consumer::pop) {
+            match tick {
+                // A card that tells a wrong time does not hold it up for long.
+                Some(tick) if wanted => waiting.push_back((time.min(card::now() + 1_000_000_000), tick)),
+                Some(_) => {}
+                None => {
+                    waiting.clear();
+                    stops = true;
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(1));
+        if stops && baton.next.take().is_some() {
+            send(&[0xFC]);
+        }
+        while let Some((time, tick)) = waiting.front().copied() {
+            let mut there = true;
+            if baton.next != Some(tick) {
+                there = baton.turn(tick).iter().all(|says| send(says));
+                ready = card::now() + 1_000_000; // it needs a moment before the first tick
+            }
+            if there && baton.next == Some(tick) {
+                if card::now() < time.max(ready) {
+                    break;
+                }
+                there = send(&[0xF8]);
+                baton.next = Some(tick + 1);
+            }
+            if !there {
+                baton.next = None; // when it is plugged in again, it is told the place anew
+            }
+            waiting.pop_front();
+        }
+        let rest = waiting.front().map_or(u64::MAX, |(time, _)| ready.max(*time).saturating_sub(card::now()));
+        std::thread::sleep(if wanted { Duration::from_nanos(rest.min(2_000_000)) } else { Duration::from_millis(100) });
     }
 }
 
@@ -213,5 +248,20 @@ mod tests {
         assert_eq!(plain("Pa4X:Pa4X MIDI 1 131:12"), "Pa4X:Pa4X MIDI 1");
         assert_eq!(plain("KEYBOARD"), "KEYBOARD");
         assert_eq!(plain("Pa 1000"), "Pa 1000");
+    }
+
+    #[test]
+    fn the_korg_is_told_where_the_music_begins() {
+        let mut baton = Baton::default();
+        assert_eq!((baton.turn(0), baton.next), (vec![vec![0xFA]], Some(0)));
+        // Ticks 1 and 2 were lost, and then the song jumped to the middle of a sixteenth.
+        baton.next = Some(1);
+        assert_eq!((baton.turn(3), baton.next), (vec![vec![0xF8], vec![0xF8]], Some(3)));
+        baton.next = Some(4);
+        assert_eq!((baton.turn(301), baton.next), (vec![vec![0xFC]], None));
+        assert_eq!((baton.turn(302), baton.next), (vec![], None));
+        assert_eq!((baton.turn(306), baton.next), (vec![vec![0xF2, 51, 0], vec![0xFB]], Some(306)));
+        assert_eq!(baton.turn(24 * 4 * 100), [vec![0xFC], vec![0xF2, 0x40, 0x0C], vec![0xFB]]);
+        assert_eq!(baton.turn(0), [vec![0xFC], vec![0xFA]]);
     }
 }

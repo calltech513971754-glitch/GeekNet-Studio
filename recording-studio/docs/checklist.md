@@ -1,6 +1,6 @@
 # Master checklist
 
-What the specification asks for, and how it stands on 24 December 2026, version 0.2.0.
+What the specification asks for, and how it stands on 24 December 2026, version 0.2.1.
 
 - **Works**: built, and a test did it from end to end. Where the test ran is in [qa.md](qa.md).
 - **Needs a device**: built, and tested as far as a computer without that device can. It is not called finished before it was tried on the real one.
@@ -24,7 +24,7 @@ What the specification asks for, and how it stands on 24 December 2026, version 
 | A project for each song, with client, date, notes, stage and versions | Works | An album has no level of its own; the search finds songs by name and client |
 | Several tracks at once | Needs a device | Eight inputs for 30 minutes on a card made for tests. Up to 64 inputs and 48 tracks |
 | Each track in its own file, the original always kept | Works | |
-| Pause and go on | In part | Stop, and record again from the same place. That makes a new take |
+| Pause and go on | Works | One button. It goes on from the last sample, also in the middle of a part that is sung again, and meanwhile everything can be heard and edited. In a loop it only stops |
 | Solo, mute, arm, count-in, metronome | Works | |
 | Loop recording, takes, choosing the best parts, only a marked part again | Works | |
 | Waveform and timeline; split, move, trim, fade without changing the recording | Works | |
@@ -54,8 +54,8 @@ What the specification asks for, and how it stands on 24 December 2026, version 
 
 | | State | Note |
 | --- | --- | --- |
-| Finding the instrument, asking for model and firmware | Needs a device | With the standard identity request |
-| Notes, controllers, program change, clock, start and stop | Needs a device | |
+| Finding the instrument, asking for model and firmware | Needs a device | With the standard identity request. A program that played the KORG answered it, through the MIDI plugs of Linux itself |
+| Notes, controllers, program change, clock, start and stop | Needs a device | They went through the same plugs, also after these were pulled out and put back. Every tick of the clock leaves when its beat is heard |
 | Models and what fits together | Works | 26 models. All are marked "not tested" until one was. See [compatibility.md](compatibility.md) |
 | Backup of the user data | Works | As SET folders or a ZIP from the USB stick, with a checksum for every file |
 | Seeing which files will change; adding apart from replacing; confirming; going back | Works | On the files. Loading into the KORG is done on its own screen |
@@ -70,7 +70,7 @@ What the specification asks for, and how it stands on 24 December 2026, version 
 | Rhythm to MIDI and back, in KORG's form for Import SMF | Needs a device | It comes back here as it was. No KORG has loaded one yet |
 | SET manager: keep, compare, build from chosen banks | Needs a device | With files made for tests. No real SET has been here yet |
 | KST of the Pa5X | In part | Kept and unpacked as a backup. Building one is left to KORG's own tool |
-| Library of sounds and styles with search, style, tempo, maqam, model, size and licence | Works | Sound, MIDI and KORG files up to 4 GB. A sound goes into the open song, a MIDI file becomes a rhythm |
+| Library of sounds and styles with search, number, style, tempo, maqam, model, size and licence | Works | Sound, MIDI and KORG files up to 4 GB. A number is never given twice. A sound goes into the open song, a MIDI file becomes a rhythm |
 | Listening to files | Works | On the device that shows the page |
 | Editing samples: start and end, loop points, fades, normalizing, pitch | Works | The studio finds the pitch and a place where the loop is not heard. The original stays |
 | Instruments and drum kits of one's own from the library | Works | Asked for besides the specification. With the maqams and quarter tones, and the band plays the kit |
@@ -90,7 +90,7 @@ What the specification asks for, and how it stands on 24 December 2026, version 
 | --- | --- | --- |
 | Local, without a cloud and without a paid Apple account | Works | |
 | Engine apart from the pages; no recording through the browser | Works | |
-| Ubuntu, with ALSA | Needs a device | Recorded through a virtual cable of the kernel, at most 4 frames away |
+| Ubuntu, with ALSA | Needs a device | Recorded through a virtual cable of the kernel, at most 4 frames away. Why not JACK or PipeWire is in [architecture.md](architecture.md) |
 | Mac with Core Audio and Core MIDI | Needs a device | The application is released only after all tests have passed on a Mac of GitHub, with the test card. Until now that was an Intel Mac; for Apple silicon it is built and was never run. No person has opened it yet |
 | Windows with WASAPI | In part | The code is checked for Windows. There is no installer. ASIO is not built |
 | Gaps, buffers, latency | Works | |

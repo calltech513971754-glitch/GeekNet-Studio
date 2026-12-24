@@ -49,7 +49,20 @@ A disk that stops for up to ten seconds costs nothing. After that the missing pa
 
 **When a card loses frames**, its own clock tells how many. They become silence in the recording, and the song skips the same time, because the singer did not stand still. A card that runs empty can also throw away sound that it had been given already. That part was never heard, so the music waits for as long, and what follows stays with the voice.
 
+**The clock for a KORG** has 24 ticks in a beat. The output call counts them and says for each when it will be heard, and a thread of its own sends it at that moment. So the KORG plays together with what is heard, however long the buffer is. Where a song begins, jumps or goes around, the KORG is told the place first.
+
 **On Linux** the program asks ALSA what each card can really do, puts both directions on one clock (cpal counts each from its own start), runs the two threads with real-time priority and keeps the engine's memory from being swapped out. When no one has chosen a card, a card that was plugged in and has both inputs and outputs comes first, and the loudspeakers of a screen last.
+
+### Which way to the card
+
+| | Choice | Why |
+| --- | --- | --- |
+| Linux: ALSA | Used | It is a part of the kernel, tells what the card can really do, and nothing stands between it and the program. One program has the card at a time |
+| Linux: PipeWire | Not used | Good for a desktop on which several programs share a card. On Ubuntu it runs for a person who has signed in, and the studio's computer has no desktop and nobody signed in |
+| Linux: JACK | Not used | Connects programs with each other. It would be another service that has to be set up and that holds the card, and the studio runs its plug-ins by itself |
+| Mac: Core Audio | Used | The only way to a card there |
+| Windows: WASAPI | Checked, not tried | In every Windows, without a driver. The card is shared, so its rate is the one that is chosen in Windows |
+| Windows: ASIO | Not built | Shorter latency and all the inputs of larger cards. Its licence is an agreement with Steinberg or, [since October 2025](https://rekkerd.org/new-asio-open-source-license-paves-way-for-obs-partnership/), GPL 3 for the whole program. That is for the owner to decide |
 
 ## The mixer
 
@@ -91,7 +104,7 @@ A folder for each song holds `project.json`, the takes (`T<track>-<number>.wav`,
 
 ## The library
 
-A folder with the files as they came, and `list.json` with what people know about each: name, kind, style, tempo, maqam, model, licence, source. A tempo that stands in the name of a file is taken from there; nothing else is guessed. The same file is not kept twice. What is removed stays in a folder of its own.
+A folder with the files as they came, and `list.json` with what people know about each: name, kind, style, tempo, maqam, model, licence, source. A tempo that stands in the name of a file is taken from there; nothing else is guessed. The same file is not kept twice. What is removed stays in a folder of its own. The numbers of the files are in `numbers.json`, also those of files that were removed. An older version would lose them if they were in the list.
 
 A sound can be shaped: start and end, loop, fades, level and pitch. What comes out is saved as a new sound, and the one that it was made of stays as it came. For the loop the studio looks for two places whose surroundings are alike, and blends one into the other.
 

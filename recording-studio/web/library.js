@@ -40,7 +40,7 @@ function libraryPage() {
 
 /** What is compared when a column is sorted: words by the alphabet, and what is not known goes last. */
 const COLUMNS = {
-  name: (item) => item.about.name, kind: (item) => wordOr("kind", item.about.kind), category: (item) => item.about.category && t(`category_${item.about.category}`), tempo: (item) => item.about.tempo,
+  number: (item) => item.number, name: (item) => item.about.name, kind: (item) => wordOr("kind", item.about.kind), category: (item) => item.about.category && t(`category_${item.about.category}`), tempo: (item) => item.about.tempo,
   maqam: (item) => item.about.maqam && t(`scale_${item.about.maqam}`), model: (item) => item.about.model && modelName(item.about.model), license: (item) => item.about.license && t(`license_${item.about.license}`), size: (item) => item.size, added: (item) => item.added,
 };
 function libraryTable() {
@@ -48,8 +48,8 @@ function libraryTable() {
   const may = is("engineer");
   if (!library.items.length) return h("div", { className: "card" }, h("p", {}, t("library_empty")), may && h("p", { className: "muted" }, t("library_files")));
   const words = librarySearch.text.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const found = library.items.filter(({ about, file, kind }) => ["category", "kind", "maqam"].every((name) => !librarySearch[name] || about[name] === librarySearch[name])
-    && words.every((word) => `${about.name} ${file} ${kind} ${about.tempo ?? ""} ${about.source} ${about.note} ${about.model && modelName(about.model)} ${about.maqam && t(`scale_${about.maqam}`)} ${about.category && t(`category_${about.category}`)}`.toLowerCase().includes(word)));
+  const found = library.items.filter(({ number, about, file, kind }) => ["category", "kind", "maqam"].every((name) => !librarySearch[name] || about[name] === librarySearch[name])
+    && words.every((word) => /^#\d+$/.test(word) ? number === Number(word.slice(1)) : `${about.name} ${file} ${kind} ${about.tempo ?? ""} ${about.source} ${about.note} ${about.model && modelName(about.model)} ${about.maqam && t(`scale_${about.maqam}`)} ${about.category && t(`category_${about.category}`)}`.toLowerCase().includes(word)));
   const value = COLUMNS[librarySort.by], turn = librarySort.down ? -1 : 1;
   found.sort((one, two) => {
     const [a, b] = [value(one), value(two)], [none, other] = [a, b].map((it) => it === "" || it === null || it === undefined);
@@ -70,7 +70,7 @@ function libraryRow(item, may) {
   const brief = [wordOr("kind", about.kind), about.category && t(`category_${about.category}`), about.tempo && ltr(`${about.tempo} BPM`), about.maqam && t(`scale_${about.maqam}`)].filter(Boolean).flatMap((it, index) => index ? [" · ", it] : [it]);
   return h("tr", { className: heard ? "now" : "" },
     h("td", {}, sound && small(heard ? "stop" : "play", t(heard ? "library_stop" : "library_play", about.name), () => hear(item), "small")),
-    h("td", { className: "name" }, h("b", {}, h("bdi", {}, about.name)), h("span", { className: "muted" }, ltr([item.kind.toUpperCase(), item.seconds && duration(item.seconds)].filter(Boolean).join(" · ")), item.marks?.pitch && [" · ", h("bdi", {}, keyName(Math.round(item.marks.pitch / 100)))], item.marks?.around && [" · ", t("sample_round")]), about.note && h("span", { className: "muted" }, h("bdi", {}, about.note)), h("span", { className: "brief" }, brief)),
+    h("td", { className: "size" }, item.number), h("td", { className: "name" }, h("b", {}, h("bdi", {}, about.name)), h("span", { className: "muted" }, ltr([item.kind.toUpperCase(), item.seconds && duration(item.seconds)].filter(Boolean).join(" · ")), item.marks?.pitch && [" · ", h("bdi", {}, keyName(Math.round(item.marks.pitch / 100)))], item.marks?.around && [" · ", t("sample_round")]), about.note && h("span", { className: "muted" }, h("bdi", {}, about.note)), h("span", { className: "brief" }, h("span", { className: "number" }, ltr(`#${item.number}`), " · "), brief)),
     h("td", {}, wordOr("kind", about.kind)), h("td", {}, wordOr("category", about.category)), h("td", {}, ltr(about.tempo ?? "—")), h("td", {}, wordOr("scale", about.maqam)), h("td", {}, about.model ? ltr(modelName(about.model)) : "—"),
     h("td", {}, wordOr("license", about.license), about.source && h("span", { className: "muted" }, h("bdi", {}, about.source))), h("td", { className: "size" }, size(item.size)), h("td", {}, date(item.added)),
     h("td", {}, h("div", { className: "row-actions" },

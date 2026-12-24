@@ -12,7 +12,7 @@ use crate::band::{self, Band, Part, Play, Style};
 use crate::card::{self, Faults, Open, Wish};
 use crate::dsp::{BLOCK, Cue, Delay, Mixer, QUIET, Stereo, amplitude};
 use crate::instruments::{Loaded, Own};
-use crate::midi::{self, Beat, Wires};
+use crate::midi::{self, Tick, Wires};
 use crate::model::{MAX_TRACKS, Master, OWN, Strip};
 use crate::plug::{Fit, Fitted};
 use crate::rack::{Patch, Racks};
@@ -512,6 +512,7 @@ struct Speak {
     faults: Arc<Faults>,
     shared: Arc<Shared>,
     stamps: Producer<Stamp>,
+    ticks: Producer<Tick>,
     monitor: Consumer<f32>,
     taken: u64, // frames of the monitor
     ins: usize,
@@ -594,6 +595,7 @@ impl Speak {
                 self.starts = false;
                 self.band.obey(Play::Start(self.part));
             }
+            self.conduct(done, count, time);
             let [mix, cue] = self.block(done, count, now);
             let own = self.own();
             for index in 0..count {
@@ -615,7 +617,9 @@ impl Speak {
         }
         self.clock.index += frames as u64;
         self.shared.out_index.store(self.clock.index, Release);
-        self.shared.playing.store(self.scene.playing, Release);
+        if self.shared.playing.swap(self.scene.playing, AcqRel) && !self.scene.playing {
+            let _ = self.ticks.push((0, None));
+        }
         let (root, kind) = self.band.chord().map_or((15, 0), |(root, kind)| (root as u32, kind as u32));
         self.shared.band.store(self.band.playing as u32 | (self.band.part as u32) << 1 | root << 4 | kind << 8, Relaxed);
         self.shared.beat.store(self.band.beat().to_bits(), Relaxed);
@@ -762,6 +766,21 @@ impl Speak {
             for (place, sample) in self.heard.iter_mut().zip(chunk) {
                 *place = sample;
             }
+        }
+    }
+
+    /// Counts the ticks of the KORG: twenty-four in a beat, each for the moment when its place in the song is heard.
+    fn conduct(&mut self, done: usize, count: usize, time: u64) {
+        let (scene, rate) = (&self.scene, self.clock.rate);
+        if !scene.playing || self.elapsed < 0 {
+            return;
+        }
+        let (place, pace) = (scene.route.place(self.elapsed).0, scene.tempo * 24.0 / 60.0 / rate);
+        let number = |place: i64| (place as f64 * pace - 1e-6).ceil() as i64;
+        let delay = scene.mixer.delay() + scene.whole.as_ref().map_or(0, |patch| patch.delay());
+        for tick in number(place).max(0)..number(place + count as i64) {
+            let frames = (done + delay) as f64 + tick as f64 / pace - place as f64;
+            let _ = self.ticks.push((time + (frames.max(0.0) * 1e9 / rate) as u64, Some(tick)));
         }
     }
 
@@ -1199,7 +1218,7 @@ pub struct Engine {
     loads: (mpsc::Sender<Ready>, mpsc::Receiver<Ready>),
     band: bool, // it goes with what is played now
     wires: Option<Wires>,
-    beat: Arc<Beat>,
+    ticks: Option<Consumer<Tick>>, // of the card that was opened last, until the wires follow them
     racks: Racks,
     placed: Vec<Placed>, // as the card's thread was told last
     refits: bool,        // it is not right any more
@@ -1243,7 +1262,7 @@ impl Engine {
             loads: mpsc::channel(),
             band: false,
             wires: None,
-            beat: Arc::default(),
+            ticks: None,
             racks: Racks::default(),
             placed: vec![None],
             refits: false,
@@ -1462,6 +1481,7 @@ impl Engine {
         let (out_trash, trash_b) = RingBuffer::new(256);
         let (in_stamps, stamps_a) = RingBuffer::new(4096);
         let (out_stamps, stamps_b) = RingBuffer::new(4096);
+        let (to_korg, ticks) = RingBuffer::new(4096);
         self.placed = self.chains(wish.rate, wish.buffer as usize, false);
         let (scene, rate) = (Box::new(self.scene(wish.rate, vec![], false)), wish.rate as f64);
         let (calls, click, phones, talking) = ((faults.clone(), shared.clone()), self.click, self.phones, self.talking);
@@ -1477,6 +1497,7 @@ impl Engine {
                 faults: calls.0,
                 shared: calls.1,
                 stamps: out_stamps,
+                ticks: to_korg,
                 monitor,
                 taken: 0,
                 ins,
@@ -1510,6 +1531,7 @@ impl Engine {
             settings.into_iter().for_each(|tell| speak.obey(tell));
             (Box::new(move |data, time| listen.run(data, time)), Box::new(move |data, time| speak.run(data, time)))
         })?;
+        self.ticks = Some(ticks);
         let (inputs, outputs) = (opened.inputs, opened.outputs);
         (self.say)(json!({"is": "opened", "input": wish.input, "output": wish.output, "rate": wish.rate, "buffer": wish.buffer, "inputs": inputs, "outputs": outputs}));
         self.device = Some(Device { _open: opened, wish, extra, tell, ask, trash: [trash_a, trash_b], stamps: [stamps_a, stamps_b], recent: Default::default(), faults, shared, alive: (0, Instant::now()), inputs });
@@ -1924,18 +1946,18 @@ impl Engine {
         if let (Some(until), Some(device)) = (self.until, &self.device) && device.shared.playing.load(Acquire) && device.shared.position.load(Acquire) >= until {
             self.stop(None);
         }
-        if let Some(event) = self.wires.as_mut().and_then(Wires::tick) {
-            (self.say)(event);
+        if let Some(wires) = &mut self.wires {
+            if let Some(ticks) = self.ticks.take() {
+                wires.follow(ticks);
+            }
+            if let Some(event) = wires.tick() {
+                (self.say)(event);
+            }
         }
         if self.rewind && let Some(device) = &self.device && !device.shared.playing.load(Acquire) {
             device.shared.position.store(0, Release);
             self.rewind = false;
         }
-        let (playing, position, rate) = self.device.as_ref().map_or((false, 0, 0), |device| (device.shared.playing.load(Acquire), device.shared.position.load(Acquire), device.wish.rate));
-        self.beat.position.store(position, Release);
-        self.beat.rate.store(rate as u64, Relaxed);
-        self.beat.frames.store((rate as f64 * 60_000.0 / self.song.tempo) as u64, Relaxed);
-        self.beat.playing.store(playing, Release);
         if self.said.elapsed() >= Duration::from_millis(40) {
             self.said = Instant::now();
             self.now();
@@ -2059,7 +2081,7 @@ pub fn main() {
             failed.store(true, Relaxed);
         }
     }));
-    engine.wires = Some(Wires::new(heard, engine.beat.clone()));
+    engine.wires = Some(Wires::new(heard));
     let mut ticked = Instant::now();
     loop {
         match orders.recv_timeout(Duration::from_millis(5)) {
@@ -2345,6 +2367,42 @@ mod tests {
         let samples = whole(path.to_str().unwrap());
         assert_eq!((samples[999], samples[1000], samples[5999], samples[6000]), (999.0 / 8192.0, 0.0, 0.0, 6000.0 / 8192.0));
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Every tick for the KORG is due when its place in the song is heard: from the beginning, in a loop and after a jump.
+    #[test]
+    fn the_korg_ticks_when_the_beat_is_heard() {
+        let mut bench = Bench::new("ticks", 8.0, 48000, 256);
+        let mut ticks = bench.engine.ticks.take().unwrap();
+        let (line, _) = bench.music(48000, 1);
+        bench.engine.ask(Ask::Song(Song { rate: 48000, tempo: 125.0, tracks: vec![line], ..Song::default() }));
+        let mut taken = |bench: &mut Bench, until: i64| {
+            bench.run_to(until);
+            bench.engine.stop(None);
+            let (mut found, end) = (vec![], Instant::now() + Duration::from_secs(5));
+            while found.last().is_none_or(|(_, tick): &Tick| tick.is_some()) && Instant::now() < end {
+                found.extend(std::iter::from_fn(|| ticks.pop().ok()));
+            }
+            assert_eq!(found.pop(), Some((0, None)));
+            found
+        };
+        // At 125 beats a minute a tick has 960 frames. A recording knows at which frame of the card it began.
+        let path = bench.path("take");
+        bench.engine.play(-9600, 0, None, None, vec![Reel { track: 0, inputs: vec![0], path }]).unwrap();
+        let (began, delay) = (bench.engine.recording.as_ref().unwrap().began.clone(), Mixer::new(48000, &[], Master::default(), 125.0).delay() as u64);
+        let first = taken(&mut bench, 96000);
+        let stamp = *bench.engine.device.as_ref().unwrap().recent[1].back().unwrap();
+        let heard = |place: i64| stamp.1 as f64 + ((began.load(Acquire) as i64 + place + 9600 - stamp.0 as i64) as f64 + delay as f64) * 1e9 / 48000.0;
+        assert!(first.len() > 100 && first.iter().enumerate().all(|(number, (time, tick))| *tick == Some(number as i64) && (*time as f64 - heard(number as i64 * 960)).abs() < 2.0), "{first:?}");
+        // From the middle of a tick, around in two beats.
+        bench.engine.play(24000, i64::MIN, Some((23040, 69120)), None, vec![]).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let around = taken(&mut bench, 0);
+        assert!(around.len() > 100, "{around:?}");
+        for (number, (time, tick)) in around.iter().enumerate() {
+            assert_eq!(*tick, Some(24 + (number as i64 + 1) % 48));
+            assert!((*time as f64 - around[0].0 as f64 - number as f64 * 2e7).abs() < 2.0, "{number}: {around:?}");
+        }
     }
 
     #[test]

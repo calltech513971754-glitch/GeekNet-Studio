@@ -1,6 +1,6 @@
 # QA report
 
-As of 24 December 2026, version 0.2.0.
+As of 24 December 2026, version 0.2.1.
 
 **No real sound card, microphone, KORG or tablet has been tried yet, and no person has opened the application on a Mac.** Everything below ran on computers of GitHub and on a developer's computer without sound. The sound cards were these three:
 
@@ -14,8 +14,8 @@ As of 24 December 2026, version 0.2.0.
 | --- | --- |
 | 1. Several channels for 30 minutes without losing a sample, and the latency | Eight channels, 30 minutes of sound: every sample there. The test card runs faster than time for this, so it says nothing about heat or wear. Latency on the cable: 17 ms with a buffer of 256, 44 ms with 1024 |
 | 2. Tracks in time, record, play, undo, redo, export | A recording lies at most 4 samples (0.1 ms) from where the music was heard, with both buffers and at 44.1 and 48 kHz. Export in WAV, FLAC and MP3, as a mix and as tracks |
-| 3. Crash, full disk, card pulled out, KORG pulled out, bringing a backup back | The program was killed, the engine alone was killed, and the virtual computer was reset, each while recording: the recording was there until its last second. The card was pulled out while recording, 31 times in a row: every time the recording was kept, with the song in its place beside it, and the card worked again when it was back. A full disk stops the recording and says so. A project was put into its encrypted file, removed and brought back: the mix was the same, sample by sample. KORG: only its files |
-| 4. MIDI out and back; the model | A rhythm goes to a MIDI file and comes back the same. The question for the model is sent and its answer is understood, but no instrument has answered yet |
+| 3. Crash, full disk, card pulled out, KORG pulled out, bringing a backup back | The program was killed, the engine alone was killed, and the virtual computer was reset, each while recording: the recording was there until its last second. The card was pulled out while recording, 31 times in a row: every time the recording was kept, with the song in its place beside it, and the card worked again when it was back. A full disk stops the recording and says so. A project was put into its encrypted file, removed and brought back: the mix was the same, sample by sample. A MIDI plug that vanished from the virtual computer and came back was used again, without anybody choosing it anew |
+| 4. MIDI out and back; the model | A rhythm goes to a MIDI file and comes back the same. At two MIDI plugs of a virtual computer a program played the keyboard and the KORG: its notes were recorded at the right pitch, it answered the question for the model, got a sound, and followed the song. No instrument has done so yet |
 | 5. SET and KST | With files that only look like KORG's: backup, comparison, a new set, warnings for other models, factory banks refused |
 | 6. Permissions, uploads, paths, ZIP traps, secrets, network, updates | See [security.md](security.md). An update that works, one that does not and goes back by itself, and one that is refused while recording |
 | 7. Right to left, menus, sizes of the screen, shortcuts, speed, quality of the sound | Every page in three languages at three widths, used with mouse and keyboard. The equalizer, dynamics, reverb and limiter were measured against what they should do. How it sounds to an ear is for the person to say |
@@ -37,11 +37,11 @@ As of 24 December 2026, version 0.2.0.
 
 | | Where | |
 | --- | --- | --- |
-| `cargo test` | Linux | 100 tests of the engine, mixer, keys, tuning, sounds, plug-ins, files, library, KORG sets and sign-in |
+| `cargo test` | Linux | 102 tests of the engine, mixer, keys, tuning, sounds, plug-ins, files, library, KORG sets and sign-in |
 | `cargo test -- --ignored` | Linux | The 30 minutes |
-| `tests/test_*.py` | Linux, and a Mac before its application is released | 56 tests of the whole program through its own address, as people and strangers use it |
+| `tests/test_*.py` | Linux, and a Mac before its application is released | 57 tests of the whole program through its own address, as people and strangers use it |
 | `python3 licenses.py --check` | Linux | The list of licences against what is built in |
-| `tests/soundcard.py` | A small virtual computer with Ubuntu's kernel | The cable at two rates and buffers; measuring; a computer that stands still for 0.4 seconds; the card's own levels; the card pulled out and put back |
+| `tests/soundcard.py` | A small virtual computer with Ubuntu's kernel | The cable at two rates and buffers; measuring; a computer that stands still for 0.4 seconds; the card's own levels; the card pulled out and put back; a keyboard and a KORG at its MIDI plugs |
 | `tests/installation.py` | A computer of GitHub | Installing as a service, updating, going back, falling and starting again, and the plug-ins inside the service |
 | `iso/try.py --recording` | Two empty virtual computers, one with UEFI and one with BIOS | Installing both studios from the disc without a network, recording 30 seconds, a plug-in on the voice, and a power cut while recording |
 | By hand in a browser | Chromium, at 1440, 768 and 360 wide, with a mouse and with a finger | Dragging, cutting, looping, tuning, sounds, instruments, plug-ins, users, KORG, keys, library, a project to its file and back, a lost connection |
@@ -70,6 +70,7 @@ As of 24 December 2026, version 0.2.0.
 - Limiters and other plug-ins that say how late they are only after a while made their track come out late in an export.
 - Plug-ins with choices, such as the kind of a filter, could be set to the first and the last choice only.
 - The licences of the libraries inside the program did not come with it.
+- At the beginning of a song a KORG that follows its tempo was told to go on instead of to start, and its ticks came earlier than the beat by the length of the buffer.
 - On a phone the button for the export lay behind the edge of the screen, and some buttons were too low for a finger.
 
 ## What only a real device can tell

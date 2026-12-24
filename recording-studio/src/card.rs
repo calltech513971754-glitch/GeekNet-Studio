@@ -248,15 +248,39 @@ fn way(id: &str, rate: u32, want: Want) -> Result<(cpal::Device, u16, SampleForm
     Ok((device, channels, format))
 }
 
+/// The clock that tells when something was at the microphone or will be at the headphones, in nanoseconds.
+#[cfg(target_os = "macos")]
+pub fn now() -> u64 {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: it only writes the time to this place. Core Audio counts with the same clock.
+    unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut time) };
+    time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn now() -> u64 {
+    AHEAD.load(Relaxed).wrapping_add(passed())
+}
+
+#[cfg(not(target_os = "macos"))]
+static AHEAD: AtomicU64 = AtomicU64::new(1_000_000_000_000);
+
+#[cfg(not(target_os = "macos"))]
+fn passed() -> u64 {
+    static BEGAN: OnceLock<Instant> = OnceLock::new();
+    BEGAN.get_or_init(Instant::now).elapsed().as_nanos() as u64
+}
+
 /// When something was at the microphone or will be at the headphones, by one clock for both. On Linux cpal counts the
 /// time of each stream from its own beginning, so only the way from the card to this call is taken from it there.
 fn moment(called: cpal::StreamInstant, there: cpal::StreamInstant) -> u64 {
-    if !cfg!(target_os = "linux") {
-        return there.as_nanos() as u64;
+    if cfg!(target_os = "linux") {
+        return (now() as u128 + there.as_nanos() - called.as_nanos()) as u64;
     }
-    static BEGAN: OnceLock<Instant> = OnceLock::new();
-    let now = BEGAN.get_or_init(Instant::now).elapsed().as_nanos() + 1_000_000_000_000;
-    (now + there.as_nanos() - called.as_nanos()) as u64
+    #[cfg(windows)]
+    AHEAD.store((called.as_nanos() as u64).wrapping_sub(passed()), Relaxed);
+    let _ = called;
+    there.as_nanos() as u64
 }
 
 /// The first time that a card calls, its thread is put before everything else. On a Mac and on Windows cpal does it.
@@ -340,7 +364,7 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
     let (rate, size, closing) = (wish.rate as u64, wish.buffer as usize, Arc::new(AtomicBool::new(false)));
     let stop = closing.clone();
     let thread = std::thread::spawn(move || {
-        let (began, base) = (Instant::now(), 1_000_000_000_000u64);
+        let (began, base) = (Instant::now(), now());
         let mut air = std::collections::VecDeque::from(vec![[0f32; 2]; (TEST_OUT + TEST_IN) as usize]);
         let outs = outputs as usize;
         let (mut out, mut taken, mut frame) = (vec![0f32; size * outs], vec![0f32; size * inputs as usize], 0u64);

@@ -384,7 +384,7 @@ table.library :is(th, td) { padding: 6px 10px; vertical-align: middle; white-spa
 table.library td.name { min-width: 13rem; white-space: normal; overflow-wrap: anywhere; }
 table.library td > :is(b, span.muted) { display: block; }
 table.library tr.now { background: var(--selected); }
-table.library .brief { display: none; }
+table.library .brief, table.library .brief .number { display: none; }
 .row-actions { display: flex; justify-content: flex-end; gap: 4px; }
 table.data .size { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; direction: ltr; }
 details { min-width: 0; }
@@ -473,7 +473,8 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
 /* The song and the panel under it share the window: only the tracks move. */
 @media (min-width: 761px) and (min-height: 600px) { .on-song { height: 100vh; height: 100dvh; } .on-song > main { min-height: 0; } }
 @media (max-width: 1000px) {
-  table.library :is(th, td):nth-child(n + 7):nth-child(-n + 10) { display: none; }
+  table.library :is(th, td):nth-child(n + 4):nth-child(-n + 11) { display: none; }
+  table.library .brief { display: block; }
   .settings, .band { grid-template-columns: minmax(0, 1fr); }
   .sections { display: flex; flex-wrap: wrap; }
   .song { grid-template-columns: 13.4rem minmax(0, 1fr); }
@@ -482,13 +483,13 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
 }
 /* On a phone the rail becomes a bar at the top. */
 @media (max-width: 760px) {
-  table.library thead, table.library td:nth-child(n + 3):not(:last-child) { display: none; }
+  table.library thead, table.library td:nth-child(2) { display: none; }
+  table.library .brief .number { display: inline; }
   table.library, table.library tbody { display: block; }
   table.library tr { display: grid; grid-template-columns: auto 1fr; align-items: center; border-bottom: 1px solid var(--hairline); }
   table.library tr:last-child { border-bottom: 0; }
   table.library td { border: 0; }
   table.library td:last-child { grid-column: 1 / -1; padding-top: 0; }
-  table.library .brief { display: block; }
   .studio { padding-inline-start: 0; }
   .rail { position: sticky; inset-block: 0 auto; flex-direction: row; gap: 0; width: 100%; padding: 4px; border-inline-end: 0; border-bottom: 1px solid var(--hairline); overflow-x: auto; }
   .rail .home { display: none; }

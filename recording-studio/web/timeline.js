@@ -735,14 +735,24 @@ async function playOrStop() {
   await act("play", { from: playedFrom });
 }
 async function stopPlaying() {
-  if (now.playing || recording) { cursor = Math.max(0, now.position ?? cursor); await act("stop"); } else putCursor(playedFrom === cursor ? 0 : playedFrom);
+  if (now.playing || recording) { cursor = Math.max(0, now.position ?? cursor); return act("stop"); }
+  if (paused() !== null) await act("stop"); // it does not go on any more
+  putCursor(playedFrom === cursor ? 0 : playedFrom);
 }
+/** Where a recording that was paused goes on. Meanwhile everything can be heard and changed. */
+const paused = () => whole.current?.paused ?? null;
 async function startRecording() {
   if (!project() || !is("musician")) return;
   if (recording) return stopPlaying();
-  playedFrom = cursor;
+  if (paused() === null) playedFrom = cursor;
   if (page !== "song" && page !== "keys") show("song");
-  await act("record", { from: cursor });
+  await act("record", { from: paused() ?? cursor });
+}
+async function pauseRecording() {
+  if (!recording) return paused() !== null && startRecording();
+  if (!is("musician") || whole.desk.looped) return;
+  cursor = Math.max(0, now.position ?? cursor);
+  await act("pause");
 }
 function toStart() { putCursor(whole.desk.around && cursor > whole.desk.around[0] ? whole.desk.around[0] : 0); view.from = Math.max(0, inSeconds(cursor) - 1); drawSong(); }
 function toggleLoop(key) {
@@ -757,13 +767,17 @@ function transport() {
   const clock = follow(h("div", { className: "clock", role: "timer", "aria-label": t("clock") }, time, place), () => {
     if (!project()) return;
     const at = position() ?? 0, text = clockText(at);
-    if (time.textContent !== text) { time.textContent = text; place.textContent = at < 0 ? t("count_in_runs") : t("bar_beat", bars(at)); }
+    if (time.textContent !== text) time.textContent = text;
+    const words = at < 0 ? t("count_in_runs") : paused() !== null && !now.playing && !recording ? t("state_paused") : t("bar_beat", bars(at));
+    if (place.textContent !== words) place.textContent = words;
   });
   const may = is("musician");
-  return part("div", "transport", () => [Boolean(now.playing), recording, whole.desk, project()?.tempo, project()?.beats, me?.role, Boolean(whole.card), Boolean(project()), mayTalk()], () => project() ? [
+  return part("div", "transport", () => [Boolean(now.playing), recording, paused(), whole.desk, project()?.tempo, project()?.beats, me?.role, Boolean(whole.card), Boolean(project()), mayTalk()], () => project() ? [
     h("div", { className: "group" }, small("start", t("to_start"), toStart, "", { disabled: recording }), small("stop", t("stop"), stopPlaying, "", { disabled: !may }),
-      small("play", t("play"), playOrStop, "", { "aria-pressed": String(Boolean(now.playing) && !recording), disabled: !may || recording || !whole.card }),
-      small("record", t(recording ? "record_stop" : "record"), startRecording, "record", { "aria-pressed": String(recording), disabled: !may || !whole.card })),
+      recording ? small("pause", t("pause"), pauseRecording, "", { disabled: !may || whole.desk.looped })
+        : small("play", t("play"), playOrStop, "", { "aria-pressed": String(Boolean(now.playing)), disabled: !may || !whole.card }),
+      paused() !== null && !recording ? button(t("record_on"), startRecording, "record", { symbol: "record", disabled: !may || !whole.card })
+        : small("record", t(recording ? "record_stop" : "record"), startRecording, "record", { "aria-pressed": String(recording), disabled: !may || !whole.card })),
     clock,
     h("div", { className: "group" }, small("loop", t("loop"), () => toggleLoop("looped"), "", { "aria-pressed": String(whole.desk.looped), disabled: !may || recording }), small("punch", t("punch"), () => toggleLoop("punch"), "", { "aria-pressed": String(whole.desk.punch), disabled: !may || recording }),
       small("click", t("click"), () => setDesk({ click: !whole.desk.click }), "", { "aria-pressed": String(whole.desk.click), disabled: !may || recording })),
@@ -816,7 +830,7 @@ function tempoDialog() {
 
 // ---------------------------------------------------------------- the keyboard of the computer
 
-const SHORTCUTS = [["Space", "play"], ["R", "record"], ["Home", "to_start"], ["S", "split"], ["Delete", "clip_remove"], ["Ctrl + Z", "undo"], ["Ctrl + Shift + Z", "redo"], ["L", "loop"], ["C", "click"], ["T", "talk_hold"], ["+ −", "zoom_in"], ["← →", "shortcut_arrows"], ["↑ ↓", "shortcut_pitch"], ["Alt", "shortcut_alt"]];
+const SHORTCUTS = [["Space", "play"], ["R", "record"], ["P", "pause"], ["Home", "to_start"], ["S", "split"], ["Delete", "clip_remove"], ["Ctrl + Z", "undo"], ["Ctrl + Shift + Z", "redo"], ["L", "loop"], ["C", "click"], ["T", "talk_hold"], ["+ −", "zoom_in"], ["← →", "shortcut_arrows"], ["↑ ↓", "shortcut_pitch"], ["Alt", "shortcut_alt"]];
 addEventListener("keydown", (event) => {
   if (!me || !project() || document.querySelector("dialog") || event.target.closest?.("input:not([type=range], [type=checkbox]), select, textarea")) return;
   const command = event.ctrlKey || event.metaKey, letters = page === "song" || page === "projects";
@@ -827,7 +841,7 @@ addEventListener("keydown", (event) => {
   if (event.code === "KeyT" && ["song", "mixer"].includes(page) && mayTalk()) { event.preventDefault(); if (!event.repeat) speak(event.code); return; }
   if (page !== "song" || event.target.closest?.("input[type=range]")) return;
   const step = beatFrames() * (event.shiftKey ? 1 : project().beats);
-  const keys = { KeyR: startRecording, Home: toStart, KeyS: splitHere, Delete: removeClip, Backspace: removeClip, KeyL: () => is("musician") && toggleLoop("looped"), KeyC: () => is("musician") && !recording && setDesk({ click: !whole.desk.click }),
+  const keys = { KeyR: startRecording, KeyP: pauseRecording, Home: toStart, KeyS: splitHere, Delete: removeClip, Backspace: removeClip, KeyL: () => is("musician") && toggleLoop("looped"), KeyC: () => is("musician") && !recording && setDesk({ click: !whole.desk.click }),
     Equal: () => zoomAround(inSeconds(position()), 1.5), NumpadAdd: () => zoomAround(inSeconds(position()), 1.5), Minus: () => zoomAround(inSeconds(position()), 1 / 1.5), NumpadSubtract: () => zoomAround(inSeconds(position()), 1 / 1.5),
     ArrowLeft: () => putCursor(Math.ceil(cursor / step - 1.001) * step), ArrowRight: () => putCursor(Math.floor(cursor / step + 1.001) * step) };
   if (letters && keys[event.code]) { event.preventDefault(); keys[event.code](); }

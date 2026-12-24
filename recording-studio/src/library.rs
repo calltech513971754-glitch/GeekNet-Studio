@@ -9,6 +9,7 @@ use crate::wav::{self, Marks};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -73,6 +74,9 @@ pub struct Item {
 pub struct Library {
     folder: PathBuf,
     items: Vec<Item>,
+    /// Of every file that was ever here, so that none is given twice. The version before does not know them, so they are
+    /// not in the list itself.
+    numbers: BTreeMap<String, u32>,
     instruments: Vec<Instrument>, // that people made of the sounds
 }
 
@@ -89,11 +93,23 @@ impl Library {
         for part in ["", "files", "removed"] {
             private_folder(&folder.join(part))?;
         }
-        Ok(Library { folder: folder.to_path_buf(), items: read_or_aside(&folder.join("list.json")).unwrap_or_default(), instruments: read_or_aside(&folder.join("instruments.json")).unwrap_or_default() })
+        let mut library = Library {
+            folder: folder.to_path_buf(),
+            items: read_or_aside(&folder.join("list.json")).unwrap_or_default(),
+            numbers: read_or_aside(&folder.join("numbers.json")).unwrap_or_default(),
+            instruments: read_or_aside(&folder.join("instruments.json")).unwrap_or_default(),
+        };
+        library.number();
+        Ok(library)
     }
 
     pub fn list(&self) -> Value {
-        json!({"items": self.items, "kinds": KINDS, "categories": CATEGORIES, "maqams": MAQAMS, "licenses": LICENSES})
+        let items: Vec<Value> = self.items.iter().map(|item| {
+            let mut told = json!(item);
+            told["number"] = json!(self.numbers.get(&item.id));
+            told
+        }).collect();
+        json!({"items": items, "kinds": KINDS, "categories": CATEGORIES, "maqams": MAQAMS, "licenses": LICENSES})
     }
 
     pub fn instruments(&self) -> Value {
@@ -102,6 +118,19 @@ impl Library {
 
     fn save(&self) -> Answer<()> {
         write_json(&self.folder.join("list.json"), &self.items).map_err(|_| "disk")
+    }
+
+    /// Gives the next numbers to the files that have none, in the order in which they came.
+    fn number(&mut self) {
+        let mut fresh: Vec<&Item> = self.items.iter().filter(|item| !self.numbers.contains_key(&item.id)).collect();
+        if fresh.is_empty() {
+            return;
+        }
+        fresh.sort_by_key(|item| item.added);
+        let last = self.numbers.values().max().copied().unwrap_or(0);
+        self.numbers.extend(fresh.iter().map(|item| item.id.clone()).zip(last + 1..));
+        // When the disk is full they are given again the next time.
+        let _ = write_json(&self.folder.join("numbers.json"), &self.numbers);
     }
 
     fn place(&self, item: &Item) -> PathBuf {
@@ -180,6 +209,7 @@ impl Library {
             let _ = std::fs::remove_file(place);
             return Err(error);
         }
+        self.number();
         Ok(item)
     }
 
@@ -376,10 +406,20 @@ mod tests {
         for wrong in [About { name: " ".into(), ..about.clone() }, About { kind: "x".into(), ..about.clone() }, About { tempo: Some(5000.0), ..about.clone() }, About { model: "../x".into(), ..about.clone() }] {
             assert!(library.edit(&short.id, wrong).is_err());
         }
+        let numbers = |library: &Library| library.list()["items"].as_array().unwrap().iter().map(|item| item["number"].as_u64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(numbers(&library), [1, 2, 3]);
         assert_eq!(library.remove(&long.id).unwrap(), "דבקה 112 bpm");
         assert!(library.file(&long.id).is_err() && library.file("../../etc/passwd").is_err());
 
+        // Nobody gets the number of something that was removed. What came without one gets the next.
+        let last = add(&mut library, &sound(&folder, 2, 0.3), "last.wav").unwrap();
+        assert_eq!(numbers(&library), [1, 3, 4]);
+        library.remove(&last.id).unwrap();
+        assert_eq!(numbers(&Library::load(&folder).unwrap()), [1, 3]);
+        library.numbers.remove(&short.id);
+        write_json(&folder.join("numbers.json"), &library.numbers).unwrap();
         let again = Library::load(&folder).unwrap();
+        assert_eq!(numbers(&again), [5, 3]);
         assert_eq!(again.items, library.items);
         assert_eq!((again.items.len(), &again.find(&short.id).unwrap().about), (2, &about));
         assert!(again.file(&short.id).unwrap().0.exists());
