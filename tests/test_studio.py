@@ -1784,6 +1784,15 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(len(numbers), len(set(numbers)))
         self.assertEqual(store.Store(second.store.folder).state, second.state)
 
+    def test_a_remote_guest_gets_a_new_link(self):
+        studio = self.studio()
+        studio.command("source-save", {"name": "guest", "kind": "guest"})
+        before = copy.deepcopy(studio.state["sources"][0])
+        studio.restore(studio.make_backup("a-good-password"), "a-good-password")
+        after = studio.state["sources"][0]
+        self.assertNotEqual(after.pop("room"), before.pop("room"))
+        self.assertEqual(after, before)
+
     def test_what_is_refused(self):
         studio = self.studio()
         data, before = studio.make_backup("a-good-password"), copy.deepcopy(studio.state)
@@ -1975,6 +1984,33 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(found(-60, 30), [])                        # it was off at that time
         self.assertEqual(found(5, 0), [])                           # the clock was set back
         self.assertEqual(found(24 * 60 * 7 - 1, 24 * 60 * 7), ["show", "live"])
+
+
+    def test_a_failed_write_does_not_end_the_watching(self):
+        with tempfile.TemporaryDirectory() as folder:
+            studio = Studio(folder)
+            studio.start()
+            try:
+                daily = {"on": True, "days": list(range(7)), "date": "", "time": "12:00", "target": ""}
+                studio.command("schedule-save", {**daily, "action": "record"})
+                studio.command("schedule-save", {**daily, "action": "record-stop"})
+                done, both = [], threading.Event()
+                def full(name, *_, **__):
+                    done.append(name)
+                    if len(done) == 2:
+                        both.set()
+                    raise OSError(28, "No space left on device")
+                items = studio.state["channels"][0]["schedule"]
+                with mock.patch.object(studio, "command", full), mock.patch.object(schedule, "due", side_effect=[items] + [[]] * 100), \
+                        self.assertLogs("studio", "ERROR"):
+                    self.assertTrue(both.wait(30))      # the second one had its turn too
+                with mock.patch.object(studio.activity, "settle", side_effect=OSError(5, "Input/output error")) as settle:
+                    end = time.monotonic() + 15
+                    while settle.call_count < 2 and time.monotonic() < end:
+                        time.sleep(0.1)
+                self.assertGreaterEqual(settle.call_count, 2)
+            finally:
+                studio.close()
 
 
 class DiscoverTest(unittest.TestCase):

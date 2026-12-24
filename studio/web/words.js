@@ -603,6 +603,10 @@ const WORDS = {
 const LANGUAGES = { he: "עברית", ar: "العربية", en: "English" };
 // Newest first. Each change: [Hebrew, Arabic, English]
 const NEWS = [
+  { version: "0.13.1", date: "2026-12-24", changes: [
+    ["תוקן: שחזור מגיבוי עובד גם כשיש באולפן אורח מרחוק. אחרי השחזור האורח מקבל קישור חדש", "تم الإصلاح: الاستعادة من نسخة احتياطية تعمل أيضًا عندما يكون في الاستوديو ضيف عن بُعد. بعد الاستعادة يحصل الضيف على رابط جديد", "Fixed: restoring a backup also works when the studio has a remote guest. After it, the guest gets a new link"],
+    ["תוקן: לוח השידורים וההתראות לטלפון ממשיכים לעבוד גם אחרי תקלה רגעית בדיסק", "تم الإصلاح: يستمر جدول البث وتنبيهات الهاتف في العمل حتى بعد عطل مؤقت في القرص", "Fixed: the schedule and the phone alerts keep working after a momentary disk fault"],
+  ] },
   { version: "0.13.0", date: "2026-12-23", changes: [
     ["אורח מרחוק: שולחים קישור, האורח פותח אותו בדפדפן, והמפיק מאשר את הכניסה. הוא מופיע כמו מצלמה, ורואה ושומע את השידור", "ضيف عن بُعد: يُرسل رابط يفتحه الضيف في المتصفح ويوافق المنتج على دخوله. يظهر ككاميرا ويرى البث ويسمعه", "Remote guest: send a link, the guest opens it in a browser, and the producer lets them in. They appear like a camera, and see and hear the broadcast"],
     ["צוות התמיכה רואה שהאולפן מחובר, את הגרסה ואת סוגי התקלות, בלי תמונות ושמות. אפשר לכבות בהגדרות, תחת אודות", "يرى فريق الدعم أن الاستوديو متصل وإصداره وأنواع الأعطال، دون صور أو أسماء. يمكن إيقاف ذلك في الإعدادات ضمن حول", "The support team sees that the studio is connected, its version and the kinds of faults, without pictures or names. It can be turned off in Settings, under About"],

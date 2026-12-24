@@ -70,6 +70,7 @@ class Studio:
         self.clip = {"making": False, "name": None, "channel": None}
         self.minute = int(time.time() // 60) - 1        # the last one whose schedule was carried out
         self.asked = set()                  # guests who wait, and were announced
+        self.known = {}                     # the state of each source and destination when last looked at
         self.outages = {}                   # source -> when it was lost, in the last day
         self.pace = (time.monotonic(), 0)   # when the measuring began, and rounds of the program loop since
         self.fps = None
@@ -270,7 +271,7 @@ class Studio:
     def _care_loop(self):
         """Watches the disk and reports changes of state as events."""
         self.nvenc = media.encoder_works("h264_nvenc")
-        known, cleaned = {}, 0.0
+        cleaned = 0.0
         while not self.closing.wait(1):
             if time.monotonic() - cleaned > 60:
                 cleaned = time.monotonic()
@@ -278,40 +279,47 @@ class Studio:
                     self._clean_recordings(time.time())
                 except OSError as error:
                     log.error("old recordings cannot be deleted: %s", error)
-            self.activity.settle()
-            self._keep_schedule(int(time.time() // 60))
-            with self.lock:
-                status = {("source", key): (worker.status(), None) for key, worker in self.workers.items()}
-                names = {item["id"]: item["name"] for item in self.state["sources"]}
-                for channel in self.channels.values():
-                    names |= {item["id"]: item["name"] for item in channel.state["destinations"]}
-                    status |= {("destination", key): (item.status(), channel)
-                               for key, item in channel.destinations.items()}
-                for (kind, key), (value, channel) in status.items():
-                    if value != known.get((kind, key)) and value not in ("connecting", "waiting"):
-                        self.event(f"{kind}_{value}", names.get(key, ""), channel)
-                        if (kind, value) == ("source", "offline") and known.get((kind, key)) == "online":
-                            recent = [moment for moment in self.outages.get(key, []) if moment > time.time() - 86400]
-                            self.outages[key] = [*recent, time.time()][-500:]
-                known = {key: value for key, (value, _) in status.items()}
-                self.alerts.watch({
-                    ("camera" if kind == "source" else "stream", key): (
-                        value in ("online", "live"), names.get(key, "") + (f" ({self.said(channel)})" if self.said(channel) else ""))
-                    for (kind, key), (value, channel) in status.items()})
-                asking = {(key, guest): name for key, worker in self.workers.items() if isinstance(worker, guests.Guest)
-                          for guest, name in list(worker.waiting.items())}
-                for key in asking.keys() - self.asked:
-                    self.event("guest_waiting", f"{asking[key]} ({names.get(key[0], '')})")
-                self.asked = set(asking)
-                full = self.disk_is_full()
-                for channel in self.channels.values():
-                    if channel.recorder and full:
-                        channel.stop_recording()
-                        self.event("disk_full", channel=channel)
-                        self.alerts.add("disk_full")
-                    if channel.too_slow():
-                        self.event("too_slow", channel=channel)
-                        log.warning("the computer is too slow for these video settings")
+            try:
+                self.activity.settle()
+                self._keep_schedule(int(time.time() // 60))
+                self._look_around()
+            except Exception:       # the thread that warns must not be the one that stops
+                log.exception("watching the studio failed")
+
+    def _look_around(self):
+        """Tells about what changed since the last time."""
+        with self.lock:
+            status = {("source", key): (worker.status(), None) for key, worker in self.workers.items()}
+            names = {item["id"]: item["name"] for item in self.state["sources"]}
+            for channel in self.channels.values():
+                names |= {item["id"]: item["name"] for item in channel.state["destinations"]}
+                status |= {("destination", key): (item.status(), channel)
+                           for key, item in channel.destinations.items()}
+            for (kind, key), (value, channel) in status.items():
+                if value != self.known.get((kind, key)) and value not in ("connecting", "waiting"):
+                    self.event(f"{kind}_{value}", names.get(key, ""), channel)
+                    if (kind, value) == ("source", "offline") and self.known.get((kind, key)) == "online":
+                        recent = [moment for moment in self.outages.get(key, []) if moment > time.time() - 86400]
+                        self.outages[key] = [*recent, time.time()][-500:]
+            self.known = {key: value for key, (value, _) in status.items()}
+            self.alerts.watch({
+                ("camera" if kind == "source" else "stream", key): (
+                    value in ("online", "live"), names.get(key, "") + (f" ({self.said(channel)})" if self.said(channel) else ""))
+                for (kind, key), (value, channel) in status.items()})
+            asking = {(key, guest): name for key, worker in self.workers.items() if isinstance(worker, guests.Guest)
+                      for guest, name in list(worker.waiting.items())}
+            for key in asking.keys() - self.asked:
+                self.event("guest_waiting", f"{asking[key]} ({names.get(key[0], '')})")
+            self.asked = set(asking)
+            full = self.disk_is_full()
+            for channel in self.channels.values():
+                if channel.recorder and full:
+                    channel.stop_recording()
+                    self.event("disk_full", channel=channel)
+                    self.alerts.add("disk_full")
+                if channel.too_slow():
+                    self.event("too_slow", channel=channel)
+                    log.warning("the computer is too slow for these video settings")
 
     def _keep_schedule(self, now):
         before, self.minute = self.minute, max(self.minute, now)
@@ -321,8 +329,11 @@ class Studio:
             try:
                 for name, request in self._scheduled(channel, item):
                     self.command(name, {**request, "channel": channel.id}, user=SCHEDULE)
-            except Refused as error:
-                log.warning("the schedule could not be kept: %s", error.code)
+            except Exception as error:      # the others of this minute still have their turn
+                if isinstance(error, Refused):
+                    log.warning("the schedule could not be kept: %s", error.code)
+                else:
+                    log.exception("the schedule could not be kept")
                 self.event("schedule_failed", item["time"], channel)
                 self.alerts.add("schedule_failed", [(item["time"] + (f" ({self.said(channel)})" if self.said(channel) else ""), time.time())])
             if item["date"]:        # it happens once
