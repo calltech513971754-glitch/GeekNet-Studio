@@ -13,7 +13,7 @@ use crate::midi;
 use crate::model::{Clip, MAX_TRACKS, Master, OWN, Project, RATES, STAGES, Strip, Take, Track, Tuned, new_id};
 use crate::pack;
 use crate::tape::pieces;
-use crate::tune::{self, Note, Voice};
+use crate::tune::{self, Voice};
 use crate::users::Role;
 use crate::wav::{Reader, Writer, repair};
 use serde::{Deserialize, Serialize};
@@ -1474,7 +1474,7 @@ impl tune::Sound for Sung {
 /// A recording, as the notes that were sung in it.
 pub struct Heard {
     pub take: Take, // the recording itself, also when the take that was asked for was made from it
-    pub plan: Option<Vec<Note>>, // and how it was made
+    pub made: Option<Tuned>, // and how it was made
     pub voice: Arc<Voice>,
     path: PathBuf,
 }
@@ -1494,11 +1494,11 @@ fn going(alive: &Alive) -> impl FnMut(f32) -> std::io::Result<()> + '_ {
 
 /// Listens to a take and finds its notes.
 pub fn hear(studio: &Shared, voices: &Voices, track: u32, take: u32, alive: &Alive) -> Answer<Heard> {
-    let (path, take, plan) = {
+    let (path, take, made) = {
         let studio = lock(studio);
         let (path, take) = studio.take(track, take)?;
-        match take.tuned.as_ref().and_then(|tuned| Some((studio.take(track, tuned.of).ok()?, tuned.plan.clone()))) {
-            Some(((path, original), plan)) => (path, original, Some(plan)),
+        match take.tuned.as_ref().and_then(|tuned| Some((studio.take(track, tuned.of).ok()?, tuned.clone()))) {
+            Some(((path, original), made)) => (path, original, Some(made)),
             None => (path, take, None),
         }
     };
@@ -1519,15 +1519,17 @@ pub fn hear(studio: &Shared, voices: &Voices, track: u32, take: u32, alive: &Ali
             voice
         }
     };
-    Ok(Heard { take, plan, voice, path })
+    Ok(Heard { take, made, voice, path })
 }
 
 /// Makes a take from a recording with its notes moved, and lets it be heard wherever the other take was. The
 /// recording stays as it is. A plan that moves nothing brings it back.
-pub fn retune(studio: &Shared, voices: &Voices, track: u32, take: u32, plan: Vec<Note>, alive: &Alive) -> Answer<u32> {
+pub fn retune(studio: &Shared, voices: &Voices, track: u32, take: u32, wish: Tuned, alive: &Alive) -> Answer<u32> {
     let heard = hear(studio, voices, track, take, alive)?;
     let source = &heard.take;
-    if !tune::sound_plan(&plan, heard.voice.curve.len() as i64) {
+    let made_of = Tuned { of: source.id, ..wish };
+    let plan = &made_of.plan;
+    if !tune::sound_plan(plan, heard.voice.curve.len() as i64) || !made_of.how.valid() {
         return Err("bad_request");
     }
     let id = {
@@ -1544,7 +1546,7 @@ pub fn retune(studio: &Shared, voices: &Voices, track: u32, take: u32, plan: Vec
         let mut sound = sung(&heard.path, source)?;
         let (channels, rate) = (sound.reader.channels, sound.reader.rate);
         let (mut writer, mut both) = (Writer::create(&target, channels as u16, rate)?, vec![]);
-        tune::change(&mut sound, rate, &heard.voice, &plan, &mut going(alive), &mut |left, right| {
+        tune::change(&mut sound, rate, &heard.voice, plan, &mut going(alive), &mut |left, right| {
             both.clear();
             left.iter().zip(right).for_each(|(left, right)| both.extend_from_slice(&[*left, *right][..channels]));
             writer.write(&both)
@@ -1564,7 +1566,7 @@ pub fn retune(studio: &Shared, voices: &Voices, track: u32, take: u32, plan: Vec
             let track = project.track(track).ok_or("not_found")?;
             if changes {
                 made = new_id(&mut next);
-                track.takes.push(Take { id: made, file: file.clone(), from: 0, created: now(), tuned: Some(Tuned { of: source.id, plan: plan.clone() }), ..source.clone() });
+                track.takes.push(Take { id: made, file: file.clone(), from: 0, created: now(), tuned: Some(made_of.clone()), ..source.clone() });
             }
             track.clips.iter_mut().filter(|clip| clip.take == take).for_each(|clip| clip.take = made);
             // What it was before this is not worth a place in the list: undo brings it back.

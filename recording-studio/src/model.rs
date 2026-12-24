@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::tune::{Note, STEPS, sound_plan};
+use crate::tune::{Note, STEPS, Wishes, sound_plan};
 
 pub const MAX_TRACKS: usize = 48;
 /// Inputs from here on are not of the sound card: the keys, left and right, and then the band.
@@ -94,6 +94,8 @@ pub struct Take {
 pub struct Tuned {
     pub of: u32,
     pub plan: Vec<Note>,
+    #[serde(default)]
+    pub how: Wishes,
 }
 
 /// A piece of a take that is heard.
@@ -233,7 +235,7 @@ impl Project {
                     && track.takes.iter().all(|take| {
                         safe_file(&take.file) && (0..FAR).contains(&take.from) && (0..FAR).contains(&take.length) && (-FAR..FAR).contains(&take.at)
                             // It was made after the recording that it was made from.
-                            && take.tuned.as_ref().is_none_or(|tuned| tuned.of < take.id && sound_plan(&tuned.plan, take.length / (self.rate as i64 / STEPS as i64) + 1))
+                            && take.tuned.as_ref().is_none_or(|tuned| tuned.of < take.id && tuned.how.valid() && sound_plan(&tuned.plan, take.length / (self.rate as i64 / STEPS as i64) + 1))
                     })
                     && track.clips.iter().all(|clip| {
                         (0..FAR).contains(&clip.at) && clip.from >= 0 && clip.length > 0 && (0..FAR).contains(&clip.fade_in) && (0..FAR).contains(&clip.fade_out)
@@ -287,11 +289,11 @@ mod tests {
     fn a_tuned_take_moves_with_the_recording_it_was_made_from() {
         let (mut first, mut second, mut next) = (track(), Track::new(5, "y".into()), 10);
         let plan = vec![Note { from: 0, to: 2, pitch: 6000, shift: 20, ..Note::default() }];
-        first.takes[1].tuned = Some(Tuned { of: 1, plan: plan.clone() });
+        first.takes[1].tuned = Some(Tuned { of: 1, plan: plan.clone(), how: Wishes::default() });
         assert_eq!(second.adopt(&first, 2, &mut next), Some(12));
         assert_eq!(second.adopt(&first, 2, &mut next), Some(12));
         assert_eq!(second.takes.iter().map(|take| (take.id, take.file.as_str())).collect::<Vec<_>>(), [(11, "t1.wav"), (12, "t2.wav")]);
-        assert_eq!(second.takes[1].tuned, Some(Tuned { of: 11, plan }));
+        assert_eq!(second.takes[1].tuned, Some(Tuned { of: 11, plan, how: Wishes::default() }));
         // What an older version wrote says nothing about it, and what is written without it looks as before.
         let old = serde_json::json!({"id": 1, "file": "t1.wav", "from": 0, "length": 1000, "at": 0, "created": 0});
         assert_eq!(serde_json::from_value::<Take>(old.clone()).unwrap(), first.takes[0]);

@@ -39,20 +39,40 @@ pub struct Note {
     pub shift: i32,
     pub steady: i32, // 0 to 100: how much of its slow drifting is taken out. The vibrato stays
     pub moved: i32,  // milliseconds
+    pub hand: bool,  // set by hand, so that the page leaves it alone when it moves all the others
 }
 
 /// A song has hundreds of notes, and they travel with the project.
-type Short = (u32, u32, i32, i32, bool, i32, i32, i32);
+type Short = (u32, u32, i32, i32, bool, i32, i32, i32, bool);
 
 impl From<Short> for Note {
-    fn from((from, to, pitch, swing, slide, shift, steady, moved): Short) -> Self {
-        Note { from, to, pitch, swing, slide, shift, steady, moved }
+    fn from((from, to, pitch, swing, slide, shift, steady, moved, hand): Short) -> Self {
+        Note { from, to, pitch, swing, slide, shift, steady, moved, hand }
     }
 }
 
 impl From<Note> for Short {
     fn from(note: Note) -> Self {
-        (note.from, note.to, note.pitch, note.swing, note.slide, note.shift, note.steady, note.moved)
+        (note.from, note.to, note.pitch, note.swing, note.slide, note.shift, note.steady, note.moved, note.hand)
+    }
+}
+
+/// What the page was set to when a plan was made, so that it is set to the same when somebody opens it again. The
+/// studio itself does nothing with it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wishes {
+    pub scale: String,
+    pub root: u8, // from C
+    pub near: u8, // 0 to 100: how near the notes come to the scale
+    pub own: bool, // the scale as this singer sings it
+    pub grid: u8, // notes in a beat, 0 for none
+    pub time: u8, // 0 to 100: how near they come to the beat
+}
+
+impl Wishes {
+    pub fn valid(&self) -> bool {
+        self.scale.len() <= 20 && self.scale.bytes().all(|byte| byte.is_ascii_lowercase()) && self.root < 12 && self.near <= 100 && self.grid <= 16 && self.time <= 100
     }
 }
 
@@ -880,7 +900,7 @@ mod tests {
             assert!(!sound_plan(&[wrong], 30), "{wrong:?}");
         }
         assert!(!sound_plan(&[note, Note { from: 15, to: 25, ..note }], 30));
-        assert_eq!(serde_json::to_string(&note).unwrap(), "[10,20,6000,0,false,0,0,0]");
-        assert_eq!(serde_json::from_str::<Note>("[10,20,6000,0,false,0,0,0]").unwrap(), note);
+        assert_eq!(serde_json::to_string(&note).unwrap(), "[10,20,6000,0,false,0,0,0,false]");
+        assert_eq!(serde_json::from_str::<Note>("[10,20,6000,0,false,0,0,0,false]").unwrap(), note);
     }
 }

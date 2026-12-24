@@ -7,6 +7,7 @@ use crate::disk;
 use crate::engine::Touch;
 use crate::korg::{self, Korg, Plan};
 use crate::library::{self, Library};
+use crate::model::Tuned;
 use crate::studio::{self, Act, Shared, lock};
 use crate::users::{Next, Role, User, Users, same};
 use axum::Router;
@@ -627,7 +628,8 @@ async fn voice(State(app): State<Arc<App>>, headers: HeaderMap, Query(asked): Qu
     let job = work(move || {
         let heard = studio::hear(&app.studio, &app.voices, asked.track, asked.take, &alive)?;
         let curve: Vec<i32> = heard.voice.curve.iter().map(|pitch| pitch.round() as i32).collect();
-        Ok(json!({"of": heard.take.id, "curve": curve, "notes": heard.voice.notes, "plan": heard.plan}))
+        let made = heard.made.as_ref();
+        Ok(json!({"of": heard.take.id, "curve": curve, "notes": heard.voice.notes, "plan": made.map(|made| &made.plan), "how": made.map(|made| &made.how)}))
     });
     patiently(Duration::from_secs(4), async move {
         let _here = here;
@@ -642,6 +644,7 @@ struct Retune {
     track: u32,
     take: u32,
     plan: Vec<crate::tune::Note>,
+    how: crate::tune::Wishes,
 }
 
 async fn retune(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Reply {
@@ -649,7 +652,7 @@ async fn retune(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) ->
     let asked: Retune = read(&body)?;
     let here = Arc::new(());
     let alive = Arc::downgrade(&here);
-    let job = work(move || Ok(json!({"take": studio::retune(&app.studio, &app.voices, asked.track, asked.take, asked.plan, &alive)?})));
+    let job = work(move || Ok(json!({"take": studio::retune(&app.studio, &app.voices, asked.track, asked.take, Tuned { of: 0, plan: asked.plan, how: asked.how }, &alive)?})));
     patiently(Duration::from_secs(4), async move {
         let _here = here;
         job.await
