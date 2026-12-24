@@ -47,7 +47,7 @@ A disk that stops for up to ten seconds costs nothing. After that the missing pa
 
 **Placement.** Every call carries the time at which its first frame was at the microphone, or will be at the headphones. A recording is placed by these times, not by the moment at which the computer got the sound. A cable from output 1 to input 1 measures what a card does not tell, once for each card, rate and buffer.
 
-**When a card loses frames**, its own clock tells how many. They become silence in the recording, and the song skips the same time, because the singer did not stand still.
+**When a card loses frames**, its own clock tells how many. They become silence in the recording, and the song skips the same time, because the singer did not stand still. A card that runs empty can also throw away sound that it had been given already. That part was never heard, so the music waits for as long, and what follows stays with the voice.
 
 **On Linux** the program asks ALSA what each card can really do, puts both directions on one clock (cpal counts each from its own start), runs the two threads with real-time priority and keeps the engine's memory from being swapped out. When no one has chosen a card, a card that was plugged in and has both inputs and outputs comes first, and the loudspeakers of a screen last.
 
@@ -55,9 +55,33 @@ A disk that stops for up to ten seconds costs nothing. After that the missing pa
 
 The same code runs while playing and while exporting, so the exported file is what was heard. Each track: low cut, five-band equalizer, gate, compressor, de-esser, pan, volume, and how much of it goes to the shared reverb and delay. The mix: equalizer, compressor and a limiter that looks ahead. The delay of the limiter is taken into account when a recording is placed.
 
+## Plug-ins
+
+```mermaid
+flowchart LR
+  track[Track: the studio's own treatment] --> chain1["Process: the plug-ins of the track"] --> strip[Volume, pan, reverb and delay] --> mix[Mix]
+  mix --> chain2["Process: the plug-ins of the mix"] --> limiter[Limiter]
+```
+
+Effects of the kinds CLAP and VST 3 are programs of other people, so none is ever loaded into the engine. The plug-ins of a track, or of the mix, run together in one process. The sound goes there and back through memory that both share. The call of the sound card never waits for it: a block that is not back in time is heard without the plug-ins and is counted. A process that falls, hangs or gives something that is no sound is started again with the last settings, and left out when it happens again and again.
+
+- **Finding them.** Every file in the usual folders is opened by a process of its own that tries what is in it. The result is kept, and only what is new or was changed is tried again. No file that was sent to the studio over the network is ever loaded.
+- **Time.** A track with plug-ins is read ahead by as much as they are late, so that all tracks stay together. Some plug-ins say how late they are only after they have begun, so each chain runs a moment of silence first. The plug-ins of the mix are left out while something is recorded or an input is heard, because the singer would hear them late.
+- **Settings.** What a plug-in says about its settings lies in the folder of the song, as the plug-in wrote it. So the song also opens on a computer that does not have the plug-in, and loses nothing there. Dragging a knob is one step to undo.
+- **Dry and wet** is done by the studio, for each plug-in alike, with both sides equally late.
+- **Export** runs the same processes, but waits for every block. A plug-in that does not work stops the export and is named: a song never goes out silently without it.
+
+On Windows there are no such processes yet, and no plug-ins.
+
+## Tuning
+
+The studio follows the height of one voice 100 times in a second, cuts it into notes and finds the maqam that fits them. What a person moves is a plan: a list of notes with how far each goes up, down or in time. From the plan and the untouched recording it makes a new file, always from the beginning, so ten corrections sound as good as one. The formants stay, so that the voice stays the same person. What is no note, such as a breath, is only moved.
+
 ## Keys and rhythms
 
 Fourteen instruments and the drums are computed while they play. Nothing is a recording of an instrument, and nothing comes from KORG. Each of the twelve notes can be lowered by a quarter tone; thirteen maqams do it by themselves. The keys and the band can be recorded as tracks and need no correction for latency.
+
+Besides them the keys play instruments, and the band plays drum kits, that people make from sounds of the library. Such an instrument is a list of zones: which sound, for which keys, how high it is, how loud and where. The engine gets the finished sounds before the first key is pressed, so nothing is read from the disk while playing.
 
 ## Projects
 
@@ -69,15 +93,19 @@ A folder for each song holds `project.json`, the takes (`T<track>-<number>.wav`,
 
 A folder with the files as they came, and `list.json` with what people know about each: name, kind, style, tempo, maqam, model, licence, source. A tempo that stands in the name of a file is taken from there; nothing else is guessed. The same file is not kept twice. What is removed stays in a folder of its own.
 
+A sound can be shaped: start and end, loop, fades, level and pitch. What comes out is saved as a new sound, and the one that it was made of stays as it came. For the loop the studio looks for two places whose surroundings are alike, and blends one into the other.
+
 ## KORG
 
 KORG's files are kept as they came, each with its size and SHA-256. The program does not read or change their inside. What it knows about folders, names and models comes from KORG's manuals, listed in [compatibility.md](compatibility.md). A new set is made of whole bank files.
 
 Rhythms leave as standard MIDI files in the form that the manuals give for "Import SMF": format 0, bass on channel 9, drums on 10, percussion on 11, accompaniment on 12 to 16, and markers such as `v1cv1`.
 
+Sounds, instruments and drum kits of one's own leave as WAV, as KMP with its KSF files, or as a SoundFont, with 16 bits and in the lengths and rates that the manual of the chosen model gives. They are written from the published descriptions of these formats.
+
 ## Releases
 
-The recording studio has its own version, its own branch and its own releases. It never updates itself. `install.sh` keeps the versions side by side, refuses while a recording runs, and goes back when the new version does not start. The disc with both studios is built by GitHub Actions and installed there on two virtual computers before it is published as a preview.
+The recording studio has its own version, its own branch and its own releases. It never updates itself. `install.sh` keeps the versions side by side, refuses while a recording runs, and goes back when the new version does not start. The disc with both studios is built by GitHub Actions and installed there on two virtual computers before it is published as a preview. Beside it lies the recording studio alone, for computers that have it already.
 
 ## Left out on purpose
 

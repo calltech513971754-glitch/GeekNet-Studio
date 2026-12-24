@@ -8,11 +8,16 @@ flowchart TD
   signin[Name and password] --> code[Code from an authenticator app] --> projects
   projects[Projects: search, new, open, versions] --> song
   song[Song: tracks, timeline, panels] --> export[Export]
-  song --> panels["Panels: track, clip, takes, mixer, master"]
+  song --> panels["Panels: track, clip, takes, tuning, mixer, master"]
+  panels --> plug[Knobs of one plug-in, under the song]
   projects --- keys[Keys: instruments, maqams, quarter tones, band, rhythm editor]
   projects --- library[Library: search, listen, add to the song, describe]
+  library --> sample[Sound: start, end, loop, pitch]
+  library --> instrument[Instrument or drum kit: which keys play which sound]
+  sample --> forkorg[Prepare for a KORG, by model]
+  instrument --> forkorg
   projects -- encrypted file --> elsewhere[(QNAP or external disk)]
-  projects --- korg[KORG: connection, backups, building a SET, rhythms, models, links]
+  projects --- korg[KORG: connection, backups, building a SET, rhythms, models, official sources]
   projects --- settings[Settings: sound card, MIDI, look, password, users, activity]
   song -. second screen .-> mixer[Mixer in its own window]
   keys -. tablet .-> keyswindow[Keys in their own window]
@@ -28,12 +33,14 @@ flowchart TD
 │ ▁▂▅▂▁▂▅▂▁▂▅▂▁▂▅▂▁                         │ track  ○ M S │ Keys   │
 │ ▁▃▆▃▁▃▆▃│                                 │ track  ● M S │ Library│
 ├───────────────────────────────────────────┴──────────────┤ KORG   │
-│ track │ clip │ takes │ mixer │ master                      │        │
+│ track │ clip │ takes │ tuning │ mixer │ master             │        │
 │ level        equalizer        voice        compare        │Settings│
 ├──────────────────────────────────────────────────────────┤ Guide  │
 │      record  play  stop    00:04.048    loop  click  count │        │
 └──────────────────────────────────────────────────────────┴────────┘
 ```
+
+**Tuning** draws the voice over the lines of the maqam: every note that was sung is a bar, and it is dragged up, down or sideways. **A sound** shows its wave with handles for the start, the end and the loop. **An instrument** shows the keys and over them the sounds, each with two edges to drag. **A plug-in** shows what it reports, in the groups that it names: sliders, switches and lists. Its own window, with its own drawings, is not shown.
 
 On a phone the rail becomes a row on top, and the panels stand one below the other. A singer sees no tools for editing, but may set what is in the headphones; a listener only listens.
 

@@ -1,6 +1,6 @@
 # Security
 
-As of 24 December 2026, version 0.1.0. What was tried here was tried by programs and by the author, not by somebody independent.
+As of 24 December 2026, version 0.2.0. What was tried here was tried by programs and by the author, not by somebody independent.
 
 ## Who could want what
 
@@ -35,7 +35,20 @@ A studio's computer stands in a network with other people's computers and phones
 - A ZIP that says it is small and is not, or that grows too much, is refused; what it says about its size is not believed.
 - Sound files are read by a library written in Rust. A damaged one is refused.
 - KORG's files are kept and compared, never run or interpreted.
+- The settings of a plug-in inside the file of a project come from whoever made that file. They are given to that plug-in alone, in a process apart from the engine, and only when somebody opens that song. They are at most 32 MB.
 - The library takes only the kinds of files that it knows, and gives them back as downloads or as sound, never as a page.
+
+## Plug-ins
+
+A plug-in is a program that somebody else wrote, and it can do whatever the studio itself can. So:
+
+- Only files that are installed on the computer, in the usual folders for plug-ins, are loaded. The service cannot write into these folders, and nothing that is sent to the studio gets there.
+- None runs inside the engine or inside the process that knows passwords and projects. Each chain has a process of its own, started with nothing but its sound and its settings, and with the limits that systemd sets for the whole service: no rights, the system read-only, no home folders, and no memory that is both written and run. On a Mac there are no such limits.
+- It does run as the user of the studio. A plug-in that wants to do harm could read the recordings. **Install only plug-ins that you trust**, from the makers or from Ubuntu.
+- What a plug-in says about itself, such as names, knobs and values, is cut to a sensible length and shown as text, never as a page.
+- Only sound engineers and administrators add, remove and turn them.
+
+The 180 effects that come with the installation are two packages of Ubuntu, LSP Plugins and Dragonfly Reverb, unchanged and checked by Ubuntu's signatures.
 
 ## The encrypted file of a project
 
@@ -56,11 +69,11 @@ Nothing. The program contacts no other computer: no reports, no updates, no font
 
 ## The public repository
 
-It holds no recordings, no sounds or styles of KORG, no names of clients and no keys. The disc is built by GitHub from this repository. **Whoever controls the GitHub account controls what the next disc contains**, so two-step verification there matters most.
+It holds no recordings, no sounds or styles of KORG, no names of clients and no keys. The licences of all libraries inside the program are in `web/licenses.txt`, and a test compares the list with what is built in. The disc is built by GitHub from this repository. **Whoever controls the GitHub account controls what the next disc contains**, so two-step verification there matters most.
 
 ## What was tried
 
-37 tests run against the whole program, among them: every address without signing in, and with each role; sessions and codes that were guessed, reused or old; a page of another site, another host name and a form; paths with `..` in many spellings; ZIP files with links, wrong sizes and paths; bodies that are too large. All of them were refused, with an answer that does not tell more than it should.
+56 tests run against the whole program, among them: every address without signing in, and with each role; sessions and codes that were guessed, reused or old; a page of another site, another host name and a form; paths with `..` in many spellings; ZIP files with links, wrong sizes and paths; bodies that are too large. All of them were refused, with an answer that does not tell more than it should.
 
 ## Known limits
 
@@ -68,4 +81,5 @@ It holds no recordings, no sounds or styles of KORG, no names of clients and no 
 - The certificate is self-made. The first warning of the browser has to be accepted once, and it should only be accepted in the studio's own network.
 - Nothing makes a backup by itself. A person makes the file of a project and puts it somewhere else.
 - The application for the Mac is not signed with an Apple account.
+- A plug-in runs with the studio's own rights, as said above.
 - Nobody independent has examined the program.

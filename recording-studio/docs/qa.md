@@ -1,8 +1,8 @@
 # QA report
 
-As of 24 December 2026, version 0.1.0.
+As of 24 December 2026, version 0.2.0.
 
-**No real sound card, microphone, KORG or Mac has been tried yet.** Everything below ran on computers of GitHub and on a developer's computer without sound. The sound cards were these three:
+**No real sound card, microphone, KORG or tablet has been tried yet, and no person has opened the application on a Mac.** Everything below ran on computers of GitHub and on a developer's computer without sound. The sound cards were these three:
 
 - **The test card**, a part of the program that only tests turn on. Its input hears its output, as with a cable, and another input counts every sample, so that a single missing one is noticed.
 - **The cable of the Linux kernel** (snd-aloop) in a small virtual computer. It goes through ALSA like a real card.
@@ -14,23 +14,38 @@ As of 24 December 2026, version 0.1.0.
 | --- | --- |
 | 1. Several channels for 30 minutes without losing a sample, and the latency | Eight channels, 30 minutes of sound: every sample there. The test card runs faster than time for this, so it says nothing about heat or wear. Latency on the cable: 17 ms with a buffer of 256, 44 ms with 1024 |
 | 2. Tracks in time, record, play, undo, redo, export | A recording lies at most 4 samples (0.1 ms) from where the music was heard, with both buffers and at 44.1 and 48 kHz. Export in WAV, FLAC and MP3, as a mix and as tracks |
-| 3. Crash, full disk, card pulled out, KORG pulled out, bringing a backup back | The program was killed, the engine alone was killed, and the virtual computer was reset, each while recording: the recording was there until its last second. The card was pulled out while recording: the recording is kept, and the card works again when it is back. A full disk stops the recording and says so. A project was put into its encrypted file, removed and brought back: the mix was the same, sample by sample. KORG: only its files |
+| 3. Crash, full disk, card pulled out, KORG pulled out, bringing a backup back | The program was killed, the engine alone was killed, and the virtual computer was reset, each while recording: the recording was there until its last second. The card was pulled out while recording, 31 times in a row: every time the recording was kept, with the song in its place beside it, and the card worked again when it was back. A full disk stops the recording and says so. A project was put into its encrypted file, removed and brought back: the mix was the same, sample by sample. KORG: only its files |
 | 4. MIDI out and back; the model | A rhythm goes to a MIDI file and comes back the same. The question for the model is sent and its answer is understood, but no instrument has answered yet |
 | 5. SET and KST | With files that only look like KORG's: backup, comparison, a new set, warnings for other models, factory banks refused |
 | 6. Permissions, uploads, paths, ZIP traps, secrets, network, updates | See [security.md](security.md). An update that works, one that does not and goes back by itself, and one that is refused while recording |
 | 7. Right to left, menus, sizes of the screen, shortcuts, speed, quality of the sound | Every page in three languages at three widths, used with mouse and keyboard. The equalizer, dynamics, reverb and limiter were measured against what they should do. How it sounds to an ear is for the person to say |
 
+## Voice, sounds and plug-ins
+
+| | Result |
+| --- | --- |
+| Finding what was sung | In a voice that was computed, with vibrato, slides and consonants, every note was found, at most 6 cents (hundredths of a semitone) and 0.03 seconds from where it is |
+| Moving a note | It arrives within 3 cents, and its vibrato stays. What is not moved is the recording, bit by bit. Ten minutes of singing are ready again in less than 4 seconds |
+| Instruments of one's own | The pitch that comes out of the keys is within 2 cents of what the maqam asks for, also a quarter tone lower |
+| Files for a KORG | The tools of libgig and FluidSynth, written by other people, read the KMP, KSF and SoundFont files and found every sound, key and pitch. No KORG has |
+| Finding plug-ins | 389 free ones of Ubuntu, 6 packages, in 4 seconds, all of them working |
+| Their delay | 359 of them measured, one after the other, in an export. Every one that says it is late came out in its place, at most 2 samples away |
+| Plug-ins that fall | A plug-in made for it falls, hangs, gives numbers that are no sound, or takes too long, also while recording. The recording has every sample, and the plug-ins come back with their last settings |
+| With the installation | 180 effects work inside the service, with all its limits, and on both installed computers |
+
 ## What was run
 
 | | Where | |
 | --- | --- | --- |
-| `cargo test` | Linux | 54 tests of the engine, mixer, keys, files, library, KORG sets and sign-in |
+| `cargo test` | Linux | 100 tests of the engine, mixer, keys, tuning, sounds, plug-ins, files, library, KORG sets and sign-in |
 | `cargo test -- --ignored` | Linux | The 30 minutes |
-| `tests/test_whole.py` | Linux | 37 tests of the whole program through its own address, as people and strangers use it |
+| `tests/test_*.py` | Linux, and a Mac before its application is released | 56 tests of the whole program through its own address, as people and strangers use it |
+| `python3 licenses.py --check` | Linux | The list of licences against what is built in |
 | `tests/soundcard.py` | A small virtual computer with Ubuntu's kernel | The cable at two rates and buffers; measuring; a computer that stands still for 0.4 seconds; the card's own levels; the card pulled out and put back |
-| `tests/installation.py` | A computer of GitHub | Installing as a service, updating, going back, falling and starting again |
-| `iso/try.py --recording` | Two empty virtual computers, one with UEFI and one with BIOS | Installing both studios from the disc without a network, recording 30 seconds, and a power cut while recording |
-| By hand in a browser | Chromium | Dragging, cutting, looping, users, KORG, keys, library, a project to its file and back, a lost connection |
+| `tests/installation.py` | A computer of GitHub | Installing as a service, updating, going back, falling and starting again, and the plug-ins inside the service |
+| `iso/try.py --recording` | Two empty virtual computers, one with UEFI and one with BIOS | Installing both studios from the disc without a network, recording 30 seconds, a plug-in on the voice, and a power cut while recording |
+| By hand in a browser | Chromium, at 1440, 768 and 360 wide, with a mouse and with a finger | Dragging, cutting, looping, tuning, sounds, instruments, plug-ins, users, KORG, keys, library, a project to its file and back, a lost connection |
+| By hand | Linux | A song with everything that is new in 0.2.0, opened, played, recorded and changed by 0.1.0, and opened by 0.2.0 again: every recording is there |
 
 ## Faults that these tests found, all corrected
 
@@ -50,6 +65,12 @@ As of 24 December 2026, version 0.1.0.
 - A fader that was moved and at once put back from elsewhere went on showing the old place.
 - On an Intel Mac the program could not be linked.
 - Settings written by a newer version would have kept an older one from starting, after going back to it.
+- When a card ran empty and threw away sound that it had been given, the song went on without it, and lay before the voice by as much from there on.
+- A card that was put back was missing from the list for a moment, and choosing it was refused.
+- Limiters and other plug-ins that say how late they are only after a while made their track come out late in an export.
+- Plug-ins with choices, such as the kind of a filter, could be set to the first and the last choice only.
+- The licences of the libraries inside the program did not come with it.
+- On a phone the button for the export lay behind the edge of the screen, and some buttons were too low for a finger.
 
 ## What only a real device can tell
 
@@ -58,7 +79,7 @@ In this order, because each depends on the one before:
 1. **The sound card on the studio's computer.** Record 30 minutes with all inputs. Look for "skipped" in the notes. Measure the latency with a cable.
 2. **A singer** with headphones: is the delay comfortable, and does the voice sit on the beat?
 3. **The Pa4X.** Save everything to a SET first. Then: does the studio find its model over USB? Does Import SMF take a rhythm? Does a new set with one user bank load, and is everything else still there?
-4. **A Mac mini M4**: opening the application, the question for the microphone, the same as 1.
+4. **A Mac mini M4**: opening the application, the question for the microphone, the same as 1, and the plug-ins that are installed there.
 5. **A tablet** as a second screen, with fingers.
 
 Until then the studio itself says "not tested" for every KORG model.

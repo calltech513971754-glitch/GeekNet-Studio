@@ -469,7 +469,7 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
 #toast:empty { display: none; }
 
 @media (pointer: coarse) { .map { min-width: 160rem; } .edge { width: 28px; } .map .keyboard { height: 9.6rem; } .build .list button { min-height: 48px; }
-  button, a.button, input:not([type=checkbox], [type=range]), select { min-height: 44px; } button.small, .switches button { min-height: 40px; min-width: 40px; } .lane-head, .lane { height: 6.6rem; } .lane-head .meters { grid-column: 1 / -1; width: auto; } table.data th button.sort { min-height: 44px; } }
+  button, a.button, input:not([type=checkbox], [type=range]), select { min-height: 44px; } button.small, a.button.small, .sounds button, .desk .tabs button { min-height: 44px; min-width: 44px; } .switches button { min-height: 40px; min-width: 40px; } .lane-head .name { min-height: 36px; } .lane-head, .lane { height: 6.6rem; } .lane-head .meters { grid-column: 1 / -1; width: auto; } table.data th button.sort { min-height: 44px; } }
 /* The song and the panel under it share the window: only the tracks move. */
 @media (min-width: 761px) and (min-height: 600px) { .on-song { height: 100vh; height: 100dvh; } .on-song > main { min-height: 0; } }
 @media (max-width: 1000px) {
@@ -496,8 +496,9 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
   .rail .item[aria-current=page]::before { inset-block: auto 0; inset-inline: 10px; width: auto; height: 3px; }
   .rail .space { display: none; }
   .page-head { padding: 8px 12px; }
-  .page-head .tools { width: 100%; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; }
-  .page-head .tools button { flex: none; }
+  .page-head .tools { width: 100%; }
+  .page-head .tools button { flex: 1 1 auto; padding-inline: .6rem; }
+  .page-head .tools button.only { flex-grow: 0; }
   .page-body { padding: 14px 12px 28px; }
   .keys-page { padding: 12px; }
   .song { grid-template-columns: 8.8rem minmax(0, 1fr); }
@@ -522,7 +523,7 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
   .transport button { min-width: 2.7rem; padding-inline: .4rem; }
   .transport .clock { min-width: 7.6rem; padding-inline: 6px; }
   .transport .clock b { font-size: 1.14rem; }
-  .transport select { width: 6.2rem; padding-inline: .5rem; }
+  .transport select { width: 7.8rem; padding-inline: .5rem; }
   .transport .main-meter { display: none; }
   .facts > div { flex-basis: 45%; border-bottom: 1px solid var(--hairline); }
   #toast { inset-inline-end: 16px; bottom: 9rem; }

@@ -30,6 +30,7 @@ International, Oriental and other regional versions, and the version of the oper
 | Sets of the oldest models: the SET first, then the PCG files from PROGRAM | says so |
 | Pa1000: no Favorite banks, banks above 9 are not loaded, no presets of voice, scale and MIDI from other models | says so, and names the User banks instead |
 | Pa5X: KORG's own tool turns a SET into a KST | says so and builds nothing |
+| An operating system is for one model only | links to KORG's page, and never loads or sends one |
 | Sticks are FAT16 or FAT32 | warns about a file above 4 GB |
 
 ## Sounds of one's own
@@ -56,6 +57,19 @@ An instrument, a drum kit or a sound of the library becomes a file that a KORG l
 - The layout of KMP and KSF is in the parameter manuals of the [Triton Studio](https://www.manualsdir.com/manuals/162161/korg-triton-studio.html?page=295), the [Triton Le](https://www.manualsdir.com/manuals/159492/korg-triton-le-electric-keyboard.html?page=257) and the [NAUTILUS](https://www.manualslib.com/manual/1942309/Korg-Nautilus-Series.html?page=949).
 
 What was checked without an instrument is in [qa.md](qa.md).
+
+## Official sources
+
+What the studio says about each on the page "KORG", tab "Links", where they can be filtered by model. Looked up on 24 December 2026. Nothing from there comes with the studio.
+
+| Source | What it has | Licence | Fits |
+| --- | --- | --- | --- |
+| [Bonusware](https://www.korg.com/us/features/arrangers/bonusware/) | Styles, sounds, performances | Most are free and may be passed on unaltered, not for money. Shareware is free to try | A list for every model. Some files say which system they need, and some Arabic styles need the card RMC-PCM02 |
+| [KORG Shop](https://shop.korg.com/PA) | Packs of styles and sounds | Most are paid. The terms come with the pack | Written beside every pack |
+| [Downloads](https://www.korg.com/us/support/download/) | Manuals, system updates | On the page of each file | One model each |
+| [Downloads for the Pa5X](https://www.korg.com/us/support/download/product/0/895/) | The system, 1.5.1 of 21 December 2026, and manuals | For whoever bought the instrument. One backup copy | Pa5X only |
+| [Pa4X Oriental](https://www.korg.com/us/products/synthesizers/pa4x_oriental/) | What the instrument has | A page to read | Its sounds, styles and pads are not in an ordinary Pa4X |
+| [KORG PA Manager](https://www.korgpamanager.com/features/) | Another company's program that edits SET files | Sold on its own site. The studio is not connected to it | By its own site, Pa80 to Pa5X |
 
 ## Before anything is loaded
 

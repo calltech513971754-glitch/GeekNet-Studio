@@ -36,7 +36,7 @@ impl Racks {
     }
 
     pub fn tempo(&mut self, _: f64) {}
-    pub fn switch(&mut self, _: u32, _: bool) {}
+    pub fn wet(&mut self, _: u32, _: f32) {}
     pub fn turn(&mut self, _: u32, _: u32, _: f64, _: u64) {}
 
     pub fn tick(&mut self, say: &mut dyn FnMut(Value)) -> bool {

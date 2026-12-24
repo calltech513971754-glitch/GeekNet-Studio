@@ -1,6 +1,6 @@
 [package]
 name = "geeknet-recording"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "GeekNet Recording Studio: multitrack recording for singers and musicians"
 publish = false

@@ -729,7 +729,8 @@ function activitySettings() {
         h("td", {}, t(`did_${row.what}`), row.more !== null && row.what !== "signed_in" && [" · ", h("bdi", {}, row.what === "sign_in_failed" ? problem(row.more) : String(row.more))]), h("td", {}, ltr(row.address)))))))];
 }
 
-const aboutSettings = () => [h("h2", {}, t("settings_about")), h("div", { className: "card" }, h("p", {}, "GeekNet Recording Studio ", ltr(me.version)), h("p", {}, t("about_local")), h("p", {}, t("about_korg")), h("p", { className: "muted" }, t("about_sounds")))];
+const aboutSettings = () => [h("h2", {}, t("settings_about")), h("div", { className: "card" }, h("p", {}, "GeekNet Recording Studio ", ltr(me.version)), h("p", {}, t("about_local")), h("p", {}, t("about_korg")), h("p", {}, t("about_vst")), h("p", { className: "muted" }, t("about_sounds")),
+  h("p", { className: "muted" }, t("about_others")), h("div", { className: "actions" }, h("a", { className: "button", href: "/licenses.txt", target: "_blank", rel: "noopener noreferrer" }, icon("link"), t("about_licenses"))))];
 
 // ---------------------------------------------------------------- the guide
 

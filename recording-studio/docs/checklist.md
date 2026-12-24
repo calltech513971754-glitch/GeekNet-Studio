@@ -1,6 +1,6 @@
 # Master checklist
 
-What the specification asks for, and how it stands on 24 December 2026, version 0.1.0.
+What the specification asks for, and how it stands on 24 December 2026, version 0.2.0.
 
 - **Works**: built, and a test did it from end to end. Where the test ran is in [qa.md](qa.md).
 - **Needs a device**: built, and tested as far as a computer without that device can. It is not called finished before it was tried on the real one.
@@ -38,13 +38,17 @@ What the specification asks for, and how it stands on 24 December 2026, version 
 | --- | --- | --- |
 | Volume, pan, peak and RMS meters, equalizer, compressor, gate, de-esser, reverb, delay, limiter | Works | Each checked with signals of known size |
 | Presets for a singer, bypass, comparing A and B | Works | |
-| Dry and wet apart | In part | Reverb and delay are shared, and each track sets how much. The compressor has one knob |
+| Dry and wet apart | Works | Reverb and delay are shared, and each track sets how much. Every plug-in has a slider of its own for it |
 | Hearing oneself | In part | Through the studio, with its latency. Direct monitoring is a knob on the sound card |
 | The card's own levels: microphone gain, headphones | Needs a device | On Linux. Tried on the kernel's own test cards |
 | A separate mix for the singer | Needs a device | On outputs of its own, from a card with four or more. Every track as in the mix, or as the singer likes; the singer may set it from a tablet. Mute and solo at the desk do not reach it |
 | Talkback | Needs a device | A microphone at the desk, open while a button is held. It goes to the singer only, and enters neither a recording nor an export. An input that is recorded on a track is recorded as always |
-| Correcting time and pitch, with maqams and quarter tones | Not built | Phase 4 |
-| Plug-ins | Not built | Phase 4 |
+| Correcting time and pitch, with maqams and quarter tones | Works | The studio draws every note that was sung and names the maqam. One note or all of them move up, down and in time. The recording itself stays as it was. For one voice alone, not for a choir on one microphone |
+| Plug-ins: finding them, trying each, order, settings with the song and under a name, bypass, dry and wet | Works | CLAP and VST 3 effects. 389 free ones of Ubuntu were found and tried, and 359 of them measured. 180 come with the installation |
+| Plug-ins that fall, hang or give nonsense | Works | Every chain runs in a process of its own. The sound goes on without it, and it is started again |
+| Plug-ins on a Mac | Needs a device | Only the studio's own test plug-in is tried there, before the application is released. No plug-in of a company has been |
+| Plug-ins that are paid for | Needs a device | They need their licence and mostly a Mac. The studio shows every knob that a plug-in reports, but not the window that the plug-in draws itself |
+| Audio Units, VST 2, plug-ins on Windows, instruments as plug-ins | Not built | The free licence of VST 3 does not cover VST 2 |
 
 ## 4. KORG over MIDI
 
@@ -68,14 +72,16 @@ What the specification asks for, and how it stands on 24 December 2026, version 
 | KST of the Pa5X | In part | Kept and unpacked as a backup. Building one is left to KORG's own tool |
 | Library of sounds and styles with search, style, tempo, maqam, model, size and licence | Works | Sound, MIDI and KORG files up to 4 GB. A sound goes into the open song, a MIDI file becomes a rhythm |
 | Listening to files | Works | On the device that shows the page |
-| Editing samples: loop points, normalizing, pitch | Not built | In a song a sound can be cut, faded and moved |
+| Editing samples: start and end, loop points, fades, normalizing, pitch | Works | The studio finds the pitch and a place where the loop is not heard. The original stays |
+| Instruments and drum kits of one's own from the library | Works | Asked for besides the specification. With the maqams and quarter tones, and the band plays the kit |
+| One's own sounds as files for a KORG: WAV, KMP with KSF, SoundFont | Needs a device | By KORG's manuals, for ten kinds of models. Other programs read the files as they should. No KORG has loaded one yet |
 | Which sound or sample a style needs | In part | The studio warns when banks come without the samples of their set. It does not look inside KORG's files |
 
 ## 6. Links
 
 | | State | Note |
 | --- | --- | --- |
-| Links to KORG's own pages, no copies of packs | Works | |
+| KORG's own pages, each with its models, licence and what it fits; no copies of packs | Works | Can be filtered by model. Looked up on 24 December 2026 |
 | Everything else without the internet | Works | The program contacts no other computer |
 
 ## 7. Architecture and hardware
@@ -85,14 +91,15 @@ What the specification asks for, and how it stands on 24 December 2026, version 
 | Local, without a cloud and without a paid Apple account | Works | |
 | Engine apart from the pages; no recording through the browser | Works | |
 | Ubuntu, with ALSA | Needs a device | Recorded through a virtual cable of the kernel, at most 4 frames away |
-| Mac with Core Audio and Core MIDI | Needs a device | The code is checked for the Mac. Nobody has run it on one |
+| Mac with Core Audio and Core MIDI | Needs a device | The application is released only after all tests have passed on a Mac of GitHub, with the test card. Until now that was an Intel Mac; for Apple silicon it is built and was never run. No person has opened it yet |
 | Windows with WASAPI | In part | The code is checked for Windows. There is no installer. ASIO is not built |
 | Gaps, buffers, latency | Works | |
 | A folder for each project | Works | |
 | Encrypted backup of a whole project, and bringing it back | Works | One file. The mix of the project that came back was the same, sample by sample |
 | Putting that file on a QNAP | In part | A person puts it there. The studio sends nothing by itself |
-| Updates apart from GeekNet Studio, not while recording, back to the version before | Works | Started by a person, never by itself |
+| Updates apart from GeekNet Studio, not while recording, back to the version before | Works | Started by a person, never by itself. A song from 0.2.0 opens in 0.1.0 with every recording; if it is changed there, its plug-ins are forgotten |
 | Roland, Pioneer and other mixers | Not built | Later, as the specification says |
+| Licences of everything inside | Works | In the settings, under "About", and in `web/licenses.txt`. A test compares the list with what is built in |
 
 ## 8. Phases
 
@@ -100,5 +107,5 @@ What the specification asks for, and how it stands on 24 December 2026, version 
 | --- | --- |
 | 1: dashboard, engine, recording, mixer, projects | Built. Waits for a real sound card |
 | 2: KORG MIDI, library, backup, one real device | Built. Waits for the Pa4X |
-| 3: styles, SET, KST, more models | SET and rhythms are built, editing samples is not. Waits for the Pa4X |
-| 4: advanced voice, several screens, installation | The installation and the windows are built. Correcting pitch and time is not |
+| 3: styles, SET, KST, more models | Built, except making a KST and looking inside KORG's files. Waits for the Pa4X |
+| 4: advanced voice, several screens, installation | Built, plug-ins included. Waits for a real card, a tablet and a Mac |
