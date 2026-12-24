@@ -2,9 +2,11 @@
 //! that exists only for tests and can be unplugged by a command.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{BufferSize, ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig, SupportedBufferSize};
+#[cfg(not(target_os = "linux"))]
+use cpal::SupportedBufferSize;
+use cpal::{BufferSize, ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -26,6 +28,48 @@ pub struct Found {
     pub first_output: bool,
 }
 
+/// A volume, a switch or a choice of the card itself. The names come from the card's driver.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Level {
+    pub name: String,
+    pub index: u32,
+    pub input: bool,
+    pub volume: Option<f32>, // 0 to 1
+    pub decibels: Option<f32>,
+    pub on: Option<bool>,
+    pub choice: Option<u32>,
+    pub choices: Vec<String>,
+}
+
+/// How a person set one of them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Setting {
+    pub name: String,
+    pub index: u32,
+    pub input: bool,
+    #[serde(default)]
+    pub volume: Option<f32>,
+    #[serde(default)]
+    pub on: Option<bool>,
+    #[serde(default)]
+    pub choice: Option<u32>,
+}
+
+/// The card's own volumes. On a Mac and on Windows the system has a place for them.
+#[cfg(target_os = "linux")]
+pub use crate::linux::{levels, set};
+
+#[cfg(not(target_os = "linux"))]
+pub fn levels(_: &str) -> Result<Vec<Level>, &'static str> {
+    Ok(vec![])
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn set(_: &str, _: &Setting) -> Result<(), &'static str> {
+    Err("bad_request")
+}
+
 /// What went wrong while a card was in use.
 #[derive(Default)]
 pub struct Faults {
@@ -36,14 +80,30 @@ pub struct Faults {
 }
 
 pub const TEST_CARD: &str = "test";
-const RATES: [u32; 3] = [44100, 48000, 96000];
+pub const RATES: [u32; 3] = [44100, 48000, 96000];
 
 pub fn list(test: bool) -> Vec<Found> {
+    let mut found = real();
+    if test {
+        found.push(Found { id: TEST_CARD.into(), name: "Test card (no sound)".into(), inputs: 8, outputs: 2, rates: RATES.to_vec(), least: 32, most: 2048, first_input: found.is_empty(), first_output: found.is_empty() });
+    }
+    found
+}
+
+/// Changes when a card is plugged in or pulled out, where that can be seen without asking every card.
+pub fn there() -> String {
+    if cfg!(target_os = "linux") { std::fs::read_to_string("/proc/asound/pcm").unwrap_or_default() } else { String::new() }
+}
+
+#[cfg(target_os = "linux")]
+use crate::linux::cards as real;
+
+#[cfg(not(target_os = "linux"))]
+fn real() -> Vec<Found> {
     let host = cpal::default_host();
     let first = |device: Option<cpal::Device>| device.and_then(|device| device.id().ok()).map(|id| id.to_string());
     let (input, output) = (first(host.default_input_device()), first(host.default_output_device()));
-    let mut found: Vec<Found> = host
-        .devices()
+    host.devices()
         .into_iter()
         .flatten()
         .filter_map(|device| {
@@ -68,13 +128,10 @@ pub fn list(test: bool) -> Vec<Found> {
                 most: sizes.iter().map(|size| size.1).min().unwrap_or(2048).min(8192),
             })
         })
-        .collect();
-    if test {
-        found.push(Found { id: TEST_CARD.into(), name: "Test card (no sound)".into(), inputs: 8, outputs: 2, rates: RATES.to_vec(), least: 32, most: 2048, first_input: found.is_empty(), first_output: found.is_empty() });
-    }
-    found
+        .collect()
 }
 
+#[cfg(not(target_os = "linux"))]
 fn usable(format: SampleFormat) -> bool {
     matches!(format, SampleFormat::F32 | SampleFormat::I32 | SampleFormat::I24 | SampleFormat::I16)
 }
@@ -85,6 +142,7 @@ pub struct Wish {
     pub output: String,
     pub rate: u32,
     pub buffer: u32,
+    pub most: u16, // so many inputs at most
 }
 
 /// An open card. Dropping it closes it.
@@ -119,31 +177,14 @@ pub fn open(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u16
     if wish.output == TEST_CARD {
         return Ok(open_test(wish, faults, faster, make));
     }
-    let host = cpal::default_host();
-    let device = |id: &str| id.parse().ok().and_then(|id| host.device_by_id(&id)).ok_or("card_gone");
-    let output = device(&wish.output)?;
-    let input = wish.input.as_deref().map(device).transpose()?;
-    let choose = |list: Vec<cpal::SupportedStreamConfigRange>, enough: u16| {
-        list.into_iter()
-            .filter(|range| usable(range.sample_format()) && range.contains_rate(wish.rate) && range.channels() <= 64)
-            // For the input every channel there is; for the output two. Then the best samples.
-            .max_by_key(|range| {
-                let channels = if enough > 0 { -(range.channels() as i32 - enough as i32).abs() } else { range.channels() as i32 };
-                (channels, matches!(range.sample_format(), SampleFormat::F32) as i32 * 2 + (range.sample_format() != SampleFormat::I16) as i32)
-            })
-            .map(|range| (range.channels(), range.sample_format()))
-            .ok_or("card_settings")
-    };
-    let (out_channels, out_format) = choose(output.supported_output_configs().map_err(code)?.collect(), 2)?;
-    let taken = match &input {
-        Some(input) => Some(choose(input.supported_input_configs().map_err(code)?.collect(), 0)?),
-        None => None,
-    };
-    let inputs = taken.map_or(0, |(channels, _)| channels);
+    let (output, out_channels, out_format) = way(&wish.output, wish.rate, None)?;
+    let input = wish.input.as_deref().map(|id| way(id, wish.rate, Some(wish.most))).transpose()?;
+    let inputs = input.as_ref().map_or(0, |(_, channels, _)| *channels);
     let (into, out_of) = make(inputs, out_channels);
     let config = |channels| StreamConfig { channels, sample_rate: wish.rate, buffer_size: BufferSize::Fixed(wish.buffer) };
     let mut streams = vec![];
-    if let (Some(input), Some((channels, format))) = (&input, taken) {
+    if let Some((input, channels, format)) = &input {
+        let channels = *channels;
         streams.push(match format {
             SampleFormat::F32 => take::<f32>(input, config(channels), into, faults.clone()),
             SampleFormat::I32 => take::<i32>(input, config(channels), into, faults.clone()),
@@ -163,6 +204,51 @@ pub fn open(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u16
     Ok(Open { _streams: streams, test: None, inputs, outputs: out_channels })
 }
 
+/// The card as cpal knows it, how many channels of it are opened, and the kind of samples. For the output two
+/// channels are enough; for an input it says how many at most.
+#[cfg(target_os = "linux")]
+fn way(id: &str, rate: u32, input: Option<u16>) -> Result<(cpal::Device, u16, SampleFormat), &'static str> {
+    let (names, channels, format) = crate::linux::way(id, rate, input)?;
+    let host = cpal::default_host();
+    let device = names.iter().find_map(|name| host.device_by_id(&name.parse().ok()?)).ok_or("card_gone")?;
+    Ok((device, channels, format))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn way(id: &str, rate: u32, input: Option<u16>) -> Result<(cpal::Device, u16, SampleFormat), &'static str> {
+    let device = id.parse().ok().and_then(|id| cpal::default_host().device_by_id(&id)).ok_or("card_gone")?;
+    let list: Vec<_> = if input.is_some() { device.supported_input_configs().map_err(code)?.collect() } else { device.supported_output_configs().map_err(code)?.collect() };
+    let (channels, format) = list
+        .into_iter()
+        .filter(|range| usable(range.sample_format()) && range.contains_rate(rate) && range.channels() <= 64)
+        .max_by_key(|range| {
+            let channels = range.channels() as i32;
+            (-(channels - input.unwrap_or(2) as i32).abs(), matches!(range.sample_format(), SampleFormat::F32) as i32 * 2 + (range.sample_format() != SampleFormat::I16) as i32)
+        })
+        .map(|range| (range.channels(), range.sample_format()))
+        .ok_or("card_settings")?;
+    Ok((device, channels, format))
+}
+
+/// When something was at the microphone or will be at the headphones, by one clock for both. On Linux cpal counts the
+/// time of each stream from its own beginning, so only the way from the card to this call is taken from it there.
+fn moment(called: cpal::StreamInstant, there: cpal::StreamInstant) -> u64 {
+    if !cfg!(target_os = "linux") {
+        return there.as_nanos() as u64;
+    }
+    static BEGAN: OnceLock<Instant> = OnceLock::new();
+    let now = BEGAN.get_or_init(Instant::now).elapsed().as_nanos() + 1_000_000_000_000;
+    (now + there.as_nanos() - called.as_nanos()) as u64
+}
+
+/// The first time that a card calls, its thread is put before everything else. On a Mac and on Windows cpal does it.
+fn first(called: &mut bool) {
+    if !std::mem::replace(called, true) {
+        #[cfg(target_os = "linux")]
+        crate::linux::come_first();
+    }
+}
+
 fn watch(faults: Arc<Faults>, side: usize) -> impl FnMut(cpal::Error) + Send + 'static {
     move |error| match error.kind() {
         ErrorKind::Xrun => {
@@ -180,13 +266,14 @@ fn take<T: SizedSample + Send + 'static>(device: &cpal::Device, config: StreamCo
 where
     f32: FromSample<T>,
 {
-    let (mut samples, calls) = (vec![0f32; LONGEST], faults.clone());
+    let (mut samples, calls, mut called) = (vec![0f32; LONGEST], faults.clone(), false);
     device
         .build_input_stream(
             config,
             move |data: &[T], info: &cpal::InputCallbackInfo| {
+                let time = moment(info.timestamp().callback, info.timestamp().capture);
+                first(&mut called);
                 calls.alive.fetch_add(1, Relaxed);
-                let time = info.timestamp().capture.as_nanos() as u64;
                 let samples = &mut samples[..data.len().min(LONGEST)];
                 for (sample, value) in samples.iter_mut().zip(data) {
                     *sample = f32::from_sample_(*value);
@@ -200,13 +287,14 @@ where
 }
 
 fn give<T: SizedSample + FromSample<f32> + Send + 'static>(device: &cpal::Device, config: StreamConfig, mut out_of: OutOf, faults: Arc<Faults>) -> Result<cpal::Stream, &'static str> {
-    let (mut samples, calls) = (vec![0f32; LONGEST], faults.clone());
+    let (mut samples, calls, mut called) = (vec![0f32; LONGEST], faults.clone(), false);
     device
         .build_output_stream(
             config,
             move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+                let time = moment(info.timestamp().callback, info.timestamp().playback);
+                first(&mut called);
                 calls.alive.fetch_add(1, Relaxed);
-                let time = info.timestamp().playback.as_nanos() as u64;
                 let samples = &mut samples[..data.len().min(LONGEST)];
                 out_of(samples, time);
                 for (value, sample) in data.iter_mut().zip(samples) {

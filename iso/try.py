@@ -122,7 +122,7 @@ def over_ssh(folder, command):
 def recording_studio(folder, computer, patience):
     """The other studio on the disc, as a person at a browser uses it."""
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "recording-studio" / "tests"))
-    from client import Client
+    from client import Client, Refused
 
     computer.wait_for(RECORDING_PORT, 60 * patience)
     code = re.search(r"Setup code:\s+(\S+)", over_ssh(folder, "cat /run/geeknet-recording/console.issue").stdout)
@@ -133,19 +133,29 @@ def recording_studio(folder, computer, patience):
         person.set_up(code[1], "admin", PASSWORD)
         card = person.until(lambda state: state["whole"]["card"], 60 * patience, "a sound card")
         print("sound cards:", json.dumps(person.whole()["cards"], ensure_ascii=False), "\nopened:", card, flush=True)
+        for level in person.get("levels")["cards"][0]["levels"]:
+            print("level:", level["name"], "in" if level["input"] else "out", level["volume"], level["on"], flush=True)
+        # The sound card of a virtual computer is not made for the shortest buffers.
+        person.do("card", input=card["input"], output=card["output"], buffer=1024)
+        person.until(lambda state: (state["whole"]["card"] or {}).get("buffer") == 1024, 30, "a longer buffer")
+        first = over_ssh(folder, "ps -eLo rtprio,comm | grep cpal").stdout.split()
+        if first[::2] != ["70", "70"]:
+            computer.give_up(f"the sound does not come before other work: {first}")
         song = person.do("create", name="שיר ניסיון", client="", rate=48000, tempo=120, beats=4)["id"]
         person.do("add_track", name="קול")
         voice = person.project()["tracks"][0]["id"]
         person.do("track", track=voice, name="קול", inputs=[0], armed=True, monitor=False)
         person.record(0, 30)
         takes, notes = person.project()["tracks"][0]["takes"], [note["code"] for note in person.whole()["notes"]]
-        print("recorded", takes[0]["length"] / 48000, "seconds, latency", person.state()["now"].get("latency"), "ms, notes:", notes, flush=True)
-        if len(takes) != 1 or takes[0]["length"] < 30 * 48000 or "samples_lost" in notes:
+        seconds = (takes[0]["at"] + takes[0]["length"]) / 48000
+        print("recorded", seconds, "seconds, latency", person.state()["now"].get("latency"), "ms, notes:", notes, flush=True)
+        if len(takes) != 1 or not 30 <= seconds < 32 or "samples_lost" in notes:
             computer.give_up("the recording is not whole")
         person.do("record", **{"from": 0})
         person.until(lambda state: state["now"].get("position", 0) > 10 * 48000, 60, "the second recording")
         computer.tell("system_reset")
         computer.wait_for(RECORDING_PORT, 300 * patience)
+        computer.wait_for(OTHER_PORT, 60 * patience)
         person.sign_in("admin", PASSWORD)
         if not person.get("projects")["projects"][0]["unfinished"]:
             computer.give_up("the studio forgot the recording that the power cut ended")
@@ -154,7 +164,7 @@ def recording_studio(folder, computer, patience):
         print("after the power cut:", [take["length"] / 48000 for take in takes], "seconds, notes:", notes, flush=True)
         if len(takes) != 2 or takes[1]["length"] < 8 * 48000 or "recovered" not in notes:
             computer.give_up("the recording that the power cut ended is not whole")
-    except (AssertionError, OSError) as error:
+    except (AssertionError, OSError, Refused) as error:
         print(over_ssh(folder, "cat /proc/asound/cards; ls -l /dev/snd; systemctl --no-pager status geeknet-recording").stdout)
         computer.give_up(f"the recording studio: {error}")
 
@@ -219,9 +229,12 @@ def main():
         computer.give_up(f"what the person can reach is not right: {checks}")
     computer.show("repair-screen")
     if "--recording" in sys.argv:
-        recording_studio(folder, computer, patience)
+        computer.press("ret")
         time.sleep(5 * patience)
         computer.show("login-screen")
+        recording_studio(folder, computer, patience)
+        time.sleep(10 * patience)
+        computer.show("after-the-power-cut")
     if "--keep" in sys.argv:
         print("running; monitor:", computer.monitor)
         return

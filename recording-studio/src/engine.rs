@@ -241,6 +241,8 @@ struct Shared {
     reduction: AtomicU32,
     load: AtomicU32,
     late: AtomicU32, // blocks that the disk did not bring in time
+    fed: AtomicI64,  // by how much the frames of the input are ahead of those that were given to the headphones
+    behind: AtomicI64, // and by how much the frames of the output are ahead of what is heard in them
     band: AtomicU32, // whether it plays, its part and its chord
     beat: AtomicU64,
     probe: AtomicU64,
@@ -319,18 +321,44 @@ impl Catch {
 
 type Stamp = (u64, u64); // a frame and its time in nanoseconds
 
-/// Frames that the card itself lost, judged by its clock.
+/// Counts the frames of one side of the card, also those that the card itself lost, judged by its clock.
 struct Clock {
     rate: f64,
     index: u64,
     next: u64,
+    late: f64,  // frames since the clock jumped
+    jumped: u8, // for so many more calls the jump is watched
+    said: u8,   // and for so many the card's word counts that it lost something
 }
 
+/// The card's word and the jump of its clock do not always come in the same call, and after a stop the clock is only
+/// right when the card has really begun again.
+const WATCHED: u8 = 16;
+
 impl Clock {
+    fn new(rate: f64) -> Self {
+        Self { rate, index: 0, next: 0, late: 0.0, jumped: 0, said: 0 }
+    }
+
+    /// How many frames are missing before these. They are counted here.
     fn missed(&mut self, time: u64, frames: usize, gap: bool) -> u64 {
-        let late = (time as f64 - self.next as f64) * self.rate / 1e9;
-        let missed = if gap && self.next > 0 && late > frames as f64 / 4.0 && late < self.rate * 10.0 { late.round() as u64 } else { 0 };
+        let late = if self.next > 0 { (time as f64 - self.next as f64) * self.rate / 1e9 } else { 0.0 };
         self.next = time + (frames as f64 * 1e9 / self.rate) as u64;
+        self.said = if gap { WATCHED } else { self.said.saturating_sub(1) };
+        let jump = late > frames as f64 / 4.0 && late < self.rate * 10.0;
+        if jump {
+            self.late = if self.jumped > 0 { self.late } else { 0.0 };
+            self.jumped = WATCHED;
+        }
+        if self.jumped == 0 {
+            return 0;
+        }
+        self.late += late;
+        self.jumped -= 1;
+        // The small rest is counted once, when the card runs evenly again.
+        let least = if self.jumped == WATCHED / 2 { 16.0 } else { frames as f64 / 4.0 };
+        let missed = if self.said > 0 && self.late > least { self.late.round() as u64 } else { 0 };
+        self.late -= missed as f64;
         self.index += missed;
         missed
     }
@@ -343,6 +371,7 @@ struct Listen {
     shared: Arc<Shared>,
     stamps: Producer<Stamp>,
     monitor: Producer<f32>,
+    given: u64, // frames for the headphones
     asked: Consumer<Option<Box<Catch>>>,
     trash: Producer<Trash>,
     catch: Option<Box<Catch>>,
@@ -367,9 +396,10 @@ impl Listen {
         }
         if let Ok(chunk) = self.monitor.write_chunk_uninit(data.len()) {
             chunk.fill_from_iter(data.iter().copied());
+            self.given += frames as u64;
         }
         if let Some(catch) = &mut self.catch {
-            if catch.frames > 0 || catch.pending > 0 {
+            if catch.frames + catch.pending > 0 {
                 catch.pending += missed;
             }
             let (inputs, channels) = (std::mem::take(&mut catch.inputs), self.channels);
@@ -382,6 +412,7 @@ impl Listen {
             catch.push(frames, data.chunks_exact(channels).flat_map(|frame| places[..width].iter().map(|place| frame[*place])));
         }
         self.clock.index += frames as u64;
+        self.shared.fed.store(self.clock.index as i64 - self.given as i64, Release);
     }
 }
 
@@ -398,6 +429,7 @@ struct Speak {
     shared: Arc<Shared>,
     stamps: Producer<Stamp>,
     monitor: Consumer<f32>,
+    taken: u64, // frames of the monitor
     ins: usize,
     primed: bool,
     heard: Vec<f32>, // the monitored inputs of this block
@@ -424,7 +456,15 @@ impl Speak {
         let began = Instant::now();
         let frames = data.len() / self.channels;
         let gap = self.faults.new_gap[1].swap(false, Relaxed);
-        self.clock.missed(time, frames, gap);
+        let missed = self.clock.missed(time, frames, gap);
+        if missed > 0 && self.scene.playing {
+            // The singer did not stand still. What could not be heard is skipped, and the song stays with the voice.
+            self.elapsed += missed as i64;
+            self.scene.owed.iter_mut().for_each(|owed| *owed += missed as usize);
+        }
+        if let Some(catch) = &mut self.catch && catch.frames + catch.pending > 0 {
+            catch.pending += missed;
+        }
         let _ = self.stamps.push((self.clock.index, time));
         while let Ok(told) = self.told.pop() {
             self.obey(told);
@@ -557,10 +597,13 @@ impl Speak {
             let extra = (waiting - size) / self.ins * self.ins;
             if let Ok(chunk) = self.monitor.read_chunk(extra) {
                 chunk.commit_all();
+                self.taken += (extra / self.ins) as u64;
             }
             self.primed = true;
         }
         if self.primed && let Ok(chunk) = self.monitor.read_chunk(size) {
+            self.shared.behind.store(self.clock.index as i64 - self.taken as i64 - self.shared.fed.load(Acquire), Release);
+            self.taken += frames as u64;
             for (place, sample) in self.heard.iter_mut().zip(chunk) {
                 *place = sample;
             }
@@ -874,6 +917,8 @@ pub struct Engine {
     device: Option<Device>,
     wanted: Option<(Wish, i64)>, // a card that was lost and is looked for
     tried: Instant,
+    cards: [String; 2], // what was there when the cards were listed, and a moment ago
+    looked: Instant,
     song: Song,
     click: (bool, f32),
     spools: mpsc::Sender<Option<Spool>>,
@@ -900,6 +945,8 @@ impl Engine {
             device: None,
             wanted: None,
             tried: Instant::now(),
+            cards: Default::default(),
+            looked: Instant::now(),
             song: Song::default(),
             click: (false, -12.0),
             spools,
@@ -949,6 +996,7 @@ impl Engine {
             }
             Ask::Send { bytes } => self.wires.as_ref().ok_or("no_korg").and_then(|wires| wires.send(&bytes)),
             Ask::Cards => {
+                self.cards = [card::there(), card::there()];
                 let cards = card::list(self.test);
                 (self.say)(json!({"is": "cards", "cards": cards}));
                 Ok(())
@@ -956,7 +1004,7 @@ impl Engine {
             Ask::Open { input, output, rate, buffer, extra } => {
                 self.close(None);
                 self.wanted = None;
-                self.open(Wish { input, output, rate, buffer }, extra)
+                self.open_card(Wish { input, output, rate, buffer, most: 64 }, extra)
             }
             Ask::Close => {
                 self.close(None);
@@ -1011,6 +1059,14 @@ impl Engine {
         }
     }
 
+    /// Some cards cannot use all of their inputs with every rate and buffer. Then it is opened with two.
+    fn open_card(&mut self, wish: Wish, extra: i64) -> Result<(), &'static str> {
+        match self.open(wish.clone(), extra) {
+            Err("card_settings") if wish.input.is_some() => self.open(Wish { most: 2, ..wish }, extra),
+            result => result,
+        }
+    }
+
     fn open(&mut self, wish: Wish, extra: i64) -> Result<(), &'static str> {
         let shared = Arc::new(Shared {
             position: AtomicI64::new(self.route.start.max(0)),
@@ -1024,6 +1080,8 @@ impl Engine {
             reduction: AtomicU32::new(0),
             load: AtomicU32::new(0),
             late: AtomicU32::new(0),
+            fed: AtomicI64::new(0),
+            behind: AtomicI64::new(0),
             band: AtomicU32::new(15 << 4),
             beat: AtomicU64::new(0),
             probe: AtomicU64::new(u64::MAX),
@@ -1041,8 +1099,8 @@ impl Engine {
         let opened = card::open(&wish, faults.clone(), self.faster, move |inputs, outputs| {
             let ins = inputs as usize;
             let (to_monitor, monitor) = RingBuffer::new((ins * 8192 * 4).max(1));
-            let clock = || Clock { rate, index: 0, next: 0 };
-            let mut listen = Listen { channels: ins.max(1), clock: clock(), faults: calls.0.clone(), shared: calls.1.clone(), stamps: in_stamps, monitor: to_monitor, asked, trash: in_trash, catch: None };
+            let clock = || Clock::new(rate);
+            let mut listen = Listen { channels: ins.max(1), clock: clock(), faults: calls.0.clone(), shared: calls.1.clone(), stamps: in_stamps, monitor: to_monitor, given: 0, asked, trash: in_trash, catch: None };
             let mut speak = Speak {
                 channels: outputs as usize,
                 clock: clock(),
@@ -1050,6 +1108,7 @@ impl Engine {
                 shared: calls.1,
                 stamps: out_stamps,
                 monitor,
+                taken: 0,
                 ins,
                 primed: false,
                 heard: vec![0.0; ins * 8192],
@@ -1151,7 +1210,8 @@ impl Engine {
         Ok(())
     }
 
-    /// How many frames after it is played a sound comes back through the microphone, by the card's own clock.
+    /// By how much the frames of the input are ahead of those of the output that were in the air together, by the
+    /// card's own clock. Both are counted from the card's first call.
     fn shift(&mut self) -> Option<i64> {
         let device = self.device.as_mut()?;
         let rate = device.wish.rate as f64;
@@ -1172,6 +1232,13 @@ impl Engine {
             starts[side] = offsets[offsets.len() / 2];
         }
         Some(((starts[1] - starts[0]) * rate / 1e9).round() as i64 + device.extra)
+    }
+
+    /// How long a voice takes from the microphone through the studio to the headphones, in milliseconds.
+    fn latency(&mut self) -> Option<f64> {
+        let shift = self.shift()?;
+        let device = self.device.as_ref()?;
+        Some((shift + device.shared.behind.load(Acquire)) as f64 * 1000.0 / device.wish.rate as f64)
     }
 
     fn play(&mut self, from: i64, counted: i64, around: Option<(i64, i64)>, until: Option<i64>, reels: Vec<Reel>) -> Result<(), &'static str> {
@@ -1338,7 +1405,8 @@ impl Engine {
         let found = first as i64 + best as i64 - played as i64;
         let extra = device.extra + found - shift;
         device.extra = extra;
-        (self.say)(json!({"is": "measured", "frames": found, "extra": extra, "alike": alike}));
+        let latency = self.latency();
+        (self.say)(json!({"is": "measured", "latency": latency, "extra": extra, "alike": alike}));
         Ok(())
     }
 
@@ -1366,9 +1434,19 @@ impl Engine {
         }
         if self.device.is_none() && self.tried.elapsed() > Duration::from_secs(2) && let Some((wish, extra)) = self.wanted.clone() {
             self.tried = Instant::now();
-            if self.open(wish, extra).is_ok() {
+            if self.open_card(wish, extra).is_ok() {
                 self.wanted = None;
             }
+        }
+        if self.recording.is_none() && self.looked.elapsed() > Duration::from_secs(1) {
+            // A card that was plugged in is ready when nothing changed for a second.
+            (self.looked, self.cards[1]) = (Instant::now(), {
+                let there = card::there();
+                if there != self.cards[0] && there == self.cards[1] {
+                    self.ask(Ask::Cards);
+                }
+                there
+            });
         }
         if let Some(recording) = &self.recording {
             if recording.rolls.iter().any(|roll| roll.trouble.load(Acquire)) {
@@ -1395,7 +1473,7 @@ impl Engine {
     }
 
     fn now(&mut self) {
-        let shift = self.shift();
+        let latency = self.latency();
         let Some(device) = &self.device else {
             (self.say)(json!({"is": "now", "card": false, "waiting": self.wanted.is_some()}));
             return;
@@ -1420,7 +1498,7 @@ impl Engine {
             "load": round(drop_to_zero(&shared.load)),
             "late": shared.late.load(Relaxed),
             "gaps": device.faults.gaps.load(Relaxed),
-            "latency": shift.map(|frames| frames as f64 * 1000.0 / device.wish.rate as f64),
+            "latency": latency,
         });
         (self.say)(now);
     }
@@ -1475,6 +1553,8 @@ fn carve(pieces: Vec<Piece>, from: i64, to: i64) -> Vec<Piece> {
 
 /// The engine as a process: orders come in as lines, and it answers in lines. When the orders end, so does it.
 pub fn main() {
+    #[cfg(target_os = "linux")]
+    crate::linux::stay_in_memory();
     let faster = std::env::var("GEEKNET_TEST_CARD").ok().and_then(|value| value.parse().ok()).unwrap_or(0.0);
     let (sender, orders) = mpsc::channel();
     let (heard, notes) = mpsc::channel();
@@ -1749,12 +1829,25 @@ mod tests {
 
     #[test]
     fn frames_that_the_card_lost_are_counted_by_its_clock() {
-        let mut clock = Clock { rate: 48000.0, index: 0, next: 0 };
         let time = |frame: u64| 1_000_000_000 + frame * 1_000_000 / 48;
-        assert_eq!(clock.missed(time(0), 480, false), 0);
-        assert_eq!(clock.missed(time(480), 480, true), 0); // it said so, but nothing is missing
-        assert_eq!(clock.missed(time(960 + 1440), 480, true), 1440);
-        assert_eq!(clock.missed(time(2880 + 300), 480, false), 0); // late, but it did not say that anything is lost
+        // What is missing before each call of 480 frames, and when the card says that it lost something.
+        let count = |late: &[(usize, u64)], said: &[usize]| {
+            let (mut clock, mut place, mut missed) = (Clock::new(48000.0), 0, vec![]);
+            for call in 0..40 {
+                place += late.iter().filter(|(when, _)| *when == call).map(|(_, frames)| frames).sum::<u64>();
+                missed.push(clock.missed(time(place), 480, said.contains(&call)));
+                place += 480;
+            }
+            assert_eq!(clock.index, missed.iter().sum::<u64>());
+            missed.iter().enumerate().filter(|(_, frames)| **frames > 0).map(|(call, frames)| (call, *frames)).collect::<Vec<_>>()
+        };
+        assert_eq!(count(&[], &[5]), []); // it said so, but nothing is missing
+        assert_eq!(count(&[(5, 300)], &[]), []); // late, but it did not say that anything is lost
+        assert_eq!(count(&[(5, 1440)], &[5]), [(5, 1440)]);
+        assert_eq!(count(&[(5, 1440)], &[3]), [(5, 1440)]);
+        assert_eq!(count(&[(5, 1440)], &[9]), [(9, 1440)]);
+        assert_eq!(count(&[(5, 1440), (7, 60)], &[5]), [(5, 1440), (12, 60)]); // it took a while to begin again
+        assert_eq!(count(&[(5, 1440), (20, 960), (30, 500)], &[5, 20]), [(5, 1440), (20, 960), (30, 500)]);
     }
 
     #[test]
@@ -1762,7 +1855,10 @@ mod tests {
         let mut bench = Bench::new("measure", 1.0, 48000, 256);
         bench.engine.ask(Ask::Measure { input: 0 });
         let measured = bench.until("measured", 1.0);
-        assert_eq!((&measured["frames"], &measured["extra"]), (&json!(card::TEST_OUT + card::TEST_IN), &json!(0)));
+        assert_eq!(measured["extra"], 0);
+        // The way through the card, and one buffer in the studio.
+        let latency = measured["latency"].as_f64().unwrap() * 48.0;
+        assert!((latency - (card::TEST_OUT + card::TEST_IN + 256) as f64).abs() < 2.0, "{latency}");
         bench.engine.ask(Ask::Measure { input: 3 });
         assert_eq!(bench.until("refused", 1.0)["error"], "not_heard");
     }

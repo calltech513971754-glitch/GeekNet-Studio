@@ -1,0 +1,122 @@
+"""Installs the program on this computer as a service, and does to it what happens to a service. It needs root and
+systemd and changes the computer, so it is for an empty one only: GitHub's.
+
+    sudo python3 -B tests/installation.py PROGRAM"""
+
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from client import Client
+
+HERE = Path(__file__).resolve().parent.parent
+DATA = Path("/var/lib/geeknet-recording")
+ADDRESS = "https://127.0.0.1:8490"
+PASSWORD = "a password for tests"
+
+
+def run(*command, answers=""):
+    done = subprocess.run(command, input=answers, capture_output=True, text=True, check=False)
+    print("$", " ".join(map(str, command)), "->", done.returncode, (done.stdout + done.stderr).strip()[-300:], flush=True)
+    return done
+
+
+def package(folder, program):
+    folder.mkdir()
+    shutil.copy(HERE / "install.sh", folder)
+    shutil.copytree(HERE / "system", folder / "system")
+    (folder / "geeknet-recording").write_bytes(program)
+    (folder / "geeknet-recording").chmod(0o755)
+    return folder / "install.sh"
+
+
+def health(address=ADDRESS):
+    try:
+        return json.loads(Client(address).send("GET", "/api/health")[2])
+    except OSError:
+        return {}
+
+
+def wait(check, what):
+    end = time.monotonic() + 30
+    while not check():
+        assert time.monotonic() < end, what
+        time.sleep(0.3)
+
+
+def main():
+    program = Path(sys.argv[1]).read_bytes()
+    version = subprocess.run([sys.argv[1], "version"], capture_output=True, text=True, check=True).stdout.strip()
+    work = Path(tempfile.mkdtemp())
+    newer = version[:-1] + "9"
+    first = package(work / "first", program)
+    second = package(work / "second", program.replace(version.encode(), newer.encode()))
+    broken = package(work / "broken", b'#!/bin/sh\n[ "$1" = version ] && echo 9.9.9\nexit 1\n')
+
+    # A sound card for tests, because this computer has none.
+    Path("/etc/systemd/system/geeknet-recording.service.d").mkdir(parents=True)
+    Path("/etc/systemd/system/geeknet-recording.service.d/test.conf").write_text("[Service]\nEnvironment=GEEKNET_TEST_CARD=1\n")
+
+    done = run("sh", first, answers="y\n")
+    assert done.returncode == 0 and f"GeekNet Recording Studio {version} runs." in done.stdout
+    code = re.search(r"Setup code:\s+(\S+)", done.stdout)[1]
+    wait(lambda: health().get("card"), "a sound card")
+    assert DATA.stat().st_mode & 0o777 == 0o700 and DATA.owner() == "geeknet-recording"
+    status = run("systemctl", "show", "geeknet-recording", "-p", "User,NoNewPrivileges,ProtectSystem,CapabilityBoundingSet,LimitRTPRIO").stdout
+    assert "User=geeknet-recording" in status and "ProtectSystem=strict" in status and "LimitRTPRIO=95" in status
+    print(run("systemd-analyze", "security", "geeknet-recording", "--no-pager").stdout.splitlines()[-1])
+
+    person = Client(ADDRESS).set_up(code, "admin", PASSWORD)
+    song = person.do("create", name="שיר", client="", rate=48000, tempo=120, beats=4)["id"]
+    person.do("add_track", name="קול")
+    voice = person.project()["tracks"][0]["id"]
+    person.do("track", track=voice, name="קול", inputs=[0], armed=True, monitor=False)
+    assert "Setup code" not in Path("/run/geeknet-recording/console.issue").read_text()
+
+    # Nothing is changed under a recording.
+    person.do("record", **{"from": 0})
+    person.until(lambda state: state["now"].get("position", 0) > 48000, 15, "a recording")
+    refused = run("sh", second)
+    assert refused.returncode == 1 and "recording now" in refused.stderr
+    assert "It counts from the next start" in run("geeknet-recording", "port", "8490").stdout
+    assert health()["recording"]
+
+    # The service is stopped in the middle of it, as when the computer is shut down: the recording is whole.
+    assert run("systemctl", "restart", "geeknet-recording").returncode == 0
+    wait(lambda: health().get("card"), "the studio again")
+    person.sign_in("admin", PASSWORD)
+    person.do("open", id=song)
+    assert person.project()["tracks"][0]["takes"][0]["length"] > 48000
+
+    # A newer version, and back.
+    assert run("sh", second).returncode == 0 and health()["version"] == newer
+    assert run("sh", second, "--back").returncode == 0 and health()["version"] == version
+    assert run("sh", second).returncode == 0 and health()["version"] == newer
+
+    # A newer version that does not start leaves the one before.
+    failed = run("sh", broken)
+    assert failed.returncode == 1 and f"Version {newer} is back." in failed.stderr
+    wait(lambda: health().get("version") == newer, "the version before")
+    assert DATA.joinpath("projects", song, "project.json").exists()
+
+    # It falls, and systemd starts it again.
+    run("systemctl", "kill", "-s", "KILL", "geeknet-recording")
+    wait(lambda: health().get("ok"), "the studio after it fell")
+
+    # Closed to the network, on another port.
+    run("geeknet-recording", "port", "8495")
+    run("geeknet-recording", "network", "off")
+    wait(lambda: health("http://127.0.0.1:8495").get("ok"), "the studio on the other port")
+    listening = run("ss", "-Hltn", "sport = :8495").stdout
+    assert "127.0.0.1:8495" in listening and "0.0.0.0" not in listening
+    print("the installation is as it should be")
+
+
+if __name__ == "__main__":
+    main()

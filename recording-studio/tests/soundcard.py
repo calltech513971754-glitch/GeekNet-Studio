@@ -1,0 +1,263 @@
+"""The program with the sound system of a real Linux: a small computer in QEMU, with the kernel of Ubuntu and the
+sound cards that the kernel can make by itself. One of them is a cable: what is played comes back on its input, which
+shows whether a recording lies where it was sung. Another is a card that can be pulled out.
+
+    python3 -B tests/soundcard.py PROGRAM FOLDER [CHECK ...]
+
+It needs apt, qemu-system-x86_64, busybox-static, cpio, kmod and zstd. FOLDER keeps the kernel for the next time."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).parent))
+from client import Client, Refused
+from test_whole import PASSWORD, RATE, codes, left_side, sound
+
+PORT = 18590
+MODULES = ["snd-hda-codec-generic", "snd-hda-intel", "snd-aloop", "snd-dummy"]
+CABLE, BACK, BUILT_IN = "alsa:hw:CARD=Loopback,DEV=0", "alsa:hw:CARD=Loopback,DEV=1", "alsa:hw:CARD=Intel,DEV=0"
+BEGIN = """#!/bin/busybox sh
+/bin/busybox --install -s /bin
+export PATH=/bin HOME=/data GEEKNET_RECORDING_DATA=/data
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev; mount -t tmpfs tmpfs /data
+ip link set lo up; ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0
+echo /bin/modprobe > /proc/sys/kernel/modprobe
+for module in MODULES; do modprobe $module; done
+geeknet-recording network on
+geeknet-recording run > /dev/console 2>&1 &
+while :; do sh; done
+"""
+
+
+def run(*words, **more):
+    return subprocess.run([str(word) for word in words], check=True, capture_output=True, text=True, **more).stdout
+
+
+def kernel(folder):
+    """The newest kernel of this Ubuntu, with all of its modules. Gives back its version."""
+    found = re.search(r"Depends: linux-image-(\S+)", run("apt-cache", "depends", "linux-image-generic"))[1]
+    root = folder / f"kernel-{found}"
+    if not root.exists():
+        packages = folder / "packages"
+        packages.mkdir(parents=True, exist_ok=True)
+        run("apt-get", "download", *(f"{kind}-{found}" for kind in ("linux-image", "linux-modules", "linux-modules-extra")), cwd=packages)
+        for package in packages.glob("*.deb"):
+            run("dpkg-deb", "-x", package, folder / "unpacked")
+        shutil.rmtree(packages)
+        (folder / "unpacked").rename(root)
+        run("depmod", "-b", root, found)
+    return root, found
+
+
+def disk(folder, program):
+    """What the small computer has in its memory: busybox, the program with its libraries, and the sound drivers."""
+    (source, version), root = kernel(folder), folder / "root"
+    shutil.rmtree(root, ignore_errors=True)
+    for name in ("bin", "proc", "sys", "dev", "data", "run", "tmp", "lib64"):
+        (root / name).mkdir(parents=True)
+    shutil.copy2("/usr/bin/busybox", root / "bin/busybox")
+    shutil.copy2(program, root / "bin/geeknet-recording")
+    for library in re.findall(r"(/\S+) \(0x", run("ldd", program)):
+        (root / library[1:]).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(library, root / library[1:])
+    shutil.copytree("/usr/share/alsa", root / "usr/share/alsa", ignore=lambda *_: ["ucm", "ucm2"])
+    for module in MODULES:
+        for path in re.findall(r"insmod (\S+)", run("modprobe", "-d", source, "-S", version, "--show-depends", module)):
+            there = root / Path(path).relative_to(source).with_suffix("")
+            if not there.exists():
+                there.parent.mkdir(parents=True, exist_ok=True)
+                run("zstd", "-q", "-d", path, "-o", there)
+    run("depmod", "-b", root, version)
+    (root / "init").write_text(BEGIN.replace("MODULES", " ".join(MODULES)))
+    (root / "init").chmod(0o755)
+    subprocess.run(f"find . | cpio -o -H newc --quiet | gzip -1 > {folder}/disk.gz", shell=True, cwd=root, check=True)
+    return next(source.glob("boot/vmlinuz-*"))
+
+
+class Computer:
+    def __init__(self, folder, program):
+        fast = ["-enable-kvm", "-cpu", "host"] if os.access("/dev/kvm", os.W_OK) else ["-accel", "tcg,thread=multi", "-cpu", "max"]
+        self.process = subprocess.Popen(
+            ["qemu-system-x86_64", *fast, "-m", "1024", "-smp", "2", "-nographic", "-no-reboot", "-kernel", disk(folder, program), "-initrd", folder / "disk.gz",
+             "-append", "console=ttyS0 quiet panic=-1", "-nic", f"user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:{PORT}-:8490",
+             "-audiodev", "none,id=sound", "-device", "intel-hda", "-device", "hda-duplex,audiodev=sound"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        self.said, self.turns = "", 0
+        threading.Thread(target=self.listen, daemon=True).start()
+
+    def listen(self):
+        while part := self.process.stdout.read1():
+            self.said += part.decode(errors="replace")
+
+    def until(self, what, seconds, since=0):
+        end = time.monotonic() + seconds
+        while not (found := re.search(what, self.said[since:])):
+            if time.monotonic() > end or self.process.poll() is not None:
+                raise AssertionError(f"not within {seconds} seconds: {what}\n{self.said[-3000:]}")
+            time.sleep(0.05)
+        return found
+
+    def shell(self, command, seconds=30):
+        """Does something on the small computer, and gives back what it says."""
+        self.turns += 1
+        since, mark = len(self.said), f"done-{self.turns}"
+        self.process.stdin.write(f"{command}; echo {mark[:4]}''{mark[4:]}\n".encode())
+        self.process.stdin.flush()
+        self.until(rf"(?m)^{mark}", seconds, since)
+        return re.sub(r"\r|\x1b\[[\d;?]*[a-zA-Z]", "", self.said[since:]).rsplit(mark, 1)[0].split(f"''{mark[4:]}", 1)[-1].strip()
+
+    def threads(self):
+        """The names of the program's threads, with their priority and how they are scheduled: 1 is before everything."""
+        said = self.shell("for task in /proc/[0-9]*/task/[0-9]*; do cut -d' ' -f2,40,41 $task/stat; done")
+        return [tuple(line.rsplit(" ", 2)) for line in said.splitlines() if "cpal" in line]
+
+
+def song(client, name, rate=RATE):
+    """A song with clicks at every half second, and a track that hears them through the cable."""
+    client.do("create", name=name, client="", rate=rate, tempo=120, beats=4)
+    client.upload("import", sound(20, at=range(rate // 2, 20 * rate, rate // 2), rate=rate), name="clicks.wav")
+    client.do("add_track", name="voice")
+    voice = client.project()["tracks"][1]
+    client.do("track", track=voice["id"], name="voice", inputs=[0], armed=True, monitor=False)
+    client.until(lambda state: (state["whole"]["card"] or {}).get("rate") == rate, 10, "the card at the rate of the song")
+
+
+def length(client):
+    take = client.project()["tracks"][1]["takes"][-1]
+    return (take["at"] + take["length"]) / client.project()["rate"]
+
+
+def places(client, rate=RATE):
+    """How far every click of the recording is from where it was played, in frames."""
+    client.do("export", stems=True, format="wav", peak=None)
+    done = client.until(lambda state: state["exports"] and state["exports"][-1]["state"] != "working" and state["exports"][-1], 60, "the export")
+    samples, _ = left_side(client.ask("GET", f"/api/exports/{quote(next(name for name in done['files'] if 'voice' in name))}"))
+    found = [at for at in range(1, len(samples) - 1) if abs(samples[at]) > 0.3 and abs(samples[at]) >= abs(samples[at - 1]) and abs(samples[at]) > abs(samples[at + 1])]
+    return [(at + rate // 4) % (rate // 2) - rate // 4 for at in found]
+
+
+def choose(client, input, output, buffer):
+    client.do("card", input=input, output=output, buffer=buffer)
+    card = client.until(lambda state: (state["whole"]["card"] or {}).get("output") == output and state["whole"]["card"]["buffer"] == buffer and state["whole"]["card"], 20, "the card")
+    assert client.whole()["cards"] and codes(client).count("refused") == 0, codes(client)
+    return card
+
+
+def near(found, frames, count):
+    assert len(found) >= count and max(map(abs, found)) <= frames, f"every click where it was played: {found}"
+    return f"{len(found)} clicks, at most {max(map(abs, found))} frames away"
+
+
+def records_in_place(client, computer):
+    """With a long and a short buffer and at both usual rates, a recording lies where the music was heard."""
+    said = []
+    for buffer, rate in ((1024, 48000), (256, 44100)):
+        choose(client, BACK, CABLE, buffer)
+        song(client, f"cable {buffer}", rate)
+        client.record(0, 4)
+        assert 4 <= length(client) < 5, length(client)
+        assert "samples_lost" not in codes(client) and "card_gaps" not in codes(client), codes(client)
+        said.append(f"buffer {buffer} at {rate}: {near(places(client, rate), 24, 8)}, latency {client.state()['now']['latency']:.1f} ms")
+    threads = computer.threads()
+    assert len(threads) == 2 and all(thread[1:] == ("70", "1") for thread in threads), f"the sound comes before other work: {threads}"
+    return said
+
+
+def measures(client, _):
+    """The sound of the measurement is found, and the clock of the card was right by itself."""
+    client.do("measure", input=0)
+    found = client.until(lambda state: next((note["more"] for note in state["whole"]["notes"] if note["code"] == "measured"), None), 10, "the measurement")
+    assert abs(found["extra"]) <= 24, found
+    return found
+
+
+def stumbles(client, computer):
+    """The whole engine stands still for a moment, as on a computer that is much too busy. What was sung meanwhile is
+    lost and said, and everything after it still lies in its place."""
+    choose(client, BACK, CABLE, 1024)
+    song(client, "stumble")
+    engine = computer.shell("pidof -s geeknet-recording; ps -o pid,args | grep ' engine' | grep -v grep").splitlines()[-1].split()[0]
+    client.do("record", **{"from": 0})
+    client.until(lambda state: state["now"]["position"] > RATE * 2, 20, "two seconds")
+    computer.shell(f"kill -STOP {engine}; usleep 400000; kill -CONT {engine}")
+    client.until(lambda state: state["now"]["position"] > RATE * 5, 20, "five seconds")
+    client.do("stop")
+    client.until(lambda state: not state["now"]["recording"] and client.project()["tracks"][1]["takes"], 20, "the take")
+    assert "card_gaps" in codes(client), codes(client)
+    return near(places(client), 48, 8)
+
+
+def sets_levels(client, _):
+    """The card's own volumes are read, set and kept."""
+    place = "alsa:hw:CARD=Dummy,DEV=0"
+    choose(client, place, place, 256)
+    read = lambda: next(card["levels"] for card in client.ask("GET", "/api/levels")["cards"] if card["id"] == place)
+    before = read()
+    one = next(level for level in before if level["input"] and level["volume"] is not None)
+    for setting in ({"volume": 0.25}, {"on": not one["on"]}):
+        client.do("level", card=place, setting={"name": one["name"], "index": one["index"], "input": True, **setting})
+    after = next(level for level in read() if (level["name"], level["index"], level["input"]) == (one["name"], one["index"], True))
+    assert abs(after["volume"] - 0.25) < 0.02 and after["on"] != one["on"], (one, after)
+    return f"{len(before)} controls; {one['name']}: {one['volume']} {one['on']}, then {after['volume']} {after['on']}"
+
+
+def is_pulled_out(client, computer):
+    """The card disappears while it records: the recording is kept, it is said, and the card works again when it is back."""
+    choose(client, BUILT_IN, BUILT_IN, 1024)
+    song(client, "pulled out")
+    client.do("record", **{"from": 0})
+    client.until(lambda state: state["now"]["position"] > RATE * 2, 20, "two seconds")
+    address = computer.shell("basename $(readlink -f /sys/class/sound/card0/device)")
+    assert re.fullmatch(r"[\da-f:.]+", address), address
+    computer.shell(f"echo 1 > /sys/bus/pci/devices/{address}/remove")
+    client.until(lambda state: not state["whole"]["card"] and "card_lost" in codes(client), 20, "the loss of the card")
+    client.until(lambda state: client.project()["tracks"][1]["takes"], 20, "the take")
+    kept = length(client)
+    assert kept > 1.5, kept
+    client.until(lambda state: BUILT_IN not in [card["id"] for card in state["whole"]["cards"]], 20, "a list without it")
+    computer.shell("echo 1 > /sys/bus/pci/rescan")
+    client.until(lambda state: state["whole"]["card"], 30, "the card again")
+    client.do("play", **{"from": 0})
+    client.until(lambda state: state["now"]["position"] > RATE, 20, "music again")
+    client.do("stop")
+    return f"{kept:.2f} seconds were kept"
+
+
+def main():
+    program, folder = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    computer, began = Computer(folder, program), time.monotonic()
+    try:
+        code = computer.until(r"Setup code: (\S+)", 240)[1]
+        print(f"started in {time.monotonic() - began:.0f} seconds")
+        client = Client(f"https://127.0.0.1:{PORT}")
+        client.set_up(code, "admin", PASSWORD)
+        client.until(lambda state: len(state["whole"]["cards"]) > 3, 30, "sound cards")
+        cards = {card["id"]: card for card in client.whole()["cards"]}
+        for card in cards.values():
+            print("card:", json.dumps(card))
+        assert {CABLE, BACK, BUILT_IN} <= set(cards), "every card of the computer is there"
+        assert not any(word in card for card in cards for word in ("plug", "null", "default", "dmix", "surround")), "only cards that exist"
+        assert (cards[BUILT_IN]["inputs"], cards[BUILT_IN]["outputs"]) == (2, 2), "as many channels as the card has"
+
+        for check in (records_in_place, measures, stumbles, sets_levels, is_pulled_out):
+            if sys.argv[3:] and check.__name__ not in sys.argv[3:]:
+                continue
+            began = time.monotonic()
+            print(f"{check.__name__}: {check(client, computer)} ({time.monotonic() - began:.0f} seconds)", flush=True)
+    except Refused as error:
+        sys.exit(f"refused: {error}\n{computer.said[-3000:]}")
+    finally:
+        (folder / "said.txt").write_text(computer.said)
+        computer.process.kill()
+
+
+if __name__ == "__main__":
+    main()

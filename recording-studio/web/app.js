@@ -110,7 +110,7 @@ const pad = (number, digits = 2) => String(Math.floor(number)).padStart(digits, 
 const duration = (seconds) => `${seconds >= 3600 ? `${Math.floor(seconds / 3600)}:` : ""}${pad(seconds / 60 % 60)}:${pad(seconds % 60)}`;
 const LOCALES = { he: "he-IL", ar: "ar-u-nu-latn", en: "en-GB" };
 /** From left to right in every language, or the day and the hour change places. */
-const date = (time) => `\u2066${new Date(time * 1000).toLocaleString(LOCALES[language], { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(/\u200f/g, "")}\u2069`;
+const date = (time) => `\u2066${new Date(time * 1000).toLocaleString(LOCALES[language], { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).replace(/\u200f/g, "")}\u2069`;
 function size(bytes) {
   const steps = ["B", "KB", "MB", "GB", "TB"];
   let step = 0;
@@ -252,6 +252,7 @@ async function load() {
   return loading;
 }
 
+let lost = false, shown = "";
 function listen() {
   if (live) return;
   const socket = live = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/live`);
@@ -264,14 +265,18 @@ function listen() {
       if (whole?.current?.id !== before) { forgetSong(); if (["song", "projects"].includes(page)) draw(); }
       refresh();
     }
+    const flags = JSON.stringify([recording, now.playing, now.card, now.band?.playing, now.band?.part]);
+    if (flags !== shown) { shown = flags; refresh(); }
     followers = followers.filter((follower) => follower.element.isConnected);
     for (const follower of followers) follower.move();
   };
+  socket.onopen = () => { if (lost) { lost = false; refresh(); } };
   socket.onclose = () => {
     if (live !== socket) return;
     live = null;
+    lost = true;
     now = { card: false };
-    toast(t("connection_lost"));
+    refresh();
     setTimeout(async () => { try { me = await ask("me"); await load(); refresh(); listen(); } catch (error) { if (error.code !== "signed_out") socket.onclose.again = setTimeout(retry, 2000); } }, 1000);
   };
 }
@@ -318,7 +323,7 @@ function draw() {
   [parts, followers] = [[], []];
   setLanguage();
   document.title = "GeekNet Recording Studio";
-  if (page === "mixer") return app.replaceChildren(h("main", {}, mixerWindow())), refresh();
+  if (page === "mixer") return app.replaceChildren(h("main", { className: "mixer-page" }, mixerWindow())), refresh();
   app.replaceChildren(h("div", { className: "studio" }, rail(), h("main", {}, notices(), PAGES[page]()), transport()));
   refresh();
 }
@@ -344,9 +349,11 @@ function noteText({ code, more }) {
   return t(`note_${code}`, more ?? "");
 }
 function notices() {
-  return part("div", "", () => [whole.notes, dismissed], () => whole.notes.filter((note) => note.number > dismissed).slice(-2).map((note) =>
-    h("div", { className: `notice ${BAD_NOTES.includes(note.code) ? "bad" : ""}`, role: "status" }, icon(BAD_NOTES.includes(note.code) ? "warning" : "about"), h("span", {}, noteText(note)),
-      small("close", t("close"), () => { dismissed = note.number; refresh(); }, "small quiet"))));
+  return part("div", "", () => [whole.notes, dismissed, lost && [recording]], () => [
+    lost && h("div", { className: "notice bad", role: "alert" }, icon("warning"), h("span", {}, t("connection_lost"), recording && [" ", t("connection_recording")])),
+    ...whole.notes.filter((note) => note.number > dismissed).slice(-2).map((note) =>
+      h("div", { className: `notice ${BAD_NOTES.includes(note.code) ? "bad" : ""}`, role: "status" }, icon(BAD_NOTES.includes(note.code) ? "warning" : "about"), h("span", {}, noteText(note)),
+        small("close", t("close"), () => { dismissed = note.number; refresh(); }, "small quiet")))]);
 }
 
 /** The dashboard: is it recording, how long there is still room for, and whether the computer keeps up. */
@@ -473,6 +480,7 @@ function cardSettings() {
   });
   return [h("div", { className: "toolbar" }, h("h2", {}, t("settings_card")), button(t("cards_again"), () => act("cards"), "small", { symbol: "refresh" })),
     part("div", "card", () => [whole.cards, whole.wanted, whole.card, recording], () => {
+      if (is("engineer")) askLevels();
       const wanted = whole.wanted, chosen = whole.cards.filter((card) => [wanted.input, wanted.output].includes(card.id));
       const most = Math.min(8192, ...chosen.map((card) => card.most || 8192)), least = Math.max(32, ...chosen.map((card) => card.least));
       const buffers = [32, 64, 128, 256, 512, 1024, 2048].filter((frames) => frames === wanted.buffer || frames >= least && frames <= most);
@@ -484,15 +492,45 @@ function cardSettings() {
         h("div", { className: "columns" },
           field(t("card_input"), choice(t("card_input"), [["", t("card_none")], ...whole.cards.filter((card) => card.inputs).map((card) => [card.id, `${card.name} (${card.inputs})`])], wanted.input ?? "", (value) => set({ input: value || null }), locked)),
           field(t("card_output"), choice(t("card_output"), [...(wanted.output ? [] : [["", t("card_none")]]), ...whole.cards.filter((card) => card.outputs).map((card) => [card.id, `${card.name} (${card.outputs})`])], wanted.output ?? "", (value) => set({ output: value }), locked)),
-          field(t("card_buffer"), choice(t("card_buffer"), buffers.map((frames) => [frames, `${frames} · ${(frames * 1000 / rate).toFixed(1)} ms`]), wanted.buffer, (value) => set({ buffer: Number(value) }), locked), t("card_buffer_help"))),
+          field(t("card_buffer"), choice(t("card_buffer"), buffers.map((frames) => [frames, `\u2066${frames} · ${(frames * 1000 / rate).toFixed(1)} ms\u2069`]), wanted.buffer, (value) => set({ buffer: Number(value) }), locked), t("card_buffer_help"))),
         h("p", {}, h("span", { className: `lamp ${whole.card ? "good" : "wait"}` }, whole.card ? t("card_works", `${whole.card.rate / 1000} kHz`) : t("state_no_card"))),
         chosen.length > 0 && h("p", { className: "muted" }, t("card_rates"), " ", ltr([44100, 48000, 96000].filter((one) => chosen.every((card) => card.rates.includes(one))).map((one) => `${one / 1000} kHz`).join(" · ") || "—")),
+        wanted.input && wanted.output && clockOf(wanted.input) !== clockOf(wanted.output) && h("p", {}, t("card_two")),
         !is("admin") && h("p", { className: "muted" }, t("admin_only"))];
     }),
-    h("h3", {}, t("card_levels")), inputMeters,
+    h("h3", {}, t("card_levels")), inputMeters, is("engineer") && ownLevels(),
     h("h3", {}, t("measure")), h("p", {}, t("measure_help")),
     is("engineer") && h("div", { className: "toolbar" }, field(t("measure_input"), h("input", { type: "number", id: "measure-input", className: "ltr", min: 1, max: 64, value: 1 })),
       button(t("measure_start"), async () => { if (await act("measure", { input: Number(document.getElementById("measure-input").value) - 1 })) toast(t("measure_runs")); }, "", { symbol: "measure" }))];
+}
+
+/** What gives a card its pace: on Linux several parts of one card share it. */
+const clockOf = (id) => id.replace(/,DEV=.*/, "");
+
+let levels = null; // the volumes of the cards themselves, as their drivers tell them
+async function askLevels() {
+  try { levels = (await ask("levels")).cards; } catch { levels = null; }
+  refresh();
+}
+function levelName(name) {
+  const [, base, boost] = name.match(/^(.*?)( Boost)?$/);
+  const known = WORDS[`level_${base}`] ? t(`level_${base}`) : base;
+  return boost ? t("level_boost", known) : known;
+}
+function ownLevels() {
+  const control = (card, { name, index, input, volume, on, choice: chosen, choices }) => {
+    const set = (change) => send(`level ${card} ${name} ${index} ${input} ${Object.keys(change)}`, "level", { card, setting: { name, index, input, ...change } });
+    const label = `${levelName(name)}${index ? ` ${index + 1}` : ""}`;
+    return h("div", { className: "part" },
+      volume !== null && knob(label, () => volume, (value) => set({ volume: value }), { min: 0, max: 1, step: 0.01, text: percent }),
+      on !== null && check(volume === null ? label : t("level_on"), on, (value) => set({ on: value }), { "aria-label": `${label}: ${t("level_on")}` }),
+      chosen !== null && field(label, choice(label, choices.map((words, number) => [number, words]), chosen, (value) => set({ choice: Number(value) }))));
+  };
+  return part("div", "part", () => levels, () => levels && [h("h3", {}, t("own_levels")), h("p", { className: "muted" }, t(levels.some((card) => card.levels.length) ? "own_levels_help" : "own_levels_none")),
+    levels.filter((card) => card.levels.length).map((card) => h("div", { className: "card" }, levels.length > 1 && h("h3", {}, h("bdi", {}, card.name)), [true, false].map((input) => {
+      const some = card.levels.filter((level) => level.input === input);
+      return some.length > 0 && h("fieldset", {}, h("legend", {}, t(input ? "own_levels_in" : "own_levels_out")), h("div", { className: "columns" }, some.map((level) => control(card.id, level))));
+    })))]);
 }
 
 function midiSettings() {

@@ -25,6 +25,7 @@ pub struct Midi {
     pub markers: Vec<(u32, String)>,
     pub tempo: Option<f32>,
     pub meter: Option<(u8, u8)>, // so many beats, of which there are so many in a whole note
+    pub sounds: [Option<u8>; 16], // the first program of every channel
 }
 
 // ---------------------------------------------------------------- reading
@@ -102,6 +103,9 @@ fn track(mut data: Bytes, midi: &mut Midi) -> Option<()> {
                 let channel = (status & 0x0F) + 1;
                 let one = data.byte()? & 0x7F;
                 let two = if matches!(status & 0xF0, 0xC0 | 0xD0) { 0 } else { data.byte()? & 0x7F };
+                if status & 0xF0 == 0xC0 {
+                    midi.sounds[channel as usize - 1].get_or_insert(one);
+                }
                 let starts = status & 0xF0 == 0x90 && two > 0;
                 if starts || matches!(status & 0xF0, 0x80 | 0x90) {
                     if let Some(place) = open.iter().position(|(of, key, _, _)| (*of, *key) == (channel, one)) {
@@ -321,6 +325,7 @@ pub fn to_style(data: &[u8], name: &str) -> Result<Style, &'static str> {
     let bar = beat * beats as u32;
     let first = midi.notes.iter().map(|note| note.at / bar * bar).min().unwrap_or(0);
     let calm = marked(&["v1cv1", "v1cv2"]).unwrap_or(first);
+    let second = marked(&["v2cv1"]);
     let busy = marked(&["v4cv1", "v3cv1", "v2cv1"]).unwrap_or(calm + bar);
     let fill = marked(&["f1cv1"]).unwrap_or(busy);
     let row = |start: u32, letter: &dyn Fn(&Note) -> Option<u8>| -> String {
@@ -366,16 +371,26 @@ pub fn to_style(data: &[u8], name: &str) -> Result<Style, &'static str> {
         })
     };
     let chord = |note: &Note| (note.channel == 12).then_some(if note.length as f64 > step * 1.5 { b'X' } else { b'x' });
-    let two = |letter: &dyn Fn(&Note) -> Option<u8>| [row(calm, letter), row(busy, letter)].map(|row| if row.bytes().all(|letter| letter == b'.') { String::new() } else { row });
+    let silent = |row: &String| row.bytes().all(|letter| letter == b'.');
+    let two = |letter: &dyn Fn(&Note) -> Option<u8>| {
+        let mut rows = [row(calm, letter), row(busy, letter)];
+        // What this studio writes brings some instruments in with the second variation.
+        if let Some(second) = second.filter(|_| silent(&rows[0])) {
+            rows[0] = row(second, letter);
+        }
+        rows.map(|row| if silent(&row) { String::new() } else { row })
+    };
+    let plays = |start: u32, channel: u8| midi.notes.iter().filter(move |note| note.channel == channel && (start..start + bar).contains(&note.at));
+    let chords: Vec<&Note> = plays(busy, 12).collect();
     let style = Style {
         id: String::new(),
         name: name.chars().filter(|letter| !letter.is_control()).take(60).collect(),
         beats,
         steps: steps as u8,
-        tempo: (midi.tempo.unwrap_or(100.0) * whole as f32 / 4.0).clamp(30.0, 300.0),
-        comp: 7,
-        pad: midi.notes.iter().any(|note| note.channel == 13),
-        broken: false,
+        tempo: (midi.tempo.unwrap_or(100.0) * whole as f32 * 25.0).round().clamp(3000.0, 30000.0) / 100.0,
+        comp: midi.sounds[11].and_then(|sound| (0..SOUNDS.len()).find(|index| program(*index) == sound)).unwrap_or(7),
+        pad: plays(marked(&["v3cv1"]).unwrap_or(busy), 13).next().is_some(),
+        broken: chords.windows(2).all(|two| two[0].at != two[1].at) && chords.windows(2).any(|two| two[0].key != two[1].key),
         drum: two(&hands),
         fill: row(fill, &hands),
         riq: two(&riq),
@@ -384,7 +399,8 @@ pub fn to_style(data: &[u8], name: &str) -> Result<Style, &'static str> {
         bass: two(&bass),
         chord: two(&chord),
     };
-    if style.valid() && !style.drum[0].is_empty() | !style.kick[0].is_empty() { Ok(style) } else { Err("not_a_rhythm") }
+    let percussion = [&style.drum, &style.riq, &style.kick, &style.clap].into_iter().flatten().any(|row| !row.is_empty());
+    if style.valid() && percussion { Ok(style) } else { Err("not_a_rhythm") }
 }
 
 #[cfg(test)]
@@ -399,15 +415,11 @@ mod tests {
             let midi = read(&file).unwrap();
             assert_eq!(midi.markers.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), PARTS.map(|(name, _)| name), "{}", style.id);
             assert!(midi.notes.iter().all(|note| (9..=13).contains(&note.channel)));
-            if style.drum[0].is_empty() {
-                continue;
-            }
             let back = to_style(&file, "x").unwrap();
-            let slim = |row: &String| row.trim_end_matches('.').to_string();
-            assert!((back.tempo - style.tempo).abs() < 0.01, "{}", style.id);
-            assert_eq!((back.beats, slim(&back.drum[0]), slim(&back.fill)), (style.beats, slim(&style.drum[0]), slim(&style.fill)), "{}", style.id);
-            assert_eq!(slim(&back.bass[1]), slim(&style.bass[1]), "{}", style.id);
-            assert_eq!(slim(&back.kick[1]), slim(&style.kick[1]), "{}", style.id);
+            // General MIDI has fewer sounds, and what no part plays is not in the file.
+            assert_eq!(program(back.comp), program(style.comp), "{}", style.id);
+            let drum = if style.drum[0].is_empty() { [style.drum[1].clone(), style.drum[1].clone()] } else { style.drum.clone() };
+            assert_eq!(back, Style { id: String::new(), name: "x".into(), comp: back.comp, drum, ..style });
         }
     }
 

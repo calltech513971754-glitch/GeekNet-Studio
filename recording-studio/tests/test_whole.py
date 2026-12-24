@@ -1,0 +1,676 @@
+"""The whole program, as people use it and as strangers try it: it runs as it will in a studio, with a sound card
+that exists only for tests. Standard library only.
+
+    python3 -B -m unittest discover -s tests
+
+PROGRAM=file names the program; otherwise it is the one that cargo built. Nothing here contacts another computer."""
+
+import array
+import io
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import wave
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from client import Client, Live, Refused, one_time_code
+
+HERE = Path(__file__).resolve().parent.parent
+BUILT = [HERE / "target" / kind / "geeknet-recording" for kind in ("release", "debug")]
+PROGRAM = os.environ.get("PROGRAM") or str(max((path for path in BUILT if path.exists()), key=lambda path: path.stat().st_mtime, default=BUILT[0]))
+PASSWORD = "a password for tests"
+RATE = 48000
+FASTER = 4      # the test card's clock
+
+
+class Studio:
+    """One computer with the program on it."""
+
+    def __init__(self, port, network=False, faster=FASTER):
+        self.folder = Path(tempfile.mkdtemp(prefix="geeknet-whole-"))
+        self.port, self.network = port, network
+        self.settings = {**os.environ, "GEEKNET_RECORDING_DATA": str(self.folder / "data"), "GEEKNET_TEST_CARD": str(faster)}
+        self.run("port", str(port))
+        self.run("network", "on" if network else "off")
+        self.start()
+
+    @property
+    def data(self):
+        return self.folder / "data"
+
+    def run(self, *words, answers="", check=True):
+        return subprocess.run([PROGRAM, *words], env=self.settings, input=answers, capture_output=True, text=True, check=check)
+
+    def start(self):
+        self.output = open(self.folder / "output.txt", "ab+")       # noqa: SIM115, it lives as long as the program
+        begin = self.output.seek(0, os.SEEK_END)
+        self.process = subprocess.Popen([PROGRAM, "run"], env=self.settings, stdout=self.output, stderr=subprocess.STDOUT, start_new_session=True)
+        self.client = Client(f"{'https' if self.network else 'http'}://127.0.0.1:{self.port}")
+        end = time.monotonic() + 20
+        while True:
+            try:
+                needed = self.client.get("setup")["needed"]
+                break
+            except OSError:
+                if time.monotonic() > end or self.process.poll() is not None:
+                    raise AssertionError("the program did not start: " + (self.folder / "output.txt").read_text()) from None
+                time.sleep(0.05)
+        self.code = re.search(r"Setup code: (\S+)", (self.folder / "output.txt").read_bytes()[begin:].decode())[1] if needed else None
+
+    def administrator(self):
+        """Signs the first one in, and waits for the sound card."""
+        self.client.set_up(self.code, "admin", PASSWORD)
+        self.client.until(lambda state: state["whole"]["card"], 10, "a sound card")
+        return self.client
+
+    def person(self, role):
+        self.client.post("users", {"do": "add", "name": role, "password": PASSWORD, "role": role})
+        return Client(self.client.address).sign_in(role, PASSWORD)
+
+    def pull_the_plug(self):
+        """Everything that runs is gone at once, the engine too."""
+        os.killpg(self.process.pid, signal.SIGKILL)
+        self.process.wait()
+
+    def stop(self):
+        self.process.terminate()
+        return self.process.wait(20)
+
+    def end(self):
+        if self.process.poll() is None:
+            self.pull_the_plug()
+        self.output.close()
+        shutil.rmtree(self.folder)
+
+
+def sound(seconds, at=(), rate=RATE, channels=1, tone=0.0):
+    """A WAV file with a click at some places, over a tone."""
+    samples = array.array("h", [0]) * (int(seconds * rate) * channels)
+    for index in range(0, len(samples), channels):
+        value = int(32000 * tone * math.sin(index / channels * 440 * 2 * math.pi / rate))
+        for channel in range(channels):
+            samples[index + channel] = value
+    for place in at:
+        for channel in range(channels):
+            samples[place * channels + channel] = 30000
+    data = io.BytesIO()
+    with wave.open(data, "wb") as file:
+        file.setparams((channels, 2, rate, 0, "NONE", None))
+        file.writeframes(samples.tobytes())
+    return data.getvalue()
+
+
+def left_side(data):
+    """The left side of a WAV file with 24 bits, from -1 to 1, and its rate."""
+    with wave.open(io.BytesIO(data)) as file:
+        assert file.getsampwidth() == 3
+        step, frames = 3 * file.getnchannels(), file.readframes(file.getnframes())
+        return [int.from_bytes(frames[at:at + 3], "little", signed=True) / 8388608 for at in range(0, len(frames), step)], file.getframerate()
+
+
+def codes(client):
+    return [note["code"] for note in client.whole()["notes"]]
+
+
+class Song(unittest.TestCase):
+    """What a singer and a sound engineer do."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.studio = Studio(18510)
+        cls.client = cls.studio.administrator()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.studio.end()
+
+    def song(self, name="שיר לבדיקה", armed=1, **more):
+        """A new song with tracks that are ready to record."""
+        self.id = self.client.do("create", **{"name": name, "client": "אמל", "rate": RATE, "tempo": 120, "beats": 4, **more})["id"]
+        for number in range(armed):
+            self.client.do("add_track", name=f"קול {number + 1}")
+            self.arm(number, [number])
+        self.client.until(lambda state: (state["whole"]["card"] or {}).get("rate") == more.get("rate", RATE), 10, "the card at the rate of the song")
+
+    def arm(self, index, inputs, armed=True):
+        track = self.track(index)
+        self.client.do("track", track=track["id"], name=track["name"], inputs=inputs, armed=armed, monitor=False)
+
+    def track(self, index=0):
+        return self.client.project()["tracks"][index]
+
+    def export(self, **more):
+        self.client.do("export", **{"stems": False, "format": "wav", "peak": None, **more})
+        done = self.client.until(lambda state: state["exports"] and state["exports"][-1]["state"] != "working" and state["exports"][-1], 60, "the export")
+        self.assertEqual((done["state"], done["error"]), ("done", None))
+        return done["files"]
+
+    def file(self, name):
+        from urllib.parse import quote
+        return self.client.ask("GET", f"/api/exports/{quote(name)}")
+
+    def test_a_voice_lands_where_the_singer_heard_the_music(self):
+        self.song(armed=0)
+        self.client.upload("import", sound(3, at=(24000, 72000)), name="פלייבק.wav")
+        self.client.do("add_track", name="קול")
+        self.arm(1, [0])        # it hears what comes out of the headphones
+        self.client.record(0, 3.2 / FASTER)
+        names = self.export(stems=True)
+        self.assertEqual(len(names), 2)
+        for name in names:
+            samples, rate = left_side(self.file(name))
+            self.assertEqual(rate, RATE)
+            for place in (24000, 72000):
+                part = [abs(sample) for sample in samples[place - 400:place + 400]]
+                self.assertLessEqual(abs(part.index(max(part)) - 400), 1, name)
+        self.assertEqual(codes(self.client), [])
+
+    def test_a_loop_gives_a_take_for_every_round_and_a_part_can_be_chosen(self):
+        self.song()
+        self.client.do("desk", desk={**self.client.whole()["desk"], "around": [0, RATE], "looped": True, "count_in": 0})
+        self.client.record(0, 3.5 / FASTER)
+        track = self.track()
+        self.assertGreaterEqual(len(track["takes"]), 3)
+        heard = {clip["take"] for clip in track["clips"]}
+        self.assertEqual(len(heard), 1)
+        other = next(take["id"] for take in track["takes"] if take["id"] not in heard and take["length"] >= RATE)
+        self.client.do("choose", track=track["id"], take=other, start=12000, end=36000)
+        clips = self.track()["clips"]
+        self.assertEqual([(clip["at"], clip["length"], clip["take"] == other) for clip in clips[:2]], [(0, 12000, False), (12000, 24000, True)])
+
+    def test_only_the_marked_part_is_sung_again(self):
+        self.song()
+        self.client.record(0, 3 / FASTER)
+        first = self.track()["clips"][0]
+        self.client.do("desk", desk={**self.client.whole()["desk"], "around": [RATE, 2 * RATE], "punch": True, "looped": False, "count_in": 1})
+        self.client.do("record", **{"from": 0})
+        self.client.until(lambda state: not state["recording"] and len(state["whole"]["current"]["project"]["tracks"][0]["takes"]) == 2, 10, "the end of the part")
+        clips = self.track()["clips"]
+        self.assertEqual([(clip["at"], clip["take"] == first["take"]) for clip in clips], [(0, True), (RATE, False), (2 * RATE, True)])
+        self.assertEqual(clips[1]["length"], RATE)
+
+    def test_editing_changes_no_recording_and_every_step_can_be_undone(self):
+        self.song(armed=2)
+        self.client.record(0, 3 / FASTER)
+        audio = self.studio.data / "projects" / self.id / "audio"
+        before, sums = self.client.project(), {path.name: path.read_bytes() for path in audio.iterdir()}
+        first, second = self.track(0), self.track(1)
+        clip = first["clips"][0]
+        self.client.do("split", track=first["id"], at=RATE)
+        self.client.do("move_clip", track=first["id"], clip=clip["id"], to=second["id"], at=2 * RATE)
+        moved = next(clip for clip in self.track(1)["clips"] if clip["at"] == 2 * RATE)
+        self.client.do("trim", track=second["id"], clip=moved["id"], at=2 * RATE + 4800, length=RATE - 9600)
+        self.client.do("fade", track=second["id"], clip=moved["id"], fade_in=4800, fade_out=2400)
+        self.client.do("strip", track=second["id"], strip={**second["strip"], "volume": -6, "tones": [3, 0, -2, 0, 4], "press": 0.4, "room": 0.2})
+        self.client.do("tempo", tempo=96, beats=3)
+        self.client.do("remove_track", track=first["id"])
+        self.assertEqual(len(self.client.project()["tracks"]), 1)
+        after = self.client.project()
+        for _ in range(7):
+            self.client.do("undo")
+        now = self.client.project()
+        self.assertEqual({**now, "next": 0}, {**before, "next": 0})
+        for _ in range(7):
+            self.client.do("redo")
+        self.assertEqual({**self.client.project(), "next": 0}, {**after, "next": 0})
+        self.assertEqual({path.name: path.read_bytes() for path in audio.iterdir()}, sums)
+
+    def test_versions_bring_an_earlier_state_back(self):
+        self.song()
+        self.client.record(0, 1.5 / FASTER)
+        self.client.do("keep", name="לפני המיקס")
+        kept = self.client.project()
+        self.client.do("remove_clip", track=self.track()["id"], clip=self.track()["clips"][0]["id"])
+        version = next(song for song in self.client.get("projects")["projects"] if song["id"] == self.id)["versions"][0]
+        self.assertEqual(version["name"], "לפני המיקס")
+        self.client.do("restore", version=version["file"])
+        self.assertEqual({**self.client.project(), "next": 0}, {**kept, "next": 0})
+
+    def test_an_export_in_every_format(self):
+        self.song(armed=0, name="שיר: מיקס / 1")
+        self.client.upload("import", sound(2, rate=44100, channels=2, tone=0.25), name="רקע.wav")
+        samples, _ = left_side(self.file(self.export(peak=-3.0)[0]))
+        self.assertAlmostEqual(len(samples) / RATE, 2, delta=6)     # the rings of the effects may follow
+        self.assertAlmostEqual(20 * math.log10(max(map(abs, samples))), -3, delta=0.1)
+        for kind, first in (("flac", b"fLaC"), ("mp3", None)):
+            name = self.export(format=kind)[0]
+            data = self.file(name)
+            self.assertTrue(data.startswith(first) if first else data[:3] == b"ID3" or data[0] == 0xFF, kind)
+            self.assertNotRegex(name, r"[/:]")
+            status, headers, part = self.client.send("GET", "/api/exports/" + __import__("urllib.parse").parse.quote(name), headers={"Range": "bytes=10-19"})
+            self.assertEqual((status, part, headers["Content-Range"]), (206, data[10:20], f"bytes 10-19/{len(data)}"))
+            if shutil.which("ffprobe"):
+                path = self.studio.folder / f"check.{kind}"
+                path.write_bytes(data)
+                found = json.loads(subprocess.run(["ffprobe", "-v", "error", "-of", "json", "-show_streams", path], capture_output=True, check=True).stdout)["streams"][0]
+                self.assertEqual((found["codec_name"], found["sample_rate"], found["channels"]), (kind, str(RATE), 2))
+
+    def test_a_song_at_96_khz(self):
+        self.song(rate=96000)
+        self.client.record(0, 1 / FASTER)
+        samples, rate = left_side(self.file(self.export()[0]))
+        self.assertEqual(rate, 96000)
+        self.assertGreater(len(samples), 90000)
+
+    def test_the_keys_and_the_band_are_recorded(self):
+        self.song()
+        self.arm(0, [100, 101])
+        live = self.client.live()
+        self.client.do("desk", desk={**self.client.whole()["desk"], "count_in": 0})
+        self.client.do("record", **{"from": 0})
+        self.client.until(lambda state: state["now"].get("recording"), 10, "recording")
+        live.say({"play": "on", "key": 69, "strength": 0.8})
+        loudest = max(live.hear()["now"]["mix"][0] for _ in range(12))
+        live.say({"play": "off", "key": 69})
+        live.say({"play": "start", "part": "one"})
+        self.client.until(lambda state: state["now"]["band"]["playing"], 5, "the band")
+        live.say({"play": "stop"})
+        self.client.do("stop")
+        self.client.until(lambda state: not state["recording"], 10, "the end")
+        live.close()
+        self.assertGreater(loudest, 0.02)
+        samples, _ = left_side(self.file(self.export()[0]))
+        self.assertGreater(max(map(abs, samples)), 0.02)
+
+    def test_a_file_that_is_no_sound_is_refused(self):
+        self.song(armed=0)
+        for data, name in ((b"this is no sound" * 1000, "x.wav"), (b"", "x.mp3"), (sound(1)[:30], "x.wav")):
+            with self.assertRaises(Refused) as refused:
+                self.client.upload("import", data, name=name)
+            self.assertEqual(refused.exception.status, 400)
+        self.assertEqual(self.client.project()["tracks"], [])
+        self.assertEqual(list((self.studio.data / "projects" / self.id / "audio").iterdir()) + list((self.studio.data / "incoming").iterdir()), [])
+
+    def test_what_cannot_be_is_refused(self):
+        self.song()
+        track = self.track()
+        for what, more, code in (
+            ("record", {"from": 0, "more": 1}, "bad_request"),
+            ("split", {"track": track["id"], "at": 5}, "no_clip"),
+            ("strip", {"track": track["id"], "strip": {**track["strip"], "volume": 999}}, "bad_request"),
+            ("tempo", {"tempo": 0, "beats": 4}, "bad_request"),
+            ("tempo", {"tempo": 1e400, "beats": 4}, "bad_request"),
+            ("create", {"name": " ", "client": "", "rate": RATE, "tempo": 120, "beats": 4}, "bad_text"),
+            ("create", {"name": "x", "client": "", "rate": 12345, "tempo": 120, "beats": 4}, "bad_request"),
+            ("open", {"id": "../../etc"}, "not_found"),
+            ("discard", {"id": ".."}, "not_found"),
+            ("restore", {"version": "../project.json"}, "not_found"),
+            ("remove_export", {"file": "../project.json"}, "not_found"),
+            ("undo", {}, None),
+        ):
+            try:
+                self.client.do(what, **more)
+                self.assertIsNone(code, what)
+            except Refused as refused:
+                self.assertEqual(refused.code, code, (what, more))
+
+
+class Trouble(unittest.TestCase):
+    """What goes wrong in a studio."""
+
+    def setUp(self):
+        self.studio = Studio(18511, faster=1)
+        self.client = self.studio.administrator()
+        self.song = self.client.do("create", name="שיר", client="", rate=RATE, tempo=120, beats=4)["id"]
+        self.client.do("add_track", name="קול")
+        self.voice = self.client.project()["tracks"][0]["id"]
+        self.client.do("track", track=self.voice, name="קול", inputs=[1], armed=True, monitor=False)     # the input that counts
+
+    def tearDown(self):
+        self.studio.end()
+
+    def begin(self, seconds):
+        self.client.do("record", **{"from": 0})
+        self.client.until(lambda state: state["now"].get("recording") and state["now"]["position"] >= seconds * RATE, 20, "recording")
+
+    def whole(self, take):
+        """The recording has every sample: the second input of the test card counts them."""
+        path = self.studio.data / "projects" / self.song / "audio" / take["file"]
+        samples, _ = left_side(path.read_bytes())
+        values = [round(sample * 8388608) for sample in samples]
+        steps = {after - before for before, after in zip(values, values[1:]) if after > before}
+        self.assertEqual(len(steps), 1, "samples are missing")
+        return len(values) / RATE
+
+    def test_the_power_goes_out(self):
+        self.client.do("details", name="שיר", client="אמל", notes="לפני הפסקת החשמל", stage="recording")
+        self.begin(3)
+        self.studio.pull_the_plug()
+        self.studio.start()
+        self.assertIsNone(self.studio.code)
+        client = self.studio.client
+        client.secret = self.client.secret
+        client.sign_in("admin", PASSWORD)
+        self.assertTrue(client.get("projects")["projects"][0]["unfinished"])
+        client.do("open", id=self.song)
+        project = client.project()
+        self.assertEqual((project["notes"], codes(client)), ("לפני הפסקת החשמל", ["recovered"]))
+        take = project["tracks"][0]["takes"][0]
+        self.assertGreater(self.whole(take), 3)
+        self.assertEqual(project["tracks"][0]["clips"][0]["at"], 0)
+
+    def test_the_engine_falls(self):
+        self.begin(3)
+        engine = int(subprocess.run(["pgrep", "-P", str(self.studio.process.pid)], capture_output=True, text=True, check=True).stdout.split()[0])
+        os.kill(engine, signal.SIGKILL)
+        self.client.until(lambda state: "recovered" in [note["code"] for note in state["whole"]["notes"]], 10, "the recording")
+        self.assertEqual(codes(self.client), ["engine_fell", "recovered"])
+        self.assertGreater(self.whole(self.client.project()["tracks"][0]["takes"][0]), 3)
+        self.client.until(lambda state: state["whole"]["card"], 10, "the card again")
+        self.client.record(0, 1)
+        self.assertEqual(len(self.client.project()["tracks"][0]["takes"]), 2)
+
+    def test_the_program_is_stopped_while_it_records(self):
+        self.begin(2)
+        self.assertEqual(self.studio.stop(), 0)
+        project = json.loads((self.studio.data / "projects" / self.song / "project.json").read_text())
+        self.assertGreater(self.whole(project["tracks"][0]["takes"][0]), 2)
+        self.assertFalse((self.studio.data / "projects" / self.song / "recording.json").exists())
+
+    def test_nothing_changes_under_a_recording(self):
+        self.begin(0.5)
+        for what, more in (("record", {"from": 0}), ("play", {"from": 0}), ("undo", {}), ("tempo", {"tempo": 90, "beats": 4}), ("shut", {}), ("discard", {"id": self.song}),
+                           ("create", {"name": "x", "client": "", "rate": RATE, "tempo": 120, "beats": 4}), ("remove_track", {"track": self.voice}), ("export", {"stems": False, "format": "wav", "peak": None})):
+            with self.assertRaises(Refused, msg=what) as refused:
+                self.client.do(what, **more)
+            self.assertEqual(refused.exception.code, "recording", what)
+        self.client.do("stop")
+        self.client.until(lambda state: not state["recording"], 10, "the end")
+
+    def test_a_second_program_on_the_same_folder(self):
+        again = self.studio.run("run", check=False)
+        self.assertEqual((again.returncode, again.stderr.strip()), (1, "The studio is running already."))
+
+    def test_damaged_files_are_said_and_never_written_over(self):
+        self.client.do("shut")
+        path = self.studio.data / "projects" / self.song / "project.json"
+        whole = path.read_bytes()
+        path.write_bytes(whole[:-40])
+        with self.assertRaises(Refused) as refused:
+            self.client.do("open", id=self.song)
+        self.assertEqual(refused.exception.code, "damaged")
+        self.assertEqual(self.client.get("projects")["projects"][0]["damaged"], "damaged")
+        self.assertEqual(path.read_bytes(), whole[:-40])
+
+
+class Strangers(unittest.TestCase):
+    """Who may do what, and what somebody without a user, or a page of another site, can do: nothing."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.studio = Studio(18512, network=True)
+        cls.first = cls.studio.client
+        cls.before = {}
+        for path in ("state", "projects", "users", "exports", "activity", "me", "korg"):
+            cls.before[path] = cls.first.send("GET", f"/api/{path}")[0]
+        cls.wrong = cls.first.send("POST", "/api/setup", json.dumps({"code": "AAAA-AAAA", "name": "thief", "password": PASSWORD}), {"Content-Type": "application/json"})
+        cls.client = cls.studio.administrator()
+        cls.people = {role: cls.studio.person(role) for role in ("preview", "musician", "engineer")}
+        cls.people["admin"] = cls.client
+        cls.song = cls.client.do("create", name="שיר", client="", rate=RATE, tempo=120, beats=4)["id"]
+        cls.client.do("add_track", name="קול")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.studio.end()
+
+    def test_before_the_first_administrator(self):
+        self.assertEqual(set(self.before.values()), {401})
+        self.assertEqual((self.wrong[0], json.loads(self.wrong[2])["error"]), (400, "bad_setup_code"))
+        with self.assertRaises(Refused):
+            Client(self.client.address).post("setup", {"code": self.studio.code, "name": "second", "password": PASSWORD})      # it worked once
+
+    def test_nobody_comes_in_without_signing_in(self):
+        nobody = Client(self.client.address)
+        paths = [("GET", path) for path in ("state", "projects", "users", "exports", "exports/x.wav", "activity", "me", "korg", "korg/0123456789ab", "korg/0123456789ab/zip", "wave?track=1&take=1", "live")]
+        paths += [("POST", path) for path in ("do", "users", "password", "korg", "rhythm", "import?name=x.wav", "korg-file?id=x&path=y", "korg-zip?name=x&model=")]
+        for method, path in paths:
+            headers = {"Content-Type": "application/json"} if method == "POST" else {}
+            if path == "live":
+                headers = {"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "AAAAAAAAAAAAAAAAAAAAAA==", "Origin": self.client.address}
+            self.assertEqual(nobody.send(method, f"/api/{path}", b'{"do":"stop"}' if method == "POST" else None, headers)[0], 401, path)
+        nobody.cookie = "recording-session=" + "0" * 64
+        self.assertEqual(nobody.send("GET", "/api/state")[0], 401)
+
+    def test_what_every_role_may_do(self):
+        track = self.client.project()["tracks"][0]
+        may = {     # the least that is needed
+            "preview": [("GET", "state", None), ("GET", "projects", None), ("GET", "exports", None), ("GET", "korg", None)],
+            "musician": [("POST", "do", {"do": "stop"}), ("POST", "do", {"do": "play", "from": 0}), ("POST", "do", {"do": "desk", "desk": self.client.whole()["desk"]}), ("POST", "do", {"do": "keys", "keys": self.client.whole()["keys"]})],
+            "engineer": [("POST", "do", {"do": "strip", "track": track["id"], "strip": track["strip"]}), ("POST", "do", {"do": "add_track", "name": "חדש"}), ("POST", "do", {"do": "undo"}), ("POST", "do", {"do": "keep", "name": "x"}), ("POST", "korg", {"do": "begin"})],
+            "admin": [("GET", "users", None), ("GET", "activity", None), ("POST", "do", {"do": "card", "input": "test", "output": "test", "buffer": 256})],
+        }
+        order = list(may)
+        for least, requests in may.items():
+            for role, person in self.people.items():
+                for method, path, body in requests:
+                    status, _, data = person.send(method, f"/api/{path}", json.dumps(body) if body else None, {"Content-Type": "application/json"})
+                    allowed = order.index(role) >= order.index(least)
+                    self.assertEqual(status, 200 if allowed else 403, (role, path, body, data[:100]))
+        for body in ({"do": "discard", "id": self.song}, {"do": "card", "input": None, "output": "test", "buffer": 256}):
+            self.assertEqual(self.people["engineer"].send("POST", "/api/do", json.dumps(body), {"Content-Type": "application/json"})[0], 403)
+        for body in ({"do": "add", "name": "friend", "password": PASSWORD, "role": "admin"}, {"do": "role", "name": "engineer", "role": "admin"}, {"do": "reset", "name": "admin", "password": PASSWORD}):
+            self.assertEqual(self.people["engineer"].send("POST", "/api/users", json.dumps(body), {"Content-Type": "application/json"})[0], 403)
+
+    def test_keys_of_a_preview_user_are_silent(self):
+        live = self.people["preview"].live()
+        self.assertEqual(live.status, 101)
+        for _ in range(3):
+            live.say({"play": "start", "part": "one"})
+        time.sleep(0.5)
+        self.assertFalse(self.client.state()["now"]["band"]["playing"])
+        live.close()
+
+    def test_a_page_of_another_site(self):
+        text = json.dumps({"do": "stop"})
+        host = f"127.0.0.1:{self.studio.port}"
+        kind = {"Content-Type": "application/json"}
+        for headers, status in (
+            ({**kind, "Origin": "https://evil.example"}, 403),
+            ({**kind, "Origin": "null"}, 403),
+            ({**kind, "Origin": f"http://{host}"}, 403),
+            ({"Content-Type": "text/plain"}, 415),
+            ({"Content-Type": "application/x-www-form-urlencoded"}, 415),
+            ({"Content-Type": "multipart/form-data; boundary=x"}, 415),
+            ({**kind, "Host": "evil.example"}, 421),
+            ({**kind, "Host": f"evil.example:{self.studio.port}"}, 421),
+            ({**kind, "Origin": f"https://{host}"}, 200),
+        ):
+            self.assertEqual(self.client.send("POST", "/api/do", text, headers)[0], status, headers)
+        self.assertEqual(Live(self.client, origin="https://evil.example").status, 403)
+
+    def test_the_headers_and_the_cookie(self):
+        _, headers, _ = self.client.send("GET", "/")
+        self.assertIn("default-src 'self'", headers["Content-Security-Policy"])
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        self.assertEqual((headers["X-Content-Type-Options"], headers["X-Frame-Options"], headers["Cache-Control"]), ("nosniff", "DENY", "no-store"))
+        found = self.client.post("login", {"name": "admin", "password": PASSWORD})
+        for later in (0, 30):
+            status, headers, _ = Client(self.client.address).send("POST", "/api/code", json.dumps({"ticket": found["ticket"], "code": one_time_code(self.client.secret, later)}), {"Content-Type": "application/json"})
+            if status == 200:
+                break
+        if status == 200:       # otherwise both codes of this minute were used by other tests
+            for word in ("HttpOnly", "SameSite=Strict", "Secure", "Path=/"):
+                self.assertIn(word, headers["Set-Cookie"])
+
+    def test_a_path_leads_nowhere_else(self):
+        for path in ("/api/exports/..%2fproject.json", "/api/exports/%2e%2e%2f%2e%2e%2f%2e%2e%2fusers.json", "/api/exports/%2fetc%2fpasswd", "/../users.json", "/%2e%2e/users.json", "/users.json",
+                     "/api/korg/..%2f..%2fusers", "/api/korg/............", "/api/wave?track=1&take=../x"):
+            status, _, data = self.client.send("GET", path)
+            self.assertIn(status, (400, 404), path)
+            self.assertNotIn(b"hash", data)
+
+    def test_too_much_at_once(self):
+        self.assertEqual(self.client.send("POST", "/api/do", b" " * (300 << 10), {"Content-Type": "application/json"})[0], 413)
+        for data in (b"", b"[]", b"{", b'{"do":"nothing"}', b"\xff\xfe", b"[" * 200000):
+            self.assertEqual(self.client.send("POST", "/api/do", data, {"Content-Type": "application/json"})[0], 400)
+        self.assertTrue(self.client.get("me"))
+
+    def test_the_files_of_the_studio_are_only_its_own(self):
+        for path in [self.studio.data, *self.studio.data.rglob("*")]:
+            if path.name in ("audio", "exports", "versions", "running") or "audio" in path.parts:
+                continue        # inside a folder that nobody else may open
+            self.assertEqual(path.stat().st_mode & 0o077, 0, path)
+        text = (self.studio.data / "users.json").read_text() + (self.studio.data / "activity.jsonl").read_text() + (self.studio.folder / "output.txt").read_text(errors="replace")
+        self.assertNotIn(PASSWORD, text)
+
+    def test_health_is_known_only_here(self):
+        self.assertEqual(json.loads(Client(self.client.address).send("GET", "/api/health")[2])["ok"], True)
+
+
+class Doors(unittest.TestCase):
+    """Signing in, one after the other because every wrong guess counts."""
+
+    def test_guessing_passwords_users_and_sessions(self):
+        studio = Studio(18513)
+        try:
+            client = studio.administrator()
+            for name, password, code in (("a", PASSWORD, "bad_user"), ("x y", PASSWORD, "bad_user"), ("../x", PASSWORD, "bad_user"), ("good", "short", "short_password"), ("ADMIN", PASSWORD, "user_exists")):
+                with self.assertRaises(Refused) as refused:
+                    client.post("users", {"do": "add", "name": name, "password": password, "role": "preview"})
+                self.assertEqual(refused.exception.code, code)
+            for change in ({"do": "remove", "name": "admin"}, {"do": "role", "name": "admin", "role": "engineer"}):
+                with self.assertRaises(Refused) as refused:
+                    client.post("users", change)
+                self.assertEqual(refused.exception.code, "last_admin")
+
+            singer = studio.person("musician")
+            self.assertEqual(len(singer.recovery), 8)
+            client.post("users", {"do": "role", "name": "musician", "role": "preview"})
+            with self.assertRaises(Refused):
+                singer.do("stop")       # counts at once, not at the next sign-in
+            client.post("users", {"do": "reset", "name": "musician", "password": PASSWORD + " 2"})
+            self.assertEqual(singer.send("GET", "/api/me")[0], 401)
+            client.post("users", {"do": "remove", "name": "musician"})
+
+            other = Client(client.address)
+            found = other.post("login", {"name": "admin", "password": PASSWORD})
+            other.cookie = None
+            other.post("code", {"ticket": found["ticket"], "code": client.recovery[0]})      # the phone was lost
+            found = other.post("login", {"name": "admin", "password": PASSWORD})
+            with self.assertRaises(Refused):
+                other.post("code", {"ticket": found["ticket"], "code": client.recovery[0]})
+            client.post("password", {"current": PASSWORD, "new": PASSWORD + " 3"})
+            self.assertEqual((client.send("GET", "/api/me")[0], other.send("GET", "/api/me")[0]), (200, 401))
+
+            old = client.cookie
+            client.post("logout")
+            client.cookie = old
+            self.assertEqual(client.send("GET", "/api/me")[0], 401)
+
+            errors = []
+            for _ in range(8):
+                with self.assertRaises(Refused) as refused:
+                    other.post("login", {"name": "admin", "password": "a wrong password"})
+                errors.append(refused.exception.code)
+            self.assertEqual((errors[0], errors[-1]), ("bad_login", "wait"))
+            with self.assertRaises(Refused) as refused:
+                other.post("login", {"name": "admin", "password": PASSWORD + " 3"})
+            self.assertEqual(refused.exception.status, 429)
+
+            # Whoever stands at the computer gives a new password.
+            studio.run("user", "admin", answers=f"{PASSWORD} 4\n{PASSWORD} 4\n")
+            self.assertEqual(studio.run("user", "admin", answers="short\nshort\n", check=False).returncode, 1)
+            self.assertEqual(studio.run("remove-user", "admin", check=False).returncode, 1)
+        finally:
+            studio.end()
+
+
+class Korg(unittest.TestCase):
+    """Sets that only look like KORG's: their inside is never read."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.studio = Studio(18514)
+        cls.client = cls.studio.administrator()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.studio.end()
+
+    def bring(self, name, files, model="pa4x"):
+        id = self.client.post("korg", {"do": "begin"})["id"]
+        for path, data in files.items():
+            self.client.upload("korg-file", data, id=id, path=path)
+        return self.client.post("korg", {"do": "finish", "id": id, "name": name, "model": model})["id"]
+
+    def test_a_backup_and_a_new_set(self):
+        one = {"STYLE/USER01.STY": b"dabke" * 100, "STYLE/BANK01.STY": b"factory" * 50, "SOUND/USER01.PCG": b"oud" * 80, "PERFORM/BANK01.PRF": b"set" * 10, "SONGBOOK/SONGDB.SBD": b"songs"}
+        two = {"STYLE/USER01.STY": b"khaliji" * 60, "STYLE/USER02.STY": b"maqsum" * 60, "PCM/OUD.PCM": b"samples" * 900}
+        first, second = self.bring("הגיבוי שלי", one), self.bring("של אמל", two, "pa1000")
+        self.assertEqual([file["path"] for file in self.client.get(f"korg/{first}")["files"]], sorted(one))
+        self.assertEqual(self.client.post("korg", {"do": "verify", "id": first})["changed"], [])
+        found = self.client.post("korg", {"do": "compare", "one": first, "two": second})
+        self.assertEqual(([file["path"] for file in found["different"]], found["second"]), (["STYLE/USER01.STY"], ["PCM/OUD.PCM", "STYLE/USER02.STY"]))
+
+        plan = {"name": "למופע", "model": "pa4x", "base": first, "pieces": [{"set": second, "path": "STYLE/USER01.STY", "to": "STYLE/USER01.STY"}, {"set": second, "path": "STYLE/USER02.STY", "to": "STYLE/USER03.STY"}]}
+        preview = self.client.post("korg", {"do": "preview", "plan": plan})
+        self.assertEqual(([file["path"] for file in preview["replaced"]], [file["path"] for file in preview["added"]], preview["left_out"]), (["STYLE/USER01.STY"], ["STYLE/USER03.STY"], ["STYLE/BANK01.STY"]))
+        with self.assertRaises(Refused) as refused:
+            self.client.post("korg", {"do": "make", "plan": plan})
+        self.assertEqual(refused.exception.code, "would_replace")       # only after an explicit yes
+        made = self.client.post("korg", {"do": "make", "plan": {**plan, "replace": True}})["id"]
+
+        packed = zipfile.ZipFile(io.BytesIO(self.client.ask("GET", f"/api/korg/{made}/zip")))
+        inside = {name.split("/", 1)[1]: packed.read(name) for name in packed.namelist()}
+        self.assertEqual({name.split("/")[0] for name in packed.namelist()}, {"למופע.SET"})
+        self.assertEqual(inside, {**{path: data for path, data in one.items() if path != "STYLE/BANK01.STY"}, "STYLE/USER01.STY": two["STYLE/USER01.STY"], "STYLE/USER03.STY": two["STYLE/USER02.STY"]})
+        self.assertEqual(self.client.post("korg", {"do": "verify", "id": first})["changed"], [])        # the original stays
+
+        path = self.studio.data / "korg" / "sets" / first / "files" / "SOUND" / "USER01.PCG"
+        path.write_bytes(b"something else")
+        self.assertEqual(self.client.post("korg", {"do": "verify", "id": first})["changed"], ["SOUND/USER01.PCG"])
+
+    def test_a_zip_with_sets_and_zips_that_are_traps(self):
+        def packed(files, kind=zipfile.ZIP_DEFLATED):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w", kind) as archive:
+                for name, content in files:
+                    archive.writestr(name, content)
+            return data.getvalue()
+        ids = self.client.upload("korg-zip", packed([("גיבוי/A.SET/STYLE/USER01.STY", b"1"), ("גיבוי/B.set/PAD/USER01.PAD", b"2"), ("__MACOSX/x", b"3"), ("readme.txt", b"4")]), name="הכל.zip", model="pa800")["ids"]
+        self.assertEqual(sorted(self.client.get(f"korg/{id}")["name"] for id in ids), ["A", "B"])
+        link = zipfile.ZipInfo("A.SET/STYLE/USER01.STY")
+        link.external_attr = 0o120777 << 16
+        for data in (packed([("A.SET/../../../evil.txt", b"x")]), packed([("/etc/cron.d/evil", b"x")]), packed([("A.SET/C:/evil", b"x")]), packed([(link, "/etc/passwd")]), packed([("A.SET/STYLE/USER01.STY", b"\0" * (80 << 20))]),
+                     b"no zip at all", packed([])):
+            with self.assertRaises(Refused) as refused:
+                self.client.upload("korg-zip", data, name="x.zip", model="")
+            self.assertIn(refused.exception.code, ("bad_path", "bad_zip", "not_zip", "empty_set"))
+        self.assertEqual(list((self.studio.data / "korg" / "incoming").iterdir()) + list((self.studio.data / "incoming").iterdir()), [])
+        self.assertEqual(list(self.studio.folder.rglob("evil*")), [])
+
+    def test_a_path_inside_a_set(self):
+        id = self.client.post("korg", {"do": "begin"})["id"]
+        for path in ("../x", "/x", "a//b", "a/../b", "a\\b", "c:x", "a/\0b", "x" * 500, ""):
+            with self.assertRaises(Refused) as refused:
+                self.client.upload("korg-file", b"x", id=id, path=path)
+            self.assertIn(refused.exception.code, ("bad_path", "bad_request"))
+        for other in ("../../../x", "0123456789ab", ""):
+            with self.assertRaises(Refused) as refused:
+                self.client.upload("korg-file", b"x", id=other, path="STYLE/USER01.STY")
+            self.assertEqual(refused.exception.code, "not_found")
+        self.client.post("korg", {"do": "drop", "id": id})
+
+    def test_a_rhythm_goes_to_a_midi_file_and_comes_back(self):
+        for style in self.client.get("korg")["styles"]:
+            data = self.client.post("rhythm", {"do": "write", "style": style})
+            self.assertTrue(data.startswith(b"MThd"))
+            back = self.client.post("rhythm", {"do": "read", "name": "חזרה", "data": list(data)})
+            self.assertEqual(back["beats"], style["beats"], style["id"])
+        with self.assertRaises(Refused):
+            self.client.post("rhythm", {"do": "read", "name": "x", "data": [1, 2, 3]})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -98,7 +98,7 @@ impl Equalizer {
     fn set(&mut self, tones: &[f32; 5], rate: f32) {
         for (index, filter) in self.0.iter_mut().enumerate() {
             let shape = [Shape::LowShelf, Shape::Peak, Shape::Peak, Shape::Peak, Shape::HighShelf][index];
-            filter.set(shape, BANDS[index], if shape == Shape::Peak { 0.9 } else { 0.7071 }, tones[index], rate);
+            filter.set(shape, BANDS[index], if shape == Shape::Peak { 0.9 } else { std::f64::consts::FRAC_1_SQRT_2 }, tones[index], rate);
         }
     }
 
@@ -258,7 +258,7 @@ impl Channel {
     pub fn set(&mut self, settings: Strip) {
         self.settings = settings;
         if settings.cut {
-            self.cut.set(Shape::HighPass, 90.0, 0.7071, 0.0, self.rate);
+            self.cut.set(Shape::HighPass, 90.0, std::f64::consts::FRAC_1_SQRT_2, 0.0, self.rate);
         } else {
             self.cut = Filter::FLAT;
         }

@@ -9,6 +9,8 @@ mod dsp;
 mod engine;
 mod files;
 mod korg;
+#[cfg(target_os = "linux")]
+mod linux;
 mod midi;
 mod model;
 mod pages;

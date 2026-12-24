@@ -62,7 +62,7 @@ class Client:
     def post(self, path, data=None):
         return self.ask("POST", f"/api/{path}", json.dumps(data or {}))
 
-    def upload(self, path, data, **query):
+    def upload(self, path, data, /, **query):
         return self.ask("POST", f"/api/{path}?{urlencode(query)}", data, "application/octet-stream")
 
     def do(self, what, **more):
@@ -112,7 +112,9 @@ class Client:
     def record(self, start, seconds):
         """Records for a while, and waits until it is part of the project."""
         self.do("record", **{"from": start})
-        self.until(lambda state: state["now"].get("recording") and state["now"]["position"] >= start, 30, "recording")
+        self.until(lambda state: state["now"].get("recording"), 30, "recording")
+        time.sleep(0.2)  # the count before it has begun, and the place of what was played before is forgotten
+        self.until(lambda state: state["now"]["position"] >= start, 30, "the end of the count")
         time.sleep(seconds)
         self.do("stop")
         self.until(lambda state: not state["recording"], 15, "the end of the recording")

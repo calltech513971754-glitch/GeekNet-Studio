@@ -5,7 +5,7 @@
 //! crash or a power cut.
 
 use crate::band::Style;
-use crate::card::Found;
+use crate::card::{self, Found};
 use crate::disk::{now, private_folder, random, read_json, write_json};
 use crate::engine::{Ask, Keys, Line, Reel, Route, Song, Touch};
 use crate::files;
@@ -37,8 +37,11 @@ pub struct Settings {
     pub input: Option<String>,
     pub output: Option<String>,
     pub buffer: u32,
+    pub chosen: bool, // by a person. Otherwise the best card that is there is used
     /// The measured delay of a card that does not tell it right, for each pair, rate and buffer.
     pub extra: BTreeMap<String, i64>,
+    /// How the card's own volumes were set, for each card.
+    pub levels: BTreeMap<String, Vec<card::Setting>>,
     pub presets: Vec<Preset>,
     pub keys: Keys,
     pub wires: midi::Wish,
@@ -135,6 +138,7 @@ pub enum Act {
     // the sound card
     Cards,
     Card { input: Option<String>, output: String, buffer: u32 },
+    Level { card: String, setting: card::Setting },
     Measure { input: u16 },
     // the keys, the band and what is plugged in
     Keys { keys: Box<Keys> },
@@ -408,6 +412,12 @@ impl Studio {
         self.tell(&Ask::Touch { touch });
     }
 
+    /// The chosen input and output, by id and name, as far as they are there.
+    pub fn chosen_cards(&self) -> Vec<(String, String)> {
+        let chosen = [&self.settings.input, &self.settings.output].into_iter().flatten();
+        chosen.filter_map(|id| self.cards.iter().find(|card| card.id == *id)).map(|card| (card.id.clone(), card.name.clone())).collect()
+    }
+
     pub fn exported(&self) -> Vec<Value> {
         let Some(current) = &self.current else { return vec![] };
         let mut list: Vec<(u64, Value)> = std::fs::read_dir(current.folder.join("exports"))
@@ -469,11 +479,18 @@ impl Studio {
 
     /// Opens the chosen sound card, or the computer's own, at the rate of the project.
     fn open_card(&mut self) {
-        if self.settings.output.is_none() {
-            self.settings.output = self.cards.iter().filter(|card| card.outputs > 0).max_by_key(|card| card.first_output).map(|card| card.id.clone());
-            self.settings.input = self.cards.iter().filter(|card| card.inputs > 0).max_by_key(|card| card.first_input).map(|card| card.id.clone());
+        if !self.settings.chosen {
+            let output = self.cards.iter().filter(|card| card.outputs > 0).max_by_key(|card| card.first_output);
+            let input = self.cards.iter().filter(|card| card.inputs > 0).max_by_key(|card| card.first_input);
+            for card in [output, input].into_iter().flatten() {
+                self.settings.buffer = self.settings.buffer.clamp(card.least, card.most.max(card.least));
+            }
+            (self.settings.output, self.settings.input) = (output.map(|card| card.id.clone()), input.map(|card| card.id.clone()));
         }
         let Some(output) = self.settings.output.clone() else { return };
+        if [Some(&output), self.settings.input.as_ref()].into_iter().flatten().any(|id| !self.cards.iter().any(|card| card.id == *id)) {
+            return; // it is opened when it is plugged in
+        }
         let (rate, extra) = (self.rate(), self.settings.extra.get(&self.extra_key()).copied().unwrap_or(0));
         let open = self.card.get("output").is_some_and(|now| *now == json!(output)) && self.card["input"] == json!(self.settings.input) && self.card["rate"] == rate && self.card["buffer"] == self.settings.buffer;
         if !open {
@@ -491,11 +508,16 @@ impl Studio {
             "cards" => {
                 self.cards = serde_json::from_value(said["cards"].clone()).unwrap_or_default();
                 self.version += 1;
-                if self.card.is_null() && !self.busy() {
+                if (self.card.is_null() || !self.settings.chosen) && !self.busy() && self.now["playing"] != true {
                     self.open_card();
                 }
             }
             "opened" => {
+                for id in [&self.settings.input, &self.settings.output].into_iter().flatten() {
+                    for setting in self.settings.levels.get(id).into_iter().flatten() {
+                        let _ = card::set(id, setting); // another version of the driver may not have it
+                    }
+                }
                 self.card = said;
                 self.version += 1;
             }
@@ -679,7 +701,6 @@ impl Studio {
         let track_of = |project: &mut Project, id: u32| -> Answer<usize> { project.tracks.iter().position(|track| track.id == id).ok_or("not_found") };
         match act {
             Act::Create { name, client, rate, tempo, beats } => {
-                self.leave()?;
                 let project = Project {
                     format: 1,
                     name: text(&name, 100, true)?,
@@ -697,6 +718,7 @@ impl Studio {
                 if !project.valid() {
                     return Err("bad_request");
                 }
+                self.leave()?;
                 let id = random(6);
                 let folder = self.folder.join("projects").join(&id);
                 for part in ["", "audio", "exports", "versions"] {
@@ -710,8 +732,10 @@ impl Studio {
                 if self.current.as_ref().is_some_and(|current| current.id == id) {
                     return Ok(Value::Null);
                 }
+                // One that cannot be opened does not close the one that is.
+                load_project(&self.folder.join("projects").join(safe_id(&id)?))?;
                 self.leave()?;
-                self.open_project(safe_id(&id)?)?;
+                self.open_project(&id)?;
             }
             Act::Shut => {
                 self.leave()?;
@@ -980,10 +1004,22 @@ impl Studio {
                     return Err("card_settings");
                 }
                 let (input, output) = (input.map(|card| card.id.clone()), output.id.clone());
-                (self.settings.input, self.settings.output, self.settings.buffer) = (input, Some(output), buffer);
+                (self.settings.input, self.settings.output, self.settings.buffer, self.settings.chosen) = (input, Some(output), buffer, true);
                 self.save_settings()?;
                 self.card = Value::Null;
                 self.open_card();
+            }
+            Act::Level { card, setting } => {
+                if ![&self.settings.input, &self.settings.output].contains(&&Some(card.clone())) {
+                    return Err("card_gone");
+                }
+                card::set(&card, &setting)?;
+                let kept = self.settings.levels.entry(card).or_default();
+                match kept.iter_mut().find(|old| (&old.name, old.index, old.input) == (&setting.name, setting.index, setting.input)) {
+                    Some(old) => *old = card::Setting { volume: setting.volume.or(old.volume), on: setting.on.or(old.on), choice: setting.choice.or(old.choice), ..setting },
+                    None => kept.push(setting),
+                }
+                self.unsaved = true; // a slider that moves is written once
             }
             Act::Measure { input } => {
                 if self.busy() {

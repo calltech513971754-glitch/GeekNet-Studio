@@ -156,7 +156,7 @@ async function bringZip(file) {
 
 function korgBuild() {
   const change = (more) => { plan = { ...plan, ...more }; planned = null; refresh(); };
-  const body = () => ({ ...plan, base: plan.base || null, pieces: plan.pieces.map(({ set, path, to }) => ({ set, path, to })) });
+  const body = () => ({ name: plan.name, model: plan.model, base: plan.base || null, pieces: plan.pieces.map(({ set, path, to }) => ({ set, path, to })) });
   return [h("h2", {}, t("korg_build")), h("p", {}, t("build_help")), part("div", "part", () => [korg?.sets.map((set) => [set.id, set.name]), plan, setsAbout, planned, me.role], () => {
     if (!korg) return h("p", { className: "empty" }, t("loading"));
     if (!korg.sets.length) return h("p", { className: "empty" }, t("no_sets"));

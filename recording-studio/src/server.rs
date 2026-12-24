@@ -2,6 +2,7 @@
 //! way to the disk.
 
 use crate::activity::Activity;
+use crate::card;
 use crate::disk;
 use crate::korg::{self, Korg, Plan};
 use crate::studio::{self, Act, Shared, lock};
@@ -59,6 +60,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/do", post(act))
         .route("/api/projects", get(projects))
         .route("/api/exports", get(exports))
+        .route("/api/levels", get(levels))
         .route("/api/exports/{file}", get(export))
         .route("/api/wave", get(wave))
         .route("/api/users", get(users).post(change_user))
@@ -404,6 +406,15 @@ async fn talk(app: Arc<App>, mut socket: WebSocket, token: String, mut user: Use
 }
 
 // ---------------------------------------------------------------- files
+
+/// The own volumes of the cards that are chosen.
+async fn levels(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
+    signed_in(&app, &headers, Role::Engineer)?;
+    let mut chosen = lock(&app.studio).chosen_cards();
+    chosen.dedup_by(|a, b| a.0 == b.0);
+    let cards = work(move || Ok(chosen.into_iter().map(|(id, name)| json!({"levels": card::levels(&id).unwrap_or_default(), "id": id, "name": name})).collect::<Vec<_>>())).await?;
+    reply(json!({"cards": cards}))
+}
 
 async fn exports(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
     signed_in(&app, &headers, Role::Preview)?;

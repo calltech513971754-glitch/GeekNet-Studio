@@ -62,7 +62,7 @@ function songArea() {
   const ruler = h("canvas", { "aria-label": t("ruler"), role: "img" });
   const rulerBox = h("div", { className: "ruler", onpointerdown: rulerPressed }, ruler);
   const line = h("div", { className: "playhead" });
-  const lanes = part("div", "lanes", () => [project().tracks.map((track) => [track.id, track.name, track.inputs, track.armed, track.monitor, track.strip.muted, track.strip.solo]), chosen.track, recording, me.role], () => [
+  const lanes = part("div", "lanes", () => [project().tracks.map((track) => [track.id, track.name, track.inputs, track.armed, track.monitor, track.strip.muted, track.strip.solo]), recording, me.role], () => [
     project().tracks.map((track) => [laneHead(track), lane(track)]),
     project().tracks.length ? null : h("p", { className: "no-tracks" }, t("no_tracks")),
     is("engineer") && h("div", { className: "add-track" }, button(t("track_add"), addTrack, "small", { symbol: "plus", disabled: recording })), line]);
@@ -77,6 +77,9 @@ function songArea() {
   // The pictures are drawn when their own data changes; the line moves many times a second.
   part("i", "", () => [project()?.tracks.map((track) => [track.id, track.clips, track.takes.length, track.strip.muted]), project()?.tempo, project()?.beats, whole.desk.around, whole.desk.looped, whole.desk.punch, chosen, document.documentElement.dataset.theme, recording], () => { requestAnimationFrame(drawSong); return []; });
   parts.at(-1).element = box;
+  // Only the mark moves to another track. A lane that is under the hand must stay the same element.
+  part("i", "", () => chosenTrack()?.id, () => { for (const head of lanes.querySelectorAll(".lane-head")) head.classList.toggle("chosen", Number(head.dataset.track) === chosenTrack()?.id); return []; });
+  parts.at(-1).element = box;
   follow(box, movePlayhead);
   return box;
 }
@@ -85,7 +88,7 @@ function laneHead(track) {
   const on = (key, value) => act("track", { track: track.id, name: track.name, inputs: track.inputs, armed: track.armed, monitor: track.monitor, [key]: value });
   const strip = (key) => act("strip", { track: track.id, strip: { ...track.strip, [key]: !track.strip[key] } });
   const toggle = (letter, name, pressed, action, className, disabled) => h("button", { type: "button", className, title: t(name), "aria-label": `${t(name)}: ${track.name}`, "aria-pressed": String(pressed), onclick: action, disabled }, letter);
-  return h("div", { className: `lane-head ${track.id === chosenTrack()?.id ? "chosen" : ""}`, onclick: (event) => { if (!event.target.closest("button")) choose(track.id); } },
+  return h("div", { className: `lane-head ${track.id === chosenTrack()?.id ? "chosen" : ""}`, "data-track": track.id, onclick: (event) => { if (!event.target.closest("button")) choose(track.id); } },
     h("button", { type: "button", className: "name", onclick: () => choose(track.id), ondblclick: () => trackDialog(track) }, h("bdi", {}, track.name)),
     h("span", { className: "input" }, inputName(track.inputs)),
     h("div", { className: "switches" },
@@ -359,8 +362,9 @@ function wheel(event) {
 
 const timeAt = (event, element) => inFrames(Math.max(0, view.from + (event.clientX - element.getBoundingClientRect().left) / view.scale));
 
+/** Follows the hand until it lets go. The whole page listens, because the lanes can be drawn anew meanwhile. */
 function held(event, move, up) {
-  const element = event.currentTarget;
+  const element = document.documentElement;
   element.setPointerCapture(event.pointerId);
   const end = (last) => { element.removeEventListener("pointermove", move); element.removeEventListener("pointerup", end); element.removeEventListener("pointercancel", end); up(last); };
   element.addEventListener("pointermove", move);
@@ -407,13 +411,12 @@ function lanePressed(event, id) {
   const track = trackOf(id), { place, clip, what } = hit(event, track), x = event.clientX;
   choose(id, clip?.id ?? null);
   if (!clip || !engineer()) { if (!now.playing) putCursor(snapped(place, event.altKey)); return; }
-  const lanes = [...canvases].filter(([, canvas]) => canvas.isConnected);
   held(event, (moved) => {
     if (!drag && Math.abs(moved.clientX - x) < 4 && Math.abs(moved.clientY - event.clientY) < 12) return;
     const by = inFrames((moved.clientX - x) / view.scale), end = clip.at + clip.length;
     drag ??= { track: id, clip: clip.id, to: id, now: {} };
     if (what === "whole") {
-      drag.to = lanes.find(([, canvas]) => { const box = canvas.getBoundingClientRect(); return moved.clientY >= box.top && moved.clientY < box.bottom; })?.[0] ?? drag.to;
+      drag.to = [...canvases].find(([, canvas]) => { const box = canvas.getBoundingClientRect(); return canvas.isConnected && moved.clientY >= box.top && moved.clientY < box.bottom; })?.[0] ?? drag.to;
       drag.now = { at: snapped(clip.at + by, moved.altKey) };
     } else if (what === "start") {
       const at = Math.min(Math.max(snapped(clip.at + by, moved.altKey), clip.at - clip.from, 0), end - 64);
@@ -631,7 +634,7 @@ function mixerPanel() {
   return h("div", { className: "mixer" }, project().tracks.map(channel), h("div", { className: "channel" }, h("b", {}, t("master")), h("div", { className: "fader" }, volume.input, meter(() => now.mix?.[0] ?? 0, "tall"), meter(() => now.mix?.[1] ?? 0, "tall")), volume.output));
 }
 /** The mixer alone, for a second screen or a tablet. */
-const mixerWindow = () => [notices(), h("header", { className: "page-head" }, h("h1", {}, t("tab_mixer"))), part("div", "", () => [project()?.tracks.map((track) => [track.id, track.name])], () => project() ? mixerPanel() : h("p", { className: "empty" }, t("no_song"))), transport()];
+const mixerWindow = () => [notices(), h("header", { className: "page-head" }, h("h1", {}, t("tab_mixer"))), part("div", "alone", () => [project()?.tracks.map((track) => [track.id, track.name])], () => project() ? mixerPanel() : h("p", { className: "empty" }, t("no_song"))), transport()];
 
 function masterPanel() {
   const get = (key) => () => project()?.master[key], set = (key) => (value) => setMaster({ [key]: value });
