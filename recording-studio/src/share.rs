@@ -339,7 +339,18 @@ impl Door {
         }
     }
 
-    pub fn remove(&self, name: &str) -> Answer<()> {
+    /// Removes a copy that is not needed any more. A QNAP can keep whatever is removed over the network, for as long as half
+    /// a year, and old copies would fill it up. So the file is emptied first, and from then on its name is not that of a copy.
+    pub fn clear(&self, name: &str) -> Answer<()> {
+        let part = format!("{}{PART}", name.strip_suffix(PART).unwrap_or(name));
+        if part != name {
+            self.rename(name, &part)?;
+        }
+        let _ = self.give(&part, &mut std::io::empty(), &mut |_| Ok(())); // one that is not empty still has to go
+        self.remove(&part)
+    }
+
+    fn remove(&self, name: &str) -> Answer<()> {
         match &self.place {
             Place::Share { .. } if plain(name) => self.order(true, &format!("del \"{name}\"")),
             _ => std::fs::remove_file(self.path(name)?).map_err(|_| "share_rights"),
@@ -364,7 +375,7 @@ impl Door {
         }
         // Nothing keeps the room of others for nothing. When nobody answers there, it goes before the next copy.
         if matches!(result, Err(error) if error != "share_address") {
-            let _ = self.remove(&part);
+            let _ = self.clear(&part);
         }
         result?;
         again(|| self.rename(&part, name))

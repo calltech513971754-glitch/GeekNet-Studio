@@ -462,7 +462,7 @@ fn copy(studio: &Shared, plan: &Plan, door: &Door, (id, song): (&str, &str), ali
             studio.copies.write()?;
             studio.changed();
         }
-        surplus(&door.list()?.files, id, &name, plan.keep).iter().try_for_each(|file| match door.remove(file) {
+        surplus(&door.list()?.files, id, &name, plan.keep).iter().try_for_each(|file| match door.clear(file) {
             Err("share_open") => Ok(()), // somebody reads it there; after the next copy it is found again
             result => result,
         })

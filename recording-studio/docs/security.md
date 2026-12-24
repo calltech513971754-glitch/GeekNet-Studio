@@ -67,8 +67,8 @@ They are off until an administrator turns them on. Then the same encrypted files
 - **The password of the user there** lies in the studio's folder, where only the service can read it, because the studio has to sign in by itself. No page ever gets it back. It is only used for that computer and that user: when one of them changes, it has to be entered again. SMB does not send the password itself, but whoever answers at that address can try to guess it from what is sent. So the studio should have a user of its own there, with a long password and with rights to this folder only.
 - **The password of the copies** lies there as well. Administrators can see it, and nobody else.
 - The names of the computer, of the shared folder and of the user are checked before they get to `smbclient`, so that none of them can be a command.
-- A copy counts after it was read back from there with the same SHA-256. Only then the oldest one of the same project goes. No other file in the folder is ever touched. When recordings of a project are missing from the studio's disk, a new copy says so in its name, and the copies that still have them stay.
-- Whoever controls the studio's computer can remove the copies too. Snapshots on the QNAP protect from that.
+- A copy counts after it was read back from there with the same SHA-256. Only then the oldest one of the same project goes. It is emptied first, because a QNAP can keep what is removed over the network for as long as half a year. No other file in the folder is ever touched. When recordings of a project are missing from the studio's disk, a new copy says so in its name, and the copies that still have them stay.
+- Whoever controls the studio's computer can remove the copies too. Snapshots on the QNAP protect from that, and its recycle bin does not.
 
 ## On the computer
 
@@ -84,7 +84,7 @@ It holds no recordings, no sounds or styles of KORG, no names of clients and no 
 
 ## What was tried
 
-72 tests run against the whole program, among them: every address without signing in, and with each role; sessions and codes that were guessed, reused or old; a page of another site, another host name and a form; paths with `..` in many spellings; ZIP files with links, wrong sizes and paths; bodies that are too large. All of them were refused, with an answer that does not tell more than it should.
+73 tests run against the whole program, among them: every address without signing in, and with each role; sessions and codes that were guessed, reused or old; a page of another site, another host name and a form; paths with `..` in many spellings; ZIP files with links, wrong sizes and paths; bodies that are too large. All of them were refused, with an answer that does not tell more than it should.
 
 ## Known limits
 

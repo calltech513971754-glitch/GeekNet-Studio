@@ -21,6 +21,8 @@ from client import Refused
 from test_whole import PASSWORD, RATE, Studio, codes, left_side, sound
 
 SECRET = "סוד geheim 1%\"'"
+# A QNAP can keep what is removed over the network in a folder of its own. Samba does it with this.
+BIN = "vfs objects = recycle\nrecycle:repository = @Recycle\nrecycle:keeptree = yes\n" if any(Path("/usr/lib").glob("*/samba/vfs/recycle.so")) else ""
 
 
 class Files:
@@ -54,7 +56,7 @@ disable spoolss = yes
 [Backup]
 path = {self.shared}
 read only = no
-[Locked]
+{BIN}[Locked]
 path = {self.locked}
 """)
 
@@ -479,6 +481,17 @@ class Share(Copies):
             self.client.do("tempo", tempo=90 if more else 91, beats=4)
             self.client.post("copies", {"do": "now"})
             self.until(lambda found, code=code: not found["asked"] and not found["at_work"] and found["checked"] and (found["fault"] or {}).get("code") == code and (code or not found["projects"][0]["waits"]), code or "room again")
+
+    @unittest.skipUnless(BIN, "Samba came without its recycle bin")
+    def test_what_is_removed_there_takes_no_room(self):
+        id = self.song("סל המחזור")
+        self.save(self.place(), secret=SECRET, keep=1)
+        self.done()
+        [first] = self.files()
+        self.client.do("tempo", tempo=91, beats=4)
+        self.until(lambda found: not found["at_work"] and self.files() != [first] and len(self.files()) == 1, "the second copy")
+        kept = {path.name: path.stat().st_size for path in (self.server.shared / "@Recycle").rglob("*.zip*") if id in path.name}
+        self.assertEqual(kept, {f"{first}.part": 0})
 
     def test_a_server_from_long_ago(self):
         old = Files(18535, "server min protocol = NT1\nserver max protocol = NT1")
