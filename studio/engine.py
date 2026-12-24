@@ -591,6 +591,8 @@ class Studio:
                 if item.get("private"):
                     values |= {"private_style": item["private"]["style"], "private_areas": "; ".join(
                         "{:.0%} {:.0%} {:.0%}×{:.0%}".format(*area) for area in item["private"]["areas"])}
+            if name == "source-move":
+                values["place"] = items.index(item) + 1
             if kind == "scene":
                 values["sources"] = ", ".join(names.get(member, "") for member in item["sources"])
             return item["name"], values
@@ -702,10 +704,13 @@ class Studio:
         channel.state["preview"] = PLAYER if wanted == PLAYER and channel.has_files() else self._require_scene(wanted)
 
     @staticmethod
-    def _take(channel, cut):
+    def _take(channel, request, cut):
         target = channel.state["preview"]
         if not target:
             raise Refused("nothing_in_preview")
+        # A producer is asked first; the schedule and the rotation do not ask.
+        if request.get("check") is True and target != channel.state["program"] and channel.lost(target):
+            raise Refused("preview_lost")
         if channel.transition:
             if not cut:
                 raise Refused("busy")
@@ -1049,6 +1054,14 @@ class Studio:
             elif not channel["preview"]:
                 channel["preview"] = identifier
 
+    def _move_source(self, request):
+        """The order of the list, which is also what the keys 1 to 9 choose."""
+        source, sources, place = self._require("sources", request.get("id")), self.state["sources"], request.get("place")
+        if type(place) is not int or not 1 <= place <= len(sources):
+            raise Refused("bad_request")
+        sources.remove(source)
+        sources.insert(place - 1, source)
+
     def _guest(self, channel, request):
         """A producer lets in or refuses whoever opened the link, ends the call, or replaces the link."""
         source = self._require("sources", request.get("id"))
@@ -1225,6 +1238,7 @@ class Studio:
 
     SHARED_COMMANDS = {
         "source-save": _save_source,
+        "source-move": _move_source,
         "source-remove": lambda self, request: self._remove_scene_or_source("sources", request),
         "scene-save": _save_scene,
         "scene-remove": lambda self, request: self._remove_scene_or_source("scenes", request),
@@ -1241,8 +1255,8 @@ class Studio:
     CHANNEL_COMMANDS = {
         "preview": _preview,
         "guest": _guest,
-        "cut": lambda self, channel, request: self._take(channel, True),
-        "auto": lambda self, channel, request: self._take(channel, False),
+        "cut": lambda self, channel, request: self._take(channel, request, True),
+        "auto": lambda self, channel, request: self._take(channel, request, False),
         "hide": _hide,
         "audio": _set_audio,
         "master": _set_master,

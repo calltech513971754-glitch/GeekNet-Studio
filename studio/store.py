@@ -46,7 +46,7 @@ CHANNEL_DEFAULTS = {
     "transition": {"kind": "mix", "duration": 0.8},
     "master": {"volume": 0, "muted": False, "low": 0, "mid": 0, "high": 0, "cut": False},
     "rotation": {"on": False, "seconds": 15},
-    "overlays": {"clock": True, "names": True,
+    "overlays": {"clock": True, "names": False,        # a camera's name can tell strangers where it is
                  "lower": {"on": False, "title": "", "subtitle": ""},
                  "ticker": {"on": False, "text": "", "speed": 2}},
     "logo": {"on": False, "version": 0},    # the client's; version 0 means there is none
