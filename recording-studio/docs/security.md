@@ -16,6 +16,7 @@ A studio's computer stands in a network with other people's computers and phones
 | Guessing | Five wrong tries lock the name for a minute. The answer does not tell whether a name exists |
 | Session | 256 random bits in a cookie that pages cannot read, for 12 hours, only in memory: restarting the studio signs everybody out |
 | Roles | Every request is checked by the server, not only hidden in the page |
+| The microphone at the desk | Only an engineer opens it. It closes after 2.5 seconds unless the page says again that the button is held, and at once when the page or its connection goes away |
 | What was done | The last 500 activities, for administrators. Passwords, codes and sound are never in it |
 
 ## From other pages and computers
@@ -59,7 +60,7 @@ It holds no recordings, no sounds or styles of KORG, no names of clients and no 
 
 ## What was tried
 
-34 tests run against the whole program, among them: every address without signing in, and with each role; sessions and codes that were guessed, reused or old; a page of another site, another host name and a form; paths with `..` in many spellings; ZIP files with links, wrong sizes and paths; bodies that are too large. All of them were refused, with an answer that does not tell more than it should.
+37 tests run against the whole program, among them: every address without signing in, and with each role; sessions and codes that were guessed, reused or old; a page of another site, another host name and a form; paths with `..` in many spellings; ZIP files with links, wrong sizes and paths; bodies that are too large. All of them were refused, with an answer that does not tell more than it should.
 
 ## Known limits
 

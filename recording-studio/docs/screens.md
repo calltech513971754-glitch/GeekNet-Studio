@@ -35,7 +35,7 @@ flowchart TD
 └──────────────────────────────────────────────────────────┴────────┘
 ```
 
-On a phone the rail becomes a row on top, and the panels stand one below the other. A singer sees no tools for editing, and a listener only listens.
+On a phone the rail becomes a row on top, and the panels stand one below the other. A singer sees no tools for editing, but may set what is in the headphones; a listener only listens.
 
 ## Keyboard
 
@@ -47,6 +47,7 @@ On a phone the rail becomes a row on top, and the panels stand one below the oth
 | S, Delete | split the clip, remove it |
 | Ctrl Z, Ctrl Shift Z | undo, redo |
 | L, C | loop, click |
+| T, held | speak to the singer |
 | + − | larger, smaller |
 
 On the page of the keys, the letters A to L play notes.

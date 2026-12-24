@@ -41,7 +41,8 @@ What the specification asks for, and how it stands on 24 December 2026, version 
 | Dry and wet apart | In part | Reverb and delay are shared, and each track sets how much. The compressor has one knob |
 | Hearing oneself | In part | Through the studio, with its latency. Direct monitoring is a knob on the sound card |
 | The card's own levels: microphone gain, headphones | Needs a device | On Linux. Tried on the kernel's own test cards |
-| A separate mix for the singer, talkback | Not built | |
+| A separate mix for the singer | Needs a device | On outputs of its own, from a card with four or more. Every track as in the mix, or as the singer likes; the singer may set it from a tablet. Mute and solo at the desk do not reach it |
+| Talkback | Needs a device | A microphone at the desk, open while a button is held. It goes to the singer only, and enters neither a recording nor an export. An input that is recorded on a track is recorded as always |
 | Correcting time and pitch, with maqams and quarter tones | Not built | Phase 4 |
 | Plug-ins | Not built | Phase 4 |
 

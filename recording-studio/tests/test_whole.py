@@ -175,6 +175,60 @@ class Song(unittest.TestCase):
                 self.assertLessEqual(abs(part.index(max(part)) - 400), 1, name)
         self.assertEqual(codes(self.client), [])
 
+    def phones(self, **more):
+        """The singer's headphones on the outputs 3 and 4, which the input 8 of the test card hears."""
+        self.client.do("phones", phones={"output": 2, "volume": 0, "only_click": True, "talk": 3, "talk_volume": 0, **more})
+        self.client.until(lambda state: (state["whole"]["card"] or {}).get("outputs") == 4, 10, "the outputs of the headphones")
+        self.addCleanup(self.client.do, "phones", phones={"output": None, "volume": 0, "only_click": False, "talk": None, "talk_volume": 0})
+        for number, inputs in enumerate(([0], [7])):
+            self.client.do("add_track", name=("בחדר", "באוזניות")[number])
+            self.arm(-1, inputs)
+        self.client.do("desk", desk={**self.client.whole()["desk"], "count_in": 0, "click": False})
+
+    def heard(self):
+        """What was heard in the control room, and in the headphones."""
+        files = self.export(stems=True)
+        return [left_side(self.file(next(name for name in files if where in name)))[0] for where in ("בחדר", "באוזניות")]
+
+    def test_the_singer_has_a_mix_of_their_own(self):
+        self.song(armed=0)
+        self.client.upload("import", sound(3, at=(24000, 72000)), name="פלייבק.wav")
+        music = self.track()
+        self.phones()
+        self.client.do("strip", track=music["id"], strip={**music["strip"], "muted": True})
+        self.client.do("cue", track=music["id"], level=-6)
+        self.client.record(0, 3.2 / FASTER)
+        room, ears = self.heard()
+        self.assertLess(max(map(abs, room)), 0.001)      # it is muted at the desk
+        for place in (24000, 72000):                     # and the singer sings to it, in its place
+            part = [abs(sample) for sample in ears[place - 400:place + 400]]
+            self.assertLessEqual(abs(part.index(max(part)) - 400), 1)
+            self.assertAlmostEqual(max(part), 30000 / 32768 * 10 ** (-6 / 20), delta=0.02)
+
+    def test_the_desk_speaks_to_the_singer(self):
+        self.song(armed=0)
+        self.phones()
+        live, talking = self.client.live(), lambda state: state["now"].get("talking")
+        self.client.do("record", **{"from": 0})
+        self.client.until(lambda state: state["now"].get("recording"), 10, "recording")
+        for _ in range(5):
+            live.say({"talk": True})
+            time.sleep(0.2)
+        live.say({"talk": False})
+        self.client.until(lambda state: not talking(state), 2, "the end of the talking")
+        self.client.do("stop")
+        self.client.until(lambda state: not state["recording"], 10, "the end")
+        room, ears = self.heard()
+        self.assertLess(max(map(abs, room)), 0.001)
+        self.assertAlmostEqual(max(map(abs, ears)), 0.25, delta=0.01)        # the input 4 is a tone
+        live.say({"talk": True})        # a tablet that lost its network says no more
+        self.client.until(talking, 2, "talking")
+        self.client.until(lambda state: not talking(state), 4, "the end without a word")
+        live.say({"talk": True})
+        self.client.until(talking, 2, "talking")
+        live.close()
+        self.client.until(lambda state: not talking(state), 1.5, "the end with the page")
+
     def test_a_loop_gives_a_take_for_every_round_and_a_part_can_be_chosen(self):
         self.song()
         self.client.do("desk", desk={**self.client.whole()["desk"], "around": [0, RATE], "looped": True, "count_in": 0})
@@ -298,6 +352,11 @@ class Song(unittest.TestCase):
             ("record", {"from": 0, "more": 1}, "bad_request"),
             ("split", {"track": track["id"], "at": 5}, "no_clip"),
             ("strip", {"track": track["id"], "strip": {**track["strip"], "volume": 999}}, "bad_request"),
+            ("cue", {"track": track["id"], "level": 13}, "bad_request"),
+            ("cue", {"track": 99, "level": 0}, "not_found"),
+            ("phones", {"phones": {"output": 1}}, "bad_request"),
+            ("phones", {"phones": {"output": 2, "talk": 64}}, "bad_request"),
+            ("phones_volume", {"volume": 99}, "bad_request"),
             ("tempo", {"tempo": 0, "beats": 4}, "bad_request"),
             ("tempo", {"tempo": 1e400, "beats": 4}, "bad_request"),
             ("create", {"name": " ", "client": "", "rate": RATE, "tempo": 120, "beats": 4}, "bad_text"),
@@ -344,6 +403,9 @@ class Trouble(unittest.TestCase):
 
     def test_the_power_goes_out(self):
         self.client.do("details", name="שיר", client="אמל", notes="לפני הפסקת החשמל", stage="recording")
+        phones = {"output": 2, "volume": -3, "only_click": True, "talk": 5, "talk_volume": 2}
+        self.client.do("phones", phones=phones)
+        self.client.until(lambda state: (state["whole"]["card"] or {}).get("outputs") == 4, 10, "the outputs of the headphones")
         self.begin(3)
         self.studio.pull_the_plug()
         self.studio.start()
@@ -352,6 +414,7 @@ class Trouble(unittest.TestCase):
         client.secret = self.client.secret
         client.sign_in("admin", PASSWORD)
         self.assertTrue(client.get("projects")["projects"][0]["unfinished"])
+        self.assertEqual(client.whole()["phones"], phones)
         client.do("open", id=self.song)
         project = client.project()
         self.assertEqual((project["notes"], codes(client)), ("לפני הפסקת החשמל", ["recovered"]))
@@ -446,8 +509,10 @@ class Strangers(unittest.TestCase):
         track = self.client.project()["tracks"][0]
         may = {     # the least that is needed
             "preview": [("GET", "state", None), ("GET", "projects", None), ("GET", "exports", None), ("GET", "korg", None)],
-            "musician": [("GET", "library", None), ("POST", "do", {"do": "stop"}), ("POST", "do", {"do": "play", "from": 0}), ("POST", "do", {"do": "desk", "desk": self.client.whole()["desk"]}), ("POST", "do", {"do": "keys", "keys": self.client.whole()["keys"]})],
-            "engineer": [("POST", "do", {"do": "strip", "track": track["id"], "strip": track["strip"]}), ("POST", "do", {"do": "add_track", "name": "חדש"}), ("POST", "do", {"do": "undo"}), ("POST", "do", {"do": "keep", "name": "x"}), ("POST", "korg", {"do": "begin"})],
+            "musician": [("GET", "library", None), ("POST", "do", {"do": "stop"}), ("POST", "do", {"do": "play", "from": 0}), ("POST", "do", {"do": "desk", "desk": self.client.whole()["desk"]}), ("POST", "do", {"do": "keys", "keys": self.client.whole()["keys"]}),
+                         ("POST", "do", {"do": "cue", "track": track["id"], "level": None}), ("POST", "do", {"do": "phones_volume", "volume": 0})],
+            "engineer": [("POST", "do", {"do": "strip", "track": track["id"], "strip": track["strip"]}), ("POST", "do", {"do": "add_track", "name": "חדש"}), ("POST", "do", {"do": "undo"}), ("POST", "do", {"do": "keep", "name": "x"}), ("POST", "korg", {"do": "begin"}),
+                         ("POST", "do", {"do": "phones", "phones": self.client.whole()["phones"]})],
             "admin": [("GET", "users", None), ("GET", "activity", None), ("POST", "do", {"do": "card", "input": "test", "output": "test", "buffer": 256})],
         }
         order = list(may)
@@ -474,6 +539,15 @@ class Strangers(unittest.TestCase):
         time.sleep(0.5)
         self.assertFalse(self.client.state()["now"]["band"]["playing"])
         live.close()
+
+    def test_only_an_engineer_speaks_to_the_singer(self):
+        for role, person in self.people.items():
+            live = person.live()
+            live.say({"talk": True})
+            time.sleep(0.3)
+            self.assertEqual(self.client.state()["now"]["talking"], role in ("engineer", "admin"), role)
+            live.close()
+            self.client.until(lambda state: not state["now"]["talking"], 2, "the end with the page")
 
     def test_a_page_of_another_site(self):
         text = json.dumps({"do": "stop"})

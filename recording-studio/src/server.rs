@@ -4,6 +4,7 @@
 use crate::activity::Activity;
 use crate::card;
 use crate::disk;
+use crate::engine::Touch;
 use crate::korg::{self, Korg, Plan};
 use crate::library::{self, Library};
 use crate::studio::{self, Act, Shared, lock};
@@ -23,7 +24,7 @@ use serde_json::{Value, json};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 /// An answer that says no: with a code that the pages have the words for.
@@ -394,17 +395,52 @@ async fn act(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body:
 async fn live(State(app): State<Arc<App>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Reply {
     let user = signed_in(&app, &headers, Role::Preview)?;
     let token = token(&headers).unwrap_or_default().to_string();
-    Ok(upgrade.max_message_size(4096).on_upgrade(move |socket| talk(app, socket, token, user)))
+    Ok(upgrade.max_message_size(4096).on_upgrade(move |socket| converse(app, socket, token, user)))
 }
 
-async fn talk(app: Arc<App>, mut socket: WebSocket, token: String, mut user: User) {
+/// What a page says without waiting for an answer.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Said {
+    Touch(Touch),
+    Talk { talk: bool },
+}
+
+/// The microphone at the desk, held open by one page. The page says so again every second, so that a tablet that
+/// lost its network does not leave it open.
+struct Talking {
+    app: Arc<App>,
+    said: Option<Instant>,
+}
+
+const TALKS: Duration = Duration::from_millis(2500);
+
+impl Talking {
+    fn set(&mut self, on: bool) {
+        if on || self.said.is_some() {
+            lock(&self.app.studio).talk(on);
+        }
+        self.said = on.then(Instant::now);
+    }
+}
+
+impl Drop for Talking {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
+async fn converse(app: Arc<App>, mut socket: WebSocket, token: String, mut user: User) {
     let mut clock = tokio::time::interval(Duration::from_millis(40));
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let (mut count, mut last) = (0u32, String::new());
+    let (mut count, mut last, mut talking) = (0u32, String::new(), Talking { app: app.clone(), said: None });
     loop {
         tokio::select! {
             _ = clock.tick() => {
                 count += 1;
+                if talking.said.is_some_and(|said| said.elapsed() > TALKS) {
+                    talking.set(false);
+                }
                 if count % 50 == 0 {
                     // The session may have ended, or the person may do less than before.
                     match app.users.user(&token) {
@@ -422,8 +458,10 @@ async fn talk(app: Arc<App>, mut socket: WebSocket, token: String, mut user: Use
             }
             said = socket.recv() => match said {
                 Some(Ok(Message::Text(text))) => {
-                    if user.role >= Role::Musician && let Ok(play) = serde_json::from_str(&text) {
-                        lock(&app.studio).touch(play);
+                    match serde_json::from_str(&text) {
+                        Ok(Said::Touch(touch)) if user.role >= Role::Musician => lock(&app.studio).touch(touch),
+                        Ok(Said::Talk { talk }) if user.role >= Role::Engineer => talking.set(talk),
+                        _ => {}
                     }
                 }
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,

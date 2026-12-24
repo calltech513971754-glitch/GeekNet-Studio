@@ -79,13 +79,21 @@ pub struct Faults {
     pub alive: AtomicU64,       // counts the calls of both sides
 }
 
+/// Which channels of a card are opened: as many inputs as there are, up to so many; or the fewest outputs that are
+/// at least so many, and all of them when there are less.
+#[derive(Clone, Copy)]
+pub enum Want {
+    Inputs(u16),
+    Outputs(u16),
+}
+
 pub const TEST_CARD: &str = "test";
 pub const RATES: [u32; 3] = [44100, 48000, 96000];
 
 pub fn list(test: bool) -> Vec<Found> {
     let mut found = real();
     if test {
-        found.push(Found { id: TEST_CARD.into(), name: "Test card (no sound)".into(), inputs: 8, outputs: 2, rates: RATES.to_vec(), least: 32, most: 2048, first_input: found.is_empty(), first_output: found.is_empty() });
+        found.push(Found { id: TEST_CARD.into(), name: "Test card (no sound)".into(), inputs: 8, outputs: 4, rates: RATES.to_vec(), least: 32, most: 2048, first_input: found.is_empty(), first_output: found.is_empty() });
     }
     found
 }
@@ -143,6 +151,7 @@ pub struct Wish {
     pub rate: u32,
     pub buffer: u32,
     pub most: u16, // so many inputs at most
+    pub outputs: u16, // and at least so many outputs
 }
 
 /// An open card. Dropping it closes it.
@@ -177,8 +186,8 @@ pub fn open(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u16
     if wish.output == TEST_CARD {
         return Ok(open_test(wish, faults, faster, make));
     }
-    let (output, out_channels, out_format) = way(&wish.output, wish.rate, None)?;
-    let input = wish.input.as_deref().map(|id| way(id, wish.rate, Some(wish.most))).transpose()?;
+    let (output, out_channels, out_format) = way(&wish.output, wish.rate, Want::Outputs(wish.outputs))?;
+    let input = wish.input.as_deref().map(|id| way(id, wish.rate, Want::Inputs(wish.most))).transpose()?;
     let inputs = input.as_ref().map_or(0, |(_, channels, _)| *channels);
     let (into, out_of) = make(inputs, out_channels);
     let config = |channels| StreamConfig { channels, sample_rate: wish.rate, buffer_size: BufferSize::Fixed(wish.buffer) };
@@ -204,26 +213,33 @@ pub fn open(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u16
     Ok(Open { _streams: streams, test: None, inputs, outputs: out_channels })
 }
 
-/// The card as cpal knows it, how many channels of it are opened, and the kind of samples. For the output two
-/// channels are enough; for an input it says how many at most.
+/// The card as cpal knows it, how many channels of it are opened, and the kind of samples.
 #[cfg(target_os = "linux")]
-fn way(id: &str, rate: u32, input: Option<u16>) -> Result<(cpal::Device, u16, SampleFormat), &'static str> {
-    let (names, channels, format) = crate::linux::way(id, rate, input)?;
+fn way(id: &str, rate: u32, want: Want) -> Result<(cpal::Device, u16, SampleFormat), &'static str> {
+    let (names, channels, format) = crate::linux::way(id, rate, want)?;
     let host = cpal::default_host();
     let device = names.iter().find_map(|name| host.device_by_id(&name.parse().ok()?)).ok_or("card_gone")?;
     Ok((device, channels, format))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn way(id: &str, rate: u32, input: Option<u16>) -> Result<(cpal::Device, u16, SampleFormat), &'static str> {
+fn way(id: &str, rate: u32, want: Want) -> Result<(cpal::Device, u16, SampleFormat), &'static str> {
     let device = id.parse().ok().and_then(|id| cpal::default_host().device_by_id(&id)).ok_or("card_gone")?;
-    let list: Vec<_> = if input.is_some() { device.supported_input_configs().map_err(code)?.collect() } else { device.supported_output_configs().map_err(code)?.collect() };
+    let list: Vec<_> = match want {
+        Want::Inputs(_) => device.supported_input_configs().map_err(code)?.collect(),
+        Want::Outputs(_) => device.supported_output_configs().map_err(code)?.collect(),
+    };
     let (channels, format) = list
         .into_iter()
         .filter(|range| usable(range.sample_format()) && range.contains_rate(rate) && range.channels() <= 64)
         .max_by_key(|range| {
             let channels = range.channels() as i32;
-            (-(channels - input.unwrap_or(2) as i32).abs(), matches!(range.sample_format(), SampleFormat::F32) as i32 * 2 + (range.sample_format() != SampleFormat::I16) as i32)
+            let fit = match want {
+                Want::Outputs(least) if channels >= least.into() => i32::from(least) - channels,
+                Want::Outputs(_) => channels - 1000,
+                Want::Inputs(most) => -(channels - i32::from(most)).abs(),
+            };
+            (fit, matches!(range.sample_format(), SampleFormat::F32) as i32 * 2 + (range.sample_format() != SampleFormat::I16) as i32)
         })
         .map(|range| (range.channels(), range.sample_format()))
         .ok_or("card_settings")?;
@@ -314,24 +330,26 @@ pub const TEST_OUT: u64 = 700;
 pub const TEST_IN: u64 = 300;
 
 /// Input 1 hears what comes out of output 1, like a microphone in front of the headphones.
-/// Input 2 counts samples, so that a single missing one is noticed. The others are quiet tones.
+/// Input 2 counts samples, so that a single missing one is noticed. The others are quiet tones, but input 8 hears
+/// output 3 when that is opened: the singer's own headphones.
 fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u16, u16) -> (TakeIn, OutOf)) -> Open {
-    let (inputs, outputs) = (if wish.input.is_some() { 8 } else { 0 }, 2);
+    let (inputs, outputs) = (if wish.input.is_some() { 8 } else { 0 }, wish.outputs.clamp(2, 4));
     let (mut into, mut out_of) = make(inputs, outputs);
     let (rate, size, closing) = (wish.rate as u64, wish.buffer as usize, Arc::new(AtomicBool::new(false)));
     let stop = closing.clone();
     let thread = std::thread::spawn(move || {
         let (began, base) = (Instant::now(), 1_000_000_000_000u64);
-        let mut air = std::collections::VecDeque::from(vec![0f32; (TEST_OUT + TEST_IN) as usize]);
-        let (mut out, mut taken, mut frame) = (vec![0f32; size * 2], vec![0f32; size * inputs as usize], 0u64);
+        let mut air = std::collections::VecDeque::from(vec![[0f32; 2]; (TEST_OUT + TEST_IN) as usize]);
+        let outs = outputs as usize;
+        let (mut out, mut taken, mut frame) = (vec![0f32; size * outs], vec![0f32; size * inputs as usize], 0u64);
         while !stop.load(Relaxed) && !faults.lost.load(Relaxed) {
             let time = |frame: u64| base + (frame as u128 * 1_000_000_000 / rate as u128) as u64;
             faults.alive.fetch_add(1, Relaxed);
             out.fill(0.0);
             out_of(&mut out, time(frame + TEST_OUT));
             for index in 0..size {
-                air.push_back(out[index * 2]);
-                let heard = air.pop_front().unwrap_or(0.0);
+                air.push_back([out[index * outs], if outs > 2 { out[index * outs + 2] } else { 0.0 }]);
+                let [heard, singer] = air.pop_front().unwrap_or_default();
                 if inputs > 0 {
                     let count = frame + index as u64;
                     let place = &mut taken[index * inputs as usize..][..inputs as usize];
@@ -339,6 +357,9 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
                     place[1] = (count % 8_000_000) as f32 / 8_388_608.0;
                     for (number, sample) in place.iter_mut().enumerate().skip(2) {
                         *sample = (count as f64 * (110 * number) as f64 * std::f64::consts::TAU / rate as f64).sin() as f32 * 0.25;
+                    }
+                    if outs > 2 {
+                        place[7] = singer;
                     }
                 }
             }

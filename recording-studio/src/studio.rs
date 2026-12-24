@@ -7,7 +7,7 @@
 use crate::band::Style;
 use crate::card::{self, Found};
 use crate::disk::{now, private_folder, random, read_json, read_or_aside, write_json};
-use crate::engine::{Ask, Keys, Line, Reel, Route, Song, Touch};
+use crate::engine::{Ask, Keys, Line, Phones, Reel, Route, Song, Touch};
 use crate::files;
 use crate::midi;
 use crate::model::{Clip, MAX_TRACKS, Master, OWN, Project, RATES, STAGES, Strip, Take, Track, new_id};
@@ -41,6 +41,7 @@ pub struct Settings {
     pub chosen: bool, // by a person. Otherwise the best card that is there is used
     /// The measured delay of a card that does not tell it right, for each pair, rate and buffer.
     pub extra: BTreeMap<String, i64>,
+    pub phones: Phones,
     /// How the card's own volumes were set, for each card.
     pub levels: BTreeMap<String, Vec<card::Setting>>,
     pub presets: Vec<Preset>,
@@ -117,6 +118,7 @@ pub enum Act {
     Track { track: u32, name: String, inputs: Vec<u16>, armed: bool, monitor: bool },
     Strip { track: u32, strip: Strip },
     Side { track: u32 },
+    Cue { track: u32, #[serde(default)] level: Option<f32> },
     Master { master: Master },
     KeepPreset { name: String, track: u32 },
     UsePreset { track: u32, preset: String },
@@ -140,6 +142,8 @@ pub enum Act {
     Cards,
     Card { input: Option<String>, output: String, buffer: u32 },
     Level { card: String, setting: card::Setting },
+    Phones { phones: Phones },
+    PhonesVolume { volume: f32 },
     Measure { input: u16 },
     // the keys, the band and what is plugged in
     Keys { keys: Box<Keys> },
@@ -203,6 +207,7 @@ impl Act {
     pub fn role(&self) -> Role {
         match self {
             Act::Play { .. } | Act::Record { .. } | Act::Stop | Act::Desk { .. } | Act::Open { .. } | Act::Keys { .. } | Act::KeepStyle { .. } => Role::Musician,
+            Act::Cue { .. } | Act::PhonesVolume { .. } => Role::Musician, // a singer sets what is in the singer's own ears
             Act::Discard { .. } | Act::Card { .. } => Role::Admin,
             _ => Role::Engineer,
         }
@@ -409,7 +414,7 @@ impl Studio {
             let current = self.current.as_ref().map(|current| {
                 json!({"id": current.id, "project": current.project, "length": current.project.length(), "undo": current.undo.len(), "redo": current.redo.len()})
             });
-            state["whole"] = json!({"current": current, "desk": self.desk, "cards": self.cards, "card": self.card, "wanted": {"input": self.settings.input, "output": self.settings.output, "buffer": self.settings.buffer}, "presets": self.settings.presets, "keys": self.settings.keys, "wires": self.settings.wires, "styles": self.settings.styles, "midi": self.midi, "korg": self.korg, "notes": self.notes});
+            state["whole"] = json!({"current": current, "desk": self.desk, "cards": self.cards, "card": self.card, "wanted": {"input": self.settings.input, "output": self.settings.output, "buffer": self.settings.buffer}, "presets": self.settings.presets, "keys": self.settings.keys, "wires": self.settings.wires, "phones": self.settings.phones, "styles": self.settings.styles, "midi": self.midi, "korg": self.korg, "notes": self.notes});
         }
         state
     }
@@ -432,6 +437,11 @@ impl Studio {
     /// The keys. They do not wait for anything else.
     pub fn touch(&mut self, touch: Touch) {
         self.tell(&Ask::Touch { touch });
+    }
+
+    /// The desk speaks to the singer, as long as somebody holds the button.
+    pub fn talk(&mut self, on: bool) {
+        self.tell(&Ask::Talk { on });
     }
 
     /// The chosen input and output, by id and name, as far as they are there.
@@ -497,7 +507,7 @@ impl Studio {
             return;
         };
         let (project, audio) = (&current.project, current.audio());
-        let tracks = project.tracks.iter().map(|track| Line { pieces: pieces(track, &audio), inputs: track.inputs.clone(), monitor: track.monitor, strip: track.strip }).collect();
+        let tracks = project.tracks.iter().map(|track| Line { pieces: pieces(track, &audio), inputs: track.inputs.clone(), monitor: track.monitor, strip: track.strip, cue: track.cue }).collect();
         let song = Song { tracks, master: project.master, tempo: project.tempo, beats: project.beats };
         self.tell(&Ask::Song(song));
     }
@@ -526,9 +536,10 @@ impl Studio {
         }
         let (rate, extra) = (self.rate(), self.settings.extra.get(&self.extra_key()).copied().unwrap_or(0));
         let open = self.card.get("output").is_some_and(|now| *now == json!(output)) && self.card["input"] == json!(self.settings.input) && self.card["rate"] == rate && self.card["buffer"] == self.settings.buffer;
+        self.tell(&Ask::Phones(self.settings.phones));
         if !open {
             self.card = Value::Null;
-            self.tell(&Ask::Open { input: self.settings.input.clone(), output, rate, buffer: self.settings.buffer, extra });
+            self.tell(&Ask::Open { input: self.settings.input.clone(), output, outputs: self.settings.phones.outputs(), rate, buffer: self.settings.buffer, extra });
         }
         self.tell(&Ask::Click { on: self.desk.click, volume: self.desk.click_volume });
         self.song();
@@ -872,6 +883,15 @@ impl Studio {
                 })?;
                 self.strip(track);
             }
+            Act::Cue { track, level } => {
+                self.edit(Some(format!("cue{track}")), |project| {
+                    project.track(track).ok_or("not_found")?.cue = level;
+                    Ok(())
+                })?;
+                if let Some(track) = self.current.as_ref().and_then(|current| current.project.tracks.iter().position(|other| other.id == track)) {
+                    self.tell(&Ask::Cue { track, level });
+                }
+            }
             Act::Master { master } => {
                 if self.busy() && self.current.as_ref().is_some_and(|current| current.project.master.limit != master.limit) {
                     return Err("recording");
@@ -1053,6 +1073,24 @@ impl Studio {
                     None => kept.push(setting),
                 }
                 self.unsaved = true; // a slider that moves is written once
+            }
+            Act::PhonesVolume { volume } => return self.act(Act::Phones { phones: Phones { volume, ..self.settings.phones } }),
+            Act::Phones { phones } => {
+                if !phones.valid() {
+                    return Err("bad_request");
+                }
+                let outputs = self.settings.phones.output != phones.output;
+                if outputs && self.busy() {
+                    return Err("recording");
+                }
+                (self.settings.phones, self.unsaved) = (phones, true); // a slider that moves is written once
+                self.version += 1;
+                if outputs {
+                    self.card = Value::Null;
+                    self.open_card();
+                } else {
+                    self.tell(&Ask::Phones(phones));
+                }
             }
             Act::Measure { input } => {
                 if self.busy() {

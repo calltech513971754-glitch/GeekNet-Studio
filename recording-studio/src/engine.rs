@@ -10,7 +10,7 @@
 
 use crate::band::{self, Band, Part, Play, Style};
 use crate::card::{self, Faults, Open, Wish};
-use crate::dsp::{BLOCK, Mixer, QUIET, amplitude};
+use crate::dsp::{BLOCK, Cue, Mixer, QUIET, Stereo, amplitude};
 use crate::midi::{self, Beat, Wires};
 use crate::model::{MAX_TRACKS, Master, OWN, Strip};
 use crate::tape::{Piece, Tape};
@@ -36,6 +36,7 @@ pub struct Line {
     pub inputs: Vec<u16>,
     pub monitor: bool,
     pub strip: Strip,
+    pub cue: Option<f32>, // how loud it is in the singer's headphones
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -69,12 +70,18 @@ pub enum Ask {
     Wires(midi::Wish),
     Send { bytes: Vec<u8> },
     Cards,
-    Open { input: Option<String>, output: String, rate: u32, buffer: u32, #[serde(default)] extra: i64 },
+    /// outputs: at least so many of them are needed.
+    Open { input: Option<String>, output: String, outputs: u16, rate: u32, buffer: u32, #[serde(default)] extra: i64 },
     Close,
     Song(Song),
     Strip { track: usize, strip: Strip },
     Master { master: Master, tempo: f64 },
     Click { on: bool, volume: f32 },
+    Phones(Phones),
+    /// How loud a track is in the singer's headphones. None: as loud as in the mix.
+    Cue { track: usize, level: Option<f32> },
+    /// The desk speaks to the singer.
+    Talk { on: bool },
     /// from may be before the beginning of the song, for a count-in. With reels it also records.
     Play { from: i64, #[serde(default)] counted: i64, #[serde(default)] around: Option<(i64, i64)>, #[serde(default)] until: Option<i64>, #[serde(default)] reels: Vec<Reel> },
     Stop,
@@ -84,6 +91,30 @@ pub enum Ask {
     Measure { input: u16 },
     /// Pulls the plug of the test card.
     Unplug,
+}
+
+/// The singer's headphones, when they have outputs of their own, and the microphone at the desk.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Phones {
+    pub output: Option<u16>, // the first of the two, counted from zero. None: the singer hears the mix
+    pub volume: f32,
+    pub only_click: bool, // the metronome is heard only there
+    pub talk: Option<u16>, // the input that speaks to the singer
+    pub talk_volume: f32,
+}
+
+impl Phones {
+    pub fn valid(&self) -> bool {
+        self.output.is_none_or(|output| (2..63).contains(&output))
+            && self.talk.is_none_or(|input| (input as usize) < MAX_INPUTS)
+            && [self.volume, self.talk_volume].iter().all(|volume| (-60.0..=12.0).contains(volume))
+    }
+
+    /// How many outputs of the card have to be opened.
+    pub fn outputs(&self) -> u16 {
+        self.output.map_or(2, |output| output + 2)
+    }
 }
 
 /// How the keys and the band are set.
@@ -240,6 +271,7 @@ struct Shared {
     inputs: [AtomicU32; MAX_INPUTS],
     mix: [AtomicU32; 2],
     mix_square: AtomicU32,
+    phones: [AtomicU32; 2],
     reduction: AtomicU32,
     load: AtomicU32,
     late: AtomicU32, // blocks that the disk did not bring in time
@@ -262,6 +294,7 @@ fn drop_to_zero(place: &AtomicU32) -> f32 {
 /// Something to play, made ready outside the sound card's threads.
 struct Scene {
     mixer: Mixer,
+    cue: Option<Box<Cue>>, // the singer's own mix
     keep: bool, // the tracks are the same: go on with the filters and rooms of the scene before
     tapes: Vec<Consumer<[f32; 2]>>,
     owed: Vec<usize>, // frames that came too late, to be skipped
@@ -285,6 +318,9 @@ enum Tell {
     Strip(usize, Strip),
     Master(Master, f64),
     Click(bool, f32),
+    Phones(Phones),
+    Cue(usize, Option<f32>),
+    Talk(bool),
     Probe(Box<[f32]>),
 }
 
@@ -444,6 +480,9 @@ struct Speak {
     stopping: bool,
     click: (bool, f32),
     ringing: Option<(usize, bool)>,
+    phones: Phones,
+    talking: bool,
+    open: f32, // how far the microphone at the desk is open
     probe: Option<(Box<[f32]>, usize)>,
     band: Band,
     synth: [[f32; BLOCK]; 4], // the keys and the band, both sides, before the mixer
@@ -488,7 +527,8 @@ impl Speak {
                 // Not over the place where a loop goes back.
                 count = count.min(self.scene.route.place(self.elapsed).1.max(1) as usize);
             }
-            let mix = self.block(done, count, now);
+            let [mix, cue] = self.block(done, count, now);
+            let own = self.own();
             for index in 0..count {
                 let frame = &mut data[(done + index) * self.channels..][..self.channels];
                 frame.fill(0.0);
@@ -496,6 +536,9 @@ impl Speak {
                     frame[0] = (mix[0][index] + mix[1][index]) * 0.5;
                 } else {
                     (frame[0], frame[1]) = (mix[0][index], mix[1][index]);
+                }
+                if let Some(own) = own {
+                    (frame[own], frame[own + 1]) = (cue[0][index], cue[1][index]);
                 }
             }
             done += count;
@@ -508,6 +551,11 @@ impl Speak {
         self.shared.beat.store(self.band.beat().to_bits(), Relaxed);
         let part = began.elapsed().as_secs_f64() / (frames as f64 / self.clock.rate);
         raise(&self.shared.load, part as f32);
+    }
+
+    /// Where the singer's own mix goes, when there is one and the card has these outputs.
+    fn own(&self) -> Option<usize> {
+        self.phones.output.map(usize::from).filter(|output| *output >= 2 && output + 2 <= self.channels && self.scene.cue.is_some())
     }
 
     fn obey(&mut self, told: Tell) {
@@ -547,10 +595,22 @@ impl Speak {
             Tell::Master(master, tempo) => {
                 for scene in [Some(&mut self.scene), self.next.as_mut()].into_iter().flatten() {
                     scene.mixer.set_master(master, tempo);
+                    if let Some(cue) = &mut scene.cue {
+                        cue.set_master(master, tempo);
+                    }
                     scene.tempo = tempo;
                 }
             }
             Tell::Click(on, volume) => self.click = (on, volume),
+            Tell::Phones(phones) => self.phones = phones,
+            Tell::Cue(track, level) => {
+                for scene in [Some(&mut self.scene), self.next.as_mut()].into_iter().flatten() {
+                    if let Some(place) = scene.cue.as_mut().and_then(|cue| cue.levels.get_mut(track)) {
+                        *place = level;
+                    }
+                }
+            }
+            Tell::Talk(on) => self.talking = on,
             Tell::Probe(sound) => {
                 if let Some((old, _)) = self.probe.replace((sound, 0)) {
                     throw(&mut self.trash, Trash::Probe(old));
@@ -569,6 +629,11 @@ impl Speak {
             }
             let (master, tempo) = self.scene.mixer.settings();
             next.mixer.set_master(master, tempo);
+            if let (Some(new), Some(old)) = (&mut next.cue, &mut self.scene.cue) && new.levels.len() == old.levels.len() {
+                std::mem::swap(new, old);
+                std::mem::swap(&mut new.levels, &mut old.levels);
+                new.set_master(master, tempo);
+            }
         }
         // When it came too late, what should have been heard by now is skipped.
         let late = (now - next.when.unwrap_or(now)) as usize;
@@ -638,12 +703,17 @@ impl Speak {
         }
     }
 
-    fn block(&mut self, done: usize, count: usize, now: u64) -> crate::dsp::Stereo {
+    /// What comes out of the loudspeakers, and what the singer hears whose headphones have outputs of their own.
+    fn block(&mut self, done: usize, count: usize, now: u64) -> [Stereo; 2] {
         self.perform(count);
-        let Speak { scene, shared, heard, ins, synth, .. } = self;
+        let own = self.own().is_some();
+        let Speak { scene, shared, heard, ins, synth, phones, .. } = self;
         let mut straight = [true; 2]; // whether the keys and the band go past the tracks
-        let mut mix = QUIET;
+        let (mut mix, mut cue) = (QUIET, QUIET);
         scene.mixer.begin(&mut mix);
+        if let Some(own) = &mut scene.cue {
+            own.begin(&mut cue);
+        }
         let target = if self.stopping { 0.0 } else { 1.0 };
         let mut late = false;
         for track in 0..scene.tapes.len() {
@@ -682,15 +752,25 @@ impl Speak {
                 }
             }
             scene.mixer.add(track, &mut block, count, &mut mix);
+            if let Some(own) = scene.cue.as_mut() {
+                own.add(track, &block, count, &scene.mixer.channels[track].settings, &mut cue);
+            }
             raise(&shared.peaks[track], scene.mixer.channels[track].peak);
             raise(&shared.squares[track], scene.mixer.channels[track].square);
         }
         for (number, side) in synth.iter().enumerate().filter(|(number, _)| straight[number / 2]) {
-            for (place, sample) in mix[number % 2][..count].iter_mut().zip(side) {
-                *place += sample;
+            for mix in [&mut mix, &mut cue] {
+                for (place, sample) in mix[number % 2][..count].iter_mut().zip(side) {
+                    *place += sample;
+                }
             }
         }
         scene.mixer.finish(&mut mix, count);
+        if let Some(own) = &mut scene.cue {
+            own.finish(&mut cue, count, phones.volume);
+            raise(&shared.phones[0], own.peaks[0]);
+            raise(&shared.phones[1], own.peaks[1]);
+        }
         raise(&shared.mix[0], scene.mixer.peaks[0]);
         raise(&shared.mix[1], scene.mixer.peaks[1]);
         raise(&shared.mix_square, scene.mixer.square);
@@ -698,7 +778,15 @@ impl Speak {
         if late {
             shared.late.fetch_add(1, Relaxed);
         }
-        self.clicks(&mut mix, count);
+        let clicks = self.clicks(count);
+        for (mix, hears) in [(&mut mix, !(own && self.phones.only_click)), (&mut cue, own)] {
+            if hears && let Some(clicks) = &clicks {
+                for side in mix.iter_mut() {
+                    side[..count].iter_mut().zip(clicks).for_each(|(sample, click)| *sample += click);
+                }
+            }
+        }
+        self.speak(&mut mix, &mut cue, own, done, count);
         if let Some((sound, at)) = &mut self.probe {
             if *at == 0 {
                 self.shared.probe.store(now, Release);
@@ -723,12 +811,37 @@ impl Speak {
                 }
             }
         }
-        mix
+        [mix, cue]
+    }
+
+    /// The microphone at the desk, while its button is held. It is only heard: a recording takes the inputs as they
+    /// come in. Meanwhile the music is softer, and what the desk hears most of all, so that nothing begins to howl.
+    fn speak(&mut self, mix: &mut Stereo, cue: &mut Stereo, own: bool, done: usize, count: usize) {
+        let target = if self.talking { 1.0 } else { 0.0 };
+        let (start, step) = (self.open, 1.0 / (self.clock.rate as f32 * 0.02));
+        if start == 0.0 && target == 0.0 {
+            return;
+        }
+        let open = |index: usize| if target >= start { (start + step * (index + 1) as f32).min(1.0) } else { (start - step * (index + 1) as f32).max(0.0) };
+        self.open = open(count - 1);
+        let (ins, volume) = (self.ins, amplitude(self.phones.talk_volume));
+        let voice = self.phones.talk.map(usize::from).filter(|input| *input < ins && (done + count) * ins <= self.heard.len());
+        for index in 0..count {
+            let open = open(index);
+            let said = voice.map_or(0.0, |input| self.heard[(done + index) * ins + input] * volume * open);
+            for side in 0..2 {
+                mix[side][index] *= 1.0 - open * if own { 0.9 } else { 0.7 };
+                cue[side][index] *= 1.0 - open * 0.7;
+                let heard = if own { &mut *cue } else { &mut *mix };
+                heard[side][index] = (heard[side][index] + said).clamp(-1.0, 1.0);
+            }
+        }
     }
 
     /// The metronome. It goes only to the headphones, never into a recording or an export.
-    fn clicks(&mut self, mix: &mut crate::dsp::Stereo, count: usize) {
+    fn clicks(&mut self, count: usize) -> Option<[f32; BLOCK]> {
         let (scene, rate) = (&self.scene, self.clock.rate);
+        let mut clicks = None;
         let (beat, volume) = (rate * 60.0 / scene.tempo, amplitude(self.click.1));
         let delay = scene.mixer.delay() as i64; // the music comes out this much later
         for index in 0..count {
@@ -741,15 +854,14 @@ impl Speak {
             }
             if let Some((at, first)) = &mut self.ringing {
                 let time = *at as f32 / rate as f32;
-                let sound = (time * if *first { 1760.0 } else { 1175.0 } * std::f32::consts::TAU).sin() * (-time * 90.0).exp() * volume * 0.5;
-                mix[0][index] += sound;
-                mix[1][index] += sound;
+                clicks.get_or_insert([0.0; BLOCK])[index] = (time * if *first { 1760.0 } else { 1175.0 } * std::f32::consts::TAU).sin() * (-time * 90.0).exp() * volume * 0.5;
                 *at += 1;
                 if time > 0.08 {
                     self.ringing = None;
                 }
             }
         }
+        clicks
     }
 }
 
@@ -923,6 +1035,8 @@ pub struct Engine {
     looked: Instant,
     song: Song,
     click: (bool, f32),
+    phones: Phones,
+    talking: bool,
     spools: mpsc::Sender<Option<Spool>>,
     route: Route,
     counted: i64,
@@ -952,6 +1066,8 @@ impl Engine {
             looked: Instant::now(),
             song: Song::default(),
             click: (false, -12.0),
+            phones: Phones::default(),
+            talking: false,
             spools,
             route: Route::new(0, None),
             counted: i64::MIN,
@@ -1005,10 +1121,10 @@ impl Engine {
                 (self.say)(json!({"is": "cards", "cards": cards}));
                 Ok(())
             }
-            Ask::Open { input, output, rate, buffer, extra } => {
+            Ask::Open { input, output, outputs, rate, buffer, extra } => {
                 self.close(None);
                 self.wanted = None;
-                self.open_card(Wish { input, output, rate, buffer, most: 64 }, extra)
+                self.open_card(Wish { input, output, rate, buffer, most: 64, outputs }, extra)
             }
             Ask::Close => {
                 self.close(None);
@@ -1036,6 +1152,25 @@ impl Engine {
             Ask::Click { on, volume } => {
                 self.click = (on, volume);
                 self.tell(Tell::Click(on, volume));
+                Ok(())
+            }
+            Ask::Phones(phones) => {
+                let new = phones.output.is_some() != self.phones.output.is_some();
+                self.phones = phones;
+                self.tell(Tell::Phones(phones));
+                // The singer's own mix is made with the song.
+                if new { self.change_song(self.song.clone()) } else { Ok(()) }
+            }
+            Ask::Cue { track, level } => {
+                if let Some(line) = self.song.tracks.get_mut(track) {
+                    line.cue = level;
+                    self.tell(Tell::Cue(track, level));
+                }
+                Ok(())
+            }
+            Ask::Talk { on } => {
+                self.talking = on;
+                self.tell(Tell::Talk(on));
                 Ok(())
             }
             Ask::Play { from, counted, around, until, reels } => self.play(from, counted, around, until, reels),
@@ -1085,6 +1220,7 @@ impl Engine {
             inputs: [const { AtomicU32::new(0) }; MAX_INPUTS],
             mix: [const { AtomicU32::new(0) }; 2],
             mix_square: AtomicU32::new(0),
+            phones: [const { AtomicU32::new(0) }; 2],
             reduction: AtomicU32::new(0),
             load: AtomicU32::new(0),
             late: AtomicU32::new(0),
@@ -1102,7 +1238,7 @@ impl Engine {
         let (in_stamps, stamps_a) = RingBuffer::new(4096);
         let (out_stamps, stamps_b) = RingBuffer::new(4096);
         let (scene, rate) = (Box::new(self.scene(wish.rate, vec![], false)), wish.rate as f64);
-        let (calls, click) = ((faults.clone(), shared.clone()), self.click);
+        let (calls, click, phones, talking) = ((faults.clone(), shared.clone()), self.click, self.phones, self.talking);
         let (band, settings, part) = (Band::new(wish.rate), self.keys.plays(None), self.keys.part);
         let opened = card::open(&wish, faults.clone(), self.faster, move |inputs, outputs| {
             let ins = inputs as usize;
@@ -1129,6 +1265,9 @@ impl Engine {
                 stopping: false,
                 click,
                 ringing: None,
+                phones,
+                talking,
+                open: 0.0,
                 probe: None,
                 band,
                 synth: [[0.0; BLOCK]; 4],
@@ -1155,8 +1294,10 @@ impl Engine {
     fn scene(&self, rate: u32, tapes: Vec<Consumer<[f32; 2]>>, playing: bool) -> Scene {
         let strips: Vec<Strip> = self.song.tracks.iter().map(|line| line.strip).collect();
         let tapes = if playing { tapes } else { strips.iter().map(|_| RingBuffer::new(1).1).collect() };
+        let levels = || self.song.tracks.iter().map(|line| line.cue).collect();
         Scene {
             mixer: Mixer::new(rate, &strips, self.song.master, self.song.tempo),
+            cue: self.phones.output.map(|_| Box::new(Cue::new(rate, levels(), &strips, self.song.master, self.song.tempo))),
             keep: false,
             owed: vec![0; tapes.len()],
             tapes,
@@ -1506,6 +1647,8 @@ impl Engine {
             "tracks": tracks,
             "inputs": inputs,
             "mix": [round(drop_to_zero(&shared.mix[0])), round(drop_to_zero(&shared.mix[1])), round(drop_to_zero(&shared.mix_square).sqrt())],
+            "phones": [round(drop_to_zero(&shared.phones[0])), round(drop_to_zero(&shared.phones[1]))],
+            "talking": self.talking,
             "reduction": round(drop_to_zero(&shared.reduction)),
             "load": round(drop_to_zero(&shared.load)),
             "late": shared.late.load(Relaxed),
@@ -1645,7 +1788,7 @@ mod tests {
             let said = Arc::new(Mutex::new(vec![]));
             let into = said.clone();
             let mut engine = Engine::new(faster, Box::new(move |event| into.lock().unwrap().push(event)));
-            engine.ask(Ask::Open { input: Some("test".into()), output: "test".into(), rate, buffer, extra: 0 });
+            engine.ask(Ask::Open { input: Some("test".into()), output: "test".into(), outputs: 4, rate, buffer, extra: 0 });
             Bench { engine, said, folder }
         }
 
@@ -1961,6 +2104,65 @@ mod tests {
             assert!((begins(&heard, ahead[1]) - begins(&band, ahead[0])).abs() < 4, "{} {}", begins(&heard, ahead[1]), begins(&band, ahead[0]));
             assert!((19000..40000).contains(&begins(&keys, ahead[2])), "{}", begins(&keys, ahead[2]));
         }
+    }
+
+    #[test]
+    fn the_singer_hears_an_own_mix_in_the_same_place() {
+        for (limit, name) in [(true, "own-late"), (false, "own")] {
+            let mut bench = Bench::new(name, 2.0, 48000, 256);
+            let (line, sound) = bench.music(48000, 4);
+            // The desk listens to another track alone. The singer goes on hearing the music, 6 decibels softer.
+            let music = Line { cue: Some(-6.0), strip: Strip { muted: true, ..Strip::default() }, ..line };
+            let alone = Line { cue: Some(-60.0), strip: Strip { solo: true, ..Strip::default() }, ..Line::default() };
+            bench.engine.ask(Ask::Phones(Phones { output: Some(2), only_click: true, talk: Some(2), ..Phones::default() }));
+            bench.engine.ask(Ask::Song(Song { tracks: vec![music, alone], master: Master { limit, ..Master::default() }, ..Song::default() }));
+            let reels = [0, 7].map(|input| Reel { track: 7, path: bench.path(&format!("{input}.wav")), inputs: vec![input] }).to_vec();
+            bench.engine.ask(Ask::Play { from: -48000, counted: 0, around: None, until: None, reels });
+            let ahead = bench.until("rolling", 3.0)["ahead"][1].as_i64().unwrap();
+            bench.run_to(60000);
+            bench.engine.ask(Ask::Talk { on: true });
+            bench.run_to(120000);
+            bench.said.lock().unwrap().clear();
+            assert_eq!(bench.until("now", 1.0)["talking"], true);
+            bench.engine.ask(Ask::Talk { on: false });
+            bench.run_to(150000);
+            bench.engine.ask(Ask::Stop);
+            assert_eq!(bench.until("recorded", 3.0)["error"], Value::Null);
+            let (desk, singer) = (whole(&bench.path("0.wav")), whole(&bench.path("7.wav")));
+            let at = |place: i64| (place + 48000 - ahead) as usize;
+            for place in 6000..50000 {
+                assert!((singer[at(place)] - sound(place) * amplitude(-6.0)).abs() < 1e-5, "{limit}: {place}: {} {}", singer[at(place)], sound(place));
+            }
+            // The count-in is heard only by the singer, and nothing else is heard at the desk.
+            assert!(singer[at(-47000)..at(-1000)].iter().any(|sample| sample.abs() > 0.05));
+            assert!(desk.iter().all(|sample| sample.abs() < 1e-6));
+            // While the desk speaks, its microphone is heard over softer music. Here it hears 220 hertz.
+            let loud = |sound: &[f32], place: i64| {
+                let (sine, cosine) = sound[at(place)..at(place) + 12000].iter().enumerate().fold((0.0, 0.0), |(sine, cosine), (index, sample)| {
+                    let turn = index as f32 * 220.0 * std::f32::consts::TAU / 48000.0;
+                    (sine + sample * turn.sin(), cosine + sample * turn.cos())
+                });
+                sine.hypot(cosine) / 6000.0
+            };
+            assert!((loud(&singer, 90000) - 0.25).abs() < 0.01 && loud(&desk, 90000) < 1e-3, "{} {}", loud(&singer, 90000), loud(&desk, 90000));
+            assert!(loud(&singer, 135000) < 0.01);
+        }
+    }
+
+    #[test]
+    fn without_outputs_for_the_singer_the_desk_speaks_through_the_mix() {
+        let mut bench = Bench::new("through", 2.0, 48000, 256);
+        bench.engine.ask(Ask::Phones(Phones { talk: Some(2), talk_volume: -6.0, ..Phones::default() }));
+        bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels: vec![Reel { track: 7, path: bench.path("0.wav"), inputs: vec![0] }] });
+        bench.until("rolling", 3.0);
+        bench.engine.ask(Ask::Talk { on: true });
+        bench.run_to(48000);
+        bench.engine.ask(Ask::Stop);
+        bench.until("recorded", 3.0);
+        let peak = whole(&bench.path("0.wav"))[30000..40000].iter().fold(0f32, |peak, sample| peak.max(sample.abs()));
+        assert!((peak - 0.25 * amplitude(-6.0)).abs() < 1e-3, "{peak}");
+        assert!(Phones { output: Some(4), ..Phones::default() }.valid() && Phones { output: Some(4), ..Phones::default() }.outputs() == 6);
+        assert!(!Phones { output: Some(1), ..Phones::default() }.valid() && !Phones { talk: Some(64), ..Phones::default() }.valid() && !Phones { volume: f32::NAN, ..Phones::default() }.valid());
     }
 
     #[test]

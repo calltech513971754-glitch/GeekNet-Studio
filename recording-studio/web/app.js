@@ -341,7 +341,7 @@ function draw() {
   setLanguage();
   document.title = "GeekNet Recording Studio";
   if (page === "mixer") return app.replaceChildren(h("main", { className: "mixer-page" }, mixerWindow())), refresh();
-  app.replaceChildren(h("div", { className: "studio" }, rail(), h("main", {}, notices(), PAGES[page]()), transport()));
+  app.replaceChildren(h("div", { className: `studio on-${page}` }, rail(), h("main", {}, notices(), PAGES[page]()), transport()));
   refresh();
 }
 
@@ -565,10 +565,34 @@ function cardSettings() {
         wanted.input && wanted.output && clockOf(wanted.input) !== clockOf(wanted.output) && h("p", {}, t("card_two")),
         !is("admin") && h("p", { className: "muted" }, t("admin_only"))];
     }),
-    h("h3", {}, t("card_levels")), inputMeters, is("engineer") && ownLevels(),
+    phonesSettings(), h("h3", {}, t("card_levels")), inputMeters, is("engineer") && ownLevels(),
     h("h3", {}, t("measure")), h("p", {}, t("measure_help")),
     is("engineer") && h("div", { className: "toolbar" }, field(t("measure_input"), h("input", { type: "number", id: "measure-input", className: "ltr", min: 1, max: 64, value: 1 })),
       button(t("measure_start"), async () => { if (await act("measure", { input: Number(document.getElementById("measure-input").value) - 1 })) toast(t("measure_runs")); }, "", { symbol: "measure" }))];
+}
+
+/** The singer's own mix, on outputs of its own, and the microphone in the control room. */
+function phonesSettings() {
+  return [h("h3", {}, t("phones")), part("div", "card", () => [whole.cards, whole.wanted.output, whole.card, { ...whole.phones, volume: 0, talk_volume: 0 }, recording], () => {
+    const { output, talk, only_click } = whole.phones, off = { disabled: !is("engineer") || recording };
+    const outputs = Math.min(whole.cards.find((card) => card.id === whole.wanted.output)?.outputs ?? 2, 64), inputs = Math.min(whole.card?.inputs ?? 0, 64);
+    const pairs = Array.from({ length: Math.max(0, Math.floor(outputs / 2) - 1) }, (_, index) => index * 2 + 2), voices = Array.from({ length: inputs }, (_, input) => input);
+    // What was chosen for another card stays in the list, so that it can be seen.
+    if (output !== null && !pairs.includes(output)) pairs.push(output);
+    if (talk !== null && !voices.includes(talk)) voices.push(talk);
+    return [h("div", { className: "columns" },
+      pairs.length > 0 ? field(t("phones_output"), choice(t("phones_output"), [["", t("phones_as_mix")], ...pairs.map((first) => [first, t("output_pair", `${first + 1}+${first + 2}`)])], output ?? "", (value) => setPhones({ output: value ? Number(value) : null }), off), t("phones_help"))
+        : h("p", { className: "muted" }, t("phones_two")),
+      field(t("talk_input"), choice(t("talk_input"), [["", t("talk_none")], ...voices.map((input) => [input, t("input_number", input + 1)])], talk ?? "", (value) => setPhones({ talk: value === "" ? null : Number(value) }), off), t("talk_help"))),
+      output !== null && whole.card && output + 2 > whole.card.outputs && h("p", {}, h("span", { className: "lamp wait" }, t("phones_missing"))),
+      output !== null && knob(t("phones_volume"), () => whole.phones.volume, (value) => setPhones({ volume: value }), { ...level, disabled: !is("musician") }),
+      output !== null && check(t("phones_click"), only_click, (value) => setPhones({ only_click: value }), { disabled: !is("engineer") }),
+      talk !== null && knob(t("talk_volume"), () => whole.phones.talk_volume, (value) => setPhones({ talk_volume: value }), level)];
+  })];
+}
+function setPhones(change) {
+  whole.phones = { ...whole.phones, ...change };
+  if ("volume" in change) send("phones_volume", "phones_volume", change); else send("phones", "phones", { phones: whole.phones });
 }
 
 /** What gives a card its pace: on Linux several parts of one card share it. */

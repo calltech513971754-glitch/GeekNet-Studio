@@ -8,6 +8,8 @@ let cursor = 0;                                // where the next play begins, in
 let playedFrom = 0;
 let panel = "strip";                           // strip, clip, takes, mixer, master
 let snap = localStorage.getItem("snap") !== "no";
+let ears = null;                               // whether the mixer shows what the singer hears. null: nobody chose yet
+let speaking = null;                           // what holds the microphone in the control room open: {by, timer}
 let drag = null;                               // what is moved right now: {track, clip, at, length, to}
 let marking = null;                            // the part that is marked right now, in frames
 let rolled = null;                             // where the running recording began, for its picture
@@ -450,7 +452,7 @@ function desk() {
     part("div", "tabs", () => [panel, chosenTrack()?.name], () => [Object.entries(tabs).map(([name, words]) =>
       button(t(words), () => { panel = name; refresh(); }, "", { "aria-pressed": String(panel === name) })),
       chosenTrack() && ["strip", "takes", "clip"].includes(panel) && h("span", { className: "muted" }, h("bdi", {}, chosenTrack().name))]),
-    part("div", "", () => [panel, panel === "mixer" ? project().tracks.map((track) => [track.id, track.name]) : panel === "master" ? "" : [chosenTrack()?.id, chosenTrack()?.side],
+    part("div", "", () => [panel, panel === "mixer" ? mixerShows() : panel === "master" ? "" : [chosenTrack()?.id, chosenTrack()?.side],
       panel === "clip" && [chosenClip(), whole.desk.around, project().tracks.map((track) => track.name)], panel === "takes" && [chosenTrack()?.takes, chosenTrack()?.clips, whole.desk.around],
       panel === "strip" && [chosenTrack()?.inputs, chosenTrack()?.name, whole.presets], recording, me.role],
     () => ({ strip: stripPanel, clip: clipPanel, takes: takesPanel, mixer: mixerPanel, master: masterPanel })[panel]()));
@@ -461,7 +463,7 @@ function slider(label, get, set, { min, max, step: by, text, disabled = !is("eng
   let touched = 0;
   const output = h("output", {}, text(get() ?? min));
   const input = h("input", { type: "range", min, max, step: by, value: get(), "aria-label": label, disabled,
-    oninput: () => { touched = Date.now(); output.textContent = text(Number(input.value)); set(Number(input.value)); },
+    oninput: () => { [touched, last.value] = [Date.now(), null]; output.textContent = text(Number(input.value)); set(Number(input.value)); },
     ondblclick: () => { if (rest === undefined || disabled) return; input.value = rest; input.dispatchEvent(new Event("input")); } });
   const last = { value: get() };
   follow(input, () => {
@@ -611,28 +613,52 @@ function takesPanel() {
       region && button(t("take_use_part"), () => act("choose", { track: track.id, take: take.id, start: region[0], end: region[1] }), "small", { disabled: !engineer() || region[1] <= take.at || region[0] >= take.at + take.length }))))));
 }
 
-function fader(label, get, set) {
-  const { input, output } = slider(label, get, set, level);
-  return { input, output };
-}
+/** Whether the singer has a mix of their own: the card needs outputs for it. */
+const ownMix = () => whole.phones.output !== null && whole.phones.output + 2 <= (whole.card?.outputs ?? 0);
+const showsEars = () => ownMix() && (ears ?? !is("engineer"));
+const mixerShows = () => [ownMix(), showsEars(), project()?.tracks.map((track) => [track.id, track.name])];
+const setPressed = (element, on) => { if (element.getAttribute("aria-pressed") !== String(on)) element.setAttribute("aria-pressed", String(on)); };
+
 function mixerPanel() {
+  const name = (track) => h("button", { type: "button", className: "name", onclick: () => { chosen = { track: track.id, clip: null }; if (page === "song") panel = "strip"; refresh(); } }, h("bdi", {}, track.name));
+  return [ownMix() && h("div", { className: "toolbar views" }, h("div", { className: "actions", role: "group", "aria-label": t("mixer_shows") },
+    button(t("mix_main"), () => { ears = false; refresh(); }, "small", { "aria-pressed": String(!showsEars()) }), button(t("phones"), () => { ears = true; refresh(); }, "small", { "aria-pressed": String(showsEars()), symbol: "listen" })),
+    showsEars() && h("span", { className: "muted" }, t("phones_mix_help"))),
+  h("div", { className: "mixer" }, showsEars() ? earsMixer(name) : mainMixer(name))];
+}
+
+/** How loud every track is in the singer's headphones. A singer may set it too, on a tablet beside the microphone. */
+function earsMixer(name) {
+  const mine = { ...level, disabled: !is("musician") };
   const channel = (track) => {
-    const id = track.id, volume = fader(`${t("volume")}: ${track.name}`, () => trackOf(id)?.strip.volume, (value) => setStrip(id, { volume: value }));
+    const id = track.id, set = (value) => { trackOf(id).cue = value; send(`cue${id}`, "cue", { track: id, level: value }); };
+    const volume = slider(`${t("phones")}: ${track.name}`, () => trackOf(id)?.cue ?? trackOf(id)?.strip.volume, set, mine);
+    const same = h("button", { type: "button", className: "small", "aria-label": `${t("as_in_mix")}: ${track.name}`, "aria-pressed": String(track.cue === null), disabled: mine.disabled, onclick: () => set(trackOf(id).cue === null ? trackOf(id).strip.volume : null) }, t("as_in_mix"));
+    follow(same, () => setPressed(same, (trackOf(id)?.cue ?? null) === null));
+    return h("div", { className: "channel" }, name(track), same, h("div", { className: "fader" }, volume.input), volume.output);
+  };
+  const volume = slider(t("phones_volume"), () => whole.phones.volume, (value) => setPhones({ volume: value }), mine);
+  return [project().tracks.map(channel), h("div", { className: "channel" }, h("b", {}, t("phones_all")), h("div", { className: "fader" }, volume.input, meter(() => now.phones?.[0] ?? 0, "tall"), meter(() => now.phones?.[1] ?? 0, "tall")), volume.output)];
+}
+
+function mainMixer(name) {
+  const channel = (track) => {
+    const id = track.id, volume = slider(`${t("volume")}: ${track.name}`, () => trackOf(id)?.strip.volume, (value) => setStrip(id, { volume: value }), level);
     const pan = slider(`${t("pan")}: ${track.name}`, () => trackOf(id)?.strip.pan, (value) => setStrip(id, { pan: value }), { min: -1, max: 1, step: 0.02, text: side, rest: 0 });
     pan.input.dir = "ltr";
     const toggle = (letter, name, key) => {
       const element = h("button", { type: "button", className: name, title: t(name), "aria-label": `${t(name)}: ${track.name}`, "aria-pressed": String(track.strip[key]), disabled: !is("engineer"), onclick: () => setStrip(id, { [key]: !trackOf(id).strip[key] }) }, letter);
-      return follow(element, () => { const value = String(trackOf(id)?.strip[key]); if (element.getAttribute("aria-pressed") !== value) element.setAttribute("aria-pressed", value); });
+      return follow(element, () => setPressed(element, trackOf(id)?.strip[key]));
     };
-    return h("div", { className: "channel" }, h("button", { type: "button", className: "name", onclick: () => { chosen = { track: id, clip: null }; if (page === "song") panel = "strip"; refresh(); } }, h("bdi", {}, track.name)),
+    return h("div", { className: "channel" }, name(track),
       h("div", { className: "switches" }, toggle("M", "mute", "muted"), toggle("S", "solo", "solo")), pan.input, pan.output,
       h("div", { className: "fader" }, volume.input, meter(() => levelOf(id), "tall")), volume.output);
   };
-  const volume = fader(t("master"), () => project()?.master.volume, (value) => setMaster({ volume: value }));
-  return h("div", { className: "mixer" }, project().tracks.map(channel), h("div", { className: "channel" }, h("b", {}, t("master")), h("div", { className: "fader" }, volume.input, meter(() => now.mix?.[0] ?? 0, "tall"), meter(() => now.mix?.[1] ?? 0, "tall")), volume.output));
+  const volume = slider(t("master"), () => project()?.master.volume, (value) => setMaster({ volume: value }), level);
+  return [project().tracks.map(channel), h("div", { className: "channel" }, h("b", {}, t("master")), h("div", { className: "fader" }, volume.input, meter(() => now.mix?.[0] ?? 0, "tall"), meter(() => now.mix?.[1] ?? 0, "tall")), volume.output)];
 }
 /** The mixer alone, for a second screen or a tablet. */
-const mixerWindow = () => [notices(), h("header", { className: "page-head" }, h("h1", {}, t("tab_mixer"))), part("div", "alone", () => [project()?.tracks.map((track) => [track.id, track.name])], () => project() ? mixerPanel() : h("p", { className: "empty" }, t("no_song"))), transport()];
+const mixerWindow = () => [notices(), h("header", { className: "page-head" }, h("h1", {}, t("tab_mixer"))), part("div", "alone", mixerShows, () => project() ? mixerPanel() : h("p", { className: "empty" }, t("no_song"))), transport()];
 
 function masterPanel() {
   const get = (key) => () => project()?.master[key], set = (key) => (value) => setMaster({ [key]: value });
@@ -713,16 +739,46 @@ function transport() {
     if (time.textContent !== text) { time.textContent = text; place.textContent = at < 0 ? t("count_in_runs") : t("bar_beat", bars(at)); }
   });
   const may = is("musician");
-  return part("div", "transport", () => [Boolean(now.playing), recording, whole.desk, project()?.tempo, project()?.beats, me?.role, Boolean(whole.card), Boolean(project())], () => project() ? [
+  return part("div", "transport", () => [Boolean(now.playing), recording, whole.desk, project()?.tempo, project()?.beats, me?.role, Boolean(whole.card), Boolean(project()), mayTalk()], () => project() ? [
     h("div", { className: "group" }, small("start", t("to_start"), toStart, "", { disabled: recording }), small("stop", t("stop"), stopPlaying, "", { disabled: !may }),
       small("play", t("play"), playOrStop, "", { "aria-pressed": String(Boolean(now.playing) && !recording), disabled: !may || recording || !whole.card }),
       small("record", t(recording ? "record_stop" : "record"), startRecording, "record", { "aria-pressed": String(recording), disabled: !may || !whole.card })),
     clock,
     h("div", { className: "group" }, small("loop", t("loop"), () => toggleLoop("looped"), "", { "aria-pressed": String(whole.desk.looped), disabled: !may || recording }), small("punch", t("punch"), () => toggleLoop("punch"), "", { "aria-pressed": String(whole.desk.punch), disabled: !may || recording }),
       small("click", t("click"), () => setDesk({ click: !whole.desk.click }), "", { "aria-pressed": String(whole.desk.click), disabled: !may || recording })),
+    mayTalk() && talkButton(),
     h("div", {}, choice(t("count_in"), [0, 1, 2, 4].map((count) => [count, t(`count_in_${count}`)]), whole.desk.count_in, (value) => setDesk({ count_in: Number(value) }), { disabled: !may || recording })),
     button(ltr(`${project().tempo} BPM · ${project().beats}/4`), tempoDialog, "quiet", { disabled: !engineer(), title: t("tempo_change") }),
     h("div", { className: "main-meter" }, meter(() => now.mix?.[0] ?? 0), meter(() => now.mix?.[1] ?? 0))] : [], { role: "group", "aria-label": t("transport") });
+}
+
+// The microphone in the control room is open only while a finger, the mouse or a key holds the button. The page says so
+// again every second; without that the studio closes it by itself.
+const mayTalk = () => is("engineer") && whole.phones.talk !== null && Boolean(whole.card);
+function speak(by) {
+  if (speaking) return;
+  speaking = { by, timer: setInterval(() => touch({ talk: true }), 1000) };
+  touch({ talk: true });
+}
+function beSilent(by = speaking?.by) {
+  if (!speaking || by !== speaking.by) return;
+  clearInterval(speaking.timer);
+  speaking = null;
+  touch({ talk: false });
+}
+for (const name of ["pointerup", "pointercancel"]) addEventListener(name, (event) => beSilent(event.pointerId));
+addEventListener("keyup", (event) => beSilent(event.code));
+addEventListener("blur", () => beSilent());
+document.addEventListener("visibilitychange", () => { if (document.hidden) beSilent(); });
+
+function talkButton() {
+  const holds = (event) => ["Space", "Enter"].includes(event.code);
+  const element = h("button", { type: "button", className: "talk", title: t("talk_hold"), "aria-label": t("talk_hold"), "aria-pressed": String(Boolean(now.talking)),
+    onpointerdown: (event) => { if (!event.button) speak(event.pointerId); }, oncontextmenu: (event) => event.preventDefault(),
+    onkeydown: (event) => { if (holds(event)) { event.preventDefault(); if (!event.repeat) speak(event.code); } }, onkeyup: (event) => { if (holds(event)) event.preventDefault(); },
+    // A screen reader cannot hold: it opens the microphone, and closes it the next time.
+    onclick: (event) => { if (event.detail) return; if (speaking) beSilent(); else speak("click"); } }, icon("mic"), t("talk"));
+  return follow(element, () => setPressed(element, Boolean(now.talking)));
 }
 
 function tempoDialog() {
@@ -739,7 +795,7 @@ function tempoDialog() {
 
 // ---------------------------------------------------------------- the keyboard of the computer
 
-const SHORTCUTS = [["Space", "play"], ["R", "record"], ["Home", "to_start"], ["S", "split"], ["Delete", "clip_remove"], ["Ctrl + Z", "undo"], ["Ctrl + Shift + Z", "redo"], ["L", "loop"], ["C", "click"], ["+ −", "zoom_in"], ["← →", "shortcut_arrows"], ["Alt", "shortcut_alt"]];
+const SHORTCUTS = [["Space", "play"], ["R", "record"], ["Home", "to_start"], ["S", "split"], ["Delete", "clip_remove"], ["Ctrl + Z", "undo"], ["Ctrl + Shift + Z", "redo"], ["L", "loop"], ["C", "click"], ["T", "talk_hold"], ["+ −", "zoom_in"], ["← →", "shortcut_arrows"], ["Alt", "shortcut_alt"]];
 addEventListener("keydown", (event) => {
   if (!me || !project() || document.querySelector("dialog") || event.target.closest?.("input:not([type=range], [type=checkbox]), select, textarea")) return;
   const command = event.ctrlKey || event.metaKey, letters = page === "song" || page === "projects";
@@ -747,6 +803,7 @@ addEventListener("keydown", (event) => {
   if (event.code === "KeyY" && command) { event.preventDefault(); if (engineer()) act("redo"); return; }
   if (command || event.altKey) return;
   if (event.code === "Space" && !event.target.closest?.("button, a, summary, input")) { event.preventDefault(); if (!event.repeat) playOrStop(); return; }
+  if (event.code === "KeyT" && ["song", "mixer"].includes(page) && mayTalk()) { event.preventDefault(); if (!event.repeat) speak(event.code); return; }
   if (page !== "song" || event.target.closest?.("input[type=range]")) return;
   const step = beatFrames() * (event.shiftKey ? 1 : project().beats);
   const keys = { KeyR: startRecording, Home: toStart, KeyS: splitHere, Delete: removeClip, Backspace: removeClip, KeyL: () => is("musician") && toggleLoop("looped"), KeyC: () => is("musician") && !recording && setDesk({ click: !whole.desk.click }),

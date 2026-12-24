@@ -109,13 +109,15 @@ pub struct Track {
     pub strip: Strip,
     pub other: Strip, // the other side of the A/B comparison
     pub side: bool,   // whether B is heard now
+    #[serde(default)]
+    pub cue: Option<f32>, // decibels in the singer's headphones. None: as loud as in the mix
     pub takes: Vec<Take>,
     pub clips: Vec<Clip>,
 }
 
 impl Track {
     pub fn new(id: u32, name: String) -> Self {
-        Track { id, name, inputs: vec![], armed: false, monitor: false, strip: Strip::default(), other: Strip::default(), side: false, takes: vec![], clips: vec![] }
+        Track { id, name, inputs: vec![], armed: false, monitor: false, strip: Strip::default(), other: Strip::default(), side: false, cue: None, takes: vec![], clips: vec![] }
     }
 
     pub fn take(&self, id: u32) -> Option<&Take> {
@@ -202,6 +204,7 @@ impl Project {
             && self.tracks.iter().all(|track| {
                 track.strip.valid()
                     && track.other.valid()
+                    && track.cue.is_none_or(|level| (-60.0..=12.0).contains(&level))
                     && track.inputs.len() <= 2
                     && (track.inputs.iter().all(|input| *input < OWN) || [vec![OWN, OWN + 1], vec![OWN + 2, OWN + 3]].contains(&track.inputs))
                     && track.takes.iter().all(|take| safe_file(&take.file) && (0..FAR).contains(&take.from) && (0..FAR).contains(&take.length) && (-FAR..FAR).contains(&take.at))

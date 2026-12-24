@@ -220,6 +220,45 @@ impl Glide {
     }
 }
 
+/// How loud a track is in one mix, where it stands there, and how much of it goes to the reverb and the delay.
+struct Fader {
+    sides: [Glide; 2],
+    room: Glide,
+    echo: Glide,
+}
+
+impl Fader {
+    fn new(volume: f32, pan: f32) -> Self {
+        Fader { sides: Fader::sides(volume, pan).map(Glide), room: Glide(0.0), echo: Glide(0.0) }
+    }
+
+    /// In the middle both sides are as loud as the recording.
+    fn sides(volume: f32, pan: f32) -> [f32; 2] {
+        let turn = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+        [turn.cos(), turn.sin()].map(|side| volume * (side * std::f32::consts::SQRT_2).min(1.0))
+    }
+
+    /// Adds the track to the mix. Gives back its peak and its mean square there.
+    fn run(&mut self, block: &Stereo, frames: usize, volume: f32, settings: &Strip, mix: &mut Stereo, space: &mut Space) -> (f32, f32) {
+        let targets = Fader::sides(volume, settings.pan);
+        let (wet_room, wet_echo) = if settings.bypass { (0.0, 0.0) } else { (settings.room, settings.echo) };
+        let (to_room, to_echo) = (self.room.run(wet_room, frames), self.echo.run(wet_echo, frames));
+        let (mut peak, mut square) = (0f32, 0f32);
+        for side in 0..2 {
+            let gain = self.sides[side].run(targets[side], frames);
+            for index in 0..frames {
+                let sample = block[side][index] * gain(index);
+                peak = peak.max(sample.abs());
+                square += sample * sample;
+                mix[side][index] += sample;
+                space.room[side][index] += sample * to_room(index);
+                space.repeat[side][index] += sample * to_echo(index);
+            }
+        }
+        (peak, square / (2 * frames) as f32)
+    }
+}
+
 pub struct Channel {
     pub settings: Strip,
     rate: f32,
@@ -228,9 +267,7 @@ pub struct Channel {
     equalizer: Equalizer,
     esser: Esser,
     compressor: Compressor,
-    sides: [Glide; 2],
-    room: Glide,
-    echo: Glide,
+    fader: Fader,
     pub peak: f32,
     pub square: f32,
 }
@@ -245,9 +282,7 @@ impl Channel {
             equalizer: Equalizer([Filter::FLAT; 5]),
             esser: Esser { low: [[0.0; 2]; 2], level: 0.0, whole: 0.0, down: 0.0 },
             compressor: Compressor { level: 0.0, reduction: 0.0 },
-            sides: [Glide(0.0); 2],
-            room: Glide(0.0),
-            echo: Glide(0.0),
+            fader: Fader::new(amplitude(settings.volume), settings.pan),
             peak: 0.0,
             square: 0.0,
         };
@@ -265,19 +300,8 @@ impl Channel {
         self.equalizer.set(&settings.tones, self.rate);
     }
 
-    /// Forgets the sound that was in the filters, before playing from somewhere else. A fader stays where it is.
-    pub fn rewind(&mut self) {
-        *self = Channel::new(self.settings, self.rate);
-        (self.sides, self.room.0, self.echo.0) = (self.gains(false), 0.0, 0.0);
-    }
-
-    fn gains(&self, silent: bool) -> [Glide; 2] {
-        let (volume, turn) = (if silent { 0.0 } else { amplitude(self.settings.volume) }, (self.settings.pan + 1.0) * std::f32::consts::FRAC_PI_4);
-        // In the middle both sides are as loud as the recording.
-        [Glide(volume * (turn.cos() * std::f32::consts::SQRT_2).min(1.0)), Glide(volume * (turn.sin() * std::f32::consts::SQRT_2).min(1.0))]
-    }
-
-    fn run(&mut self, block: &mut Stereo, frames: usize, silent: bool, mix: &mut Stereo, room: &mut Stereo, echo: &mut Stereo) {
+    /// Treats the sound and adds it to the mix. What was treated stays in the block, before the fader.
+    fn run(&mut self, block: &mut Stereo, frames: usize, silent: bool, mix: &mut Stereo, space: &mut Space) {
         let settings = self.settings;
         if !settings.bypass {
             self.gate.run(block, frames, settings.gate, self.rate);
@@ -288,23 +312,8 @@ impl Channel {
             self.esser.run(block, frames, settings.ess, self.rate);
             self.compressor.run(block, frames, settings.press, self.rate);
         }
-        let targets = self.gains(silent);
-        let (wet_room, wet_echo) = if settings.bypass { (0.0, 0.0) } else { (settings.room, settings.echo) };
-        let (to_room, to_echo) = (self.room.run(wet_room, frames), self.echo.run(wet_echo, frames));
-        let (mut peak, mut square) = (0f32, 0f32);
-        for side in 0..2 {
-            let gain = self.sides[side].run(targets[side].0, frames);
-            for index in 0..frames {
-                let sample = block[side][index] * gain(index);
-                peak = peak.max(sample.abs());
-                square += sample * sample;
-                mix[side][index] += sample;
-                room[side][index] += sample * to_room(index);
-                echo[side][index] += sample * to_echo(index);
-            }
-        }
-        self.peak = peak;
-        self.square = square / (2 * frames) as f32;
+        let volume = if silent { 0.0 } else { amplitude(settings.volume) };
+        (self.peak, self.square) = self.fader.run(block, frames, volume, &settings, mix, space);
     }
 }
 
@@ -332,11 +341,6 @@ impl Reverb {
         for (keep, line) in self.keep.iter_mut().zip(&self.lines) {
             *keep = 10f32.powf(-3.0 * line.len() as f32 / (seconds * self.rate));
         }
-    }
-
-    fn clear(&mut self) {
-        self.lines.iter_mut().chain([&mut self.early]).for_each(|line| line.fill(0.0));
-        self.dull = [0.0; 8];
     }
 
     fn run(&mut self, send: &Stereo, mix: &mut Stereo, frames: usize) {
@@ -396,6 +400,35 @@ impl Echo {
     }
 }
 
+/// The reverb and the delay of a mix, and what its tracks send there.
+struct Space {
+    reverb: Reverb,
+    echo: Echo,
+    room: Stereo,
+    repeat: Stereo,
+}
+
+impl Space {
+    fn new(rate: f32) -> Self {
+        Space { reverb: Reverb::new(rate), echo: Echo::new(rate), room: QUIET, repeat: QUIET }
+    }
+
+    fn set(&mut self, master: &Master, tempo: f64) {
+        self.reverb.set(master.room_seconds);
+        self.echo.back = master.echo_back;
+        self.echo.length = ((60.0 / tempo) as f32 * master.echo_beats * self.echo.rate).clamp(1.0, self.echo.rate * 4.0) as usize;
+    }
+
+    fn begin(&mut self) {
+        (self.room, self.repeat) = (QUIET, QUIET);
+    }
+
+    fn run(&mut self, mix: &mut Stereo, frames: usize) {
+        self.reverb.run(&self.room, mix, frames);
+        self.echo.run(&self.repeat, mix, frames);
+    }
+}
+
 /// Looks two milliseconds ahead, so that nothing gets past the ceiling and nothing is cut off.
 struct Limiter {
     line: [Vec<f32>; 2],
@@ -443,12 +476,9 @@ pub struct Mixer {
     tempo: f64,
     equalizer: Equalizer,
     compressor: Compressor,
-    reverb: Reverb,
-    echo: Echo,
+    space: Space,
     limiter: Limiter,
     volume: Glide,
-    room: Stereo,
-    repeat: Stereo,
     pub peaks: [f32; 2],
     pub square: f32,
 }
@@ -463,38 +493,24 @@ impl Mixer {
             tempo,
             equalizer: Equalizer([Filter::FLAT; 5]),
             compressor: Compressor { level: 0.0, reduction: 0.0 },
-            reverb: Reverb::new(rate),
-            echo: Echo::new(rate),
+            space: Space::new(rate),
             limiter: Limiter::new(rate),
             volume: Glide(amplitude(master.volume)),
-            room: QUIET,
-            repeat: QUIET,
             peaks: [0.0; 2],
             square: 0.0,
         };
         mixer.set_master(master, tempo);
-        mixer.rewind();
         mixer
     }
 
     pub fn set_master(&mut self, master: Master, tempo: f64) {
         (self.master, self.tempo) = (master, tempo);
         self.equalizer.set(&master.tones, self.rate);
-        self.reverb.set(master.room_seconds);
-        self.echo.back = master.echo_back;
-        self.echo.length = ((60.0 / tempo) as f32 * master.echo_beats * self.rate).clamp(1.0, self.rate * 4.0) as usize;
+        self.space.set(&master, tempo);
     }
 
     pub fn settings(&self) -> (Master, f64) {
         (self.master, self.tempo)
-    }
-
-    /// Silence in every room and delay, before playing from somewhere else.
-    pub fn rewind(&mut self) {
-        self.channels.iter_mut().for_each(Channel::rewind);
-        self.reverb.clear();
-        self.echo.line.iter_mut().for_each(|line| line.fill(0.0));
-        self.echo.dull = [0.0; 2];
     }
 
     /// How many samples the mix comes out late.
@@ -505,20 +521,18 @@ impl Mixer {
     /// Clears the mix. Then every track is added, and finish makes the result.
     pub fn begin(&mut self, mix: &mut Stereo) {
         *mix = QUIET;
-        self.room = QUIET;
-        self.repeat = QUIET;
+        self.space.begin();
     }
 
     pub fn add(&mut self, track: usize, block: &mut Stereo, frames: usize, mix: &mut Stereo) {
         let soloed = self.channels.iter().any(|channel| channel.settings.solo);
         let channel = &mut self.channels[track];
         let silent = channel.settings.muted || soloed && !channel.settings.solo;
-        channel.run(block, frames, silent, mix, &mut self.room, &mut self.repeat);
+        channel.run(block, frames, silent, mix, &mut self.space);
     }
 
     pub fn finish(&mut self, mix: &mut Stereo, frames: usize) {
-        self.reverb.run(&self.room, mix, frames);
-        self.echo.run(&self.repeat, mix, frames);
+        self.space.run(mix, frames);
         self.equalizer.run(mix, frames);
         self.compressor.run(mix, frames, self.master.press, self.rate);
         let gain = self.volume.run(amplitude(self.master.volume), frames);
@@ -540,6 +554,60 @@ impl Mixer {
 
     pub fn reduction(&self) -> f32 {
         self.limiter.reduction.max(self.compressor.reduction)
+    }
+}
+
+/// What a singer hears whose headphones have outputs of their own: the same tracks with the same treatment, each as
+/// loud as the singer likes. Mute and solo at the desk do not reach it, so the desk can listen to one track alone
+/// while the singer goes on singing.
+pub struct Cue {
+    pub levels: Vec<Option<f32>>, // decibels. None: as loud as in the mix
+    faders: Vec<Fader>,
+    space: Space,
+    limiter: Limiter,
+    volume: Glide,
+    master: Master,
+    rate: f32,
+    pub peaks: [f32; 2],
+}
+
+impl Cue {
+    pub fn new(rate: u32, levels: Vec<Option<f32>>, strips: &[Strip], master: Master, tempo: f64) -> Self {
+        let rate = rate as f32;
+        let faders = levels.iter().zip(strips).map(|(level, strip)| Fader::new(amplitude(level.unwrap_or(strip.volume)), strip.pan)).collect();
+        let mut cue = Cue { levels, faders, space: Space::new(rate), limiter: Limiter::new(rate), volume: Glide(0.0), master, rate, peaks: [0.0; 2] };
+        cue.set_master(master, tempo);
+        cue
+    }
+
+    pub fn set_master(&mut self, master: Master, tempo: f64) {
+        self.master = master;
+        self.space.set(&master, tempo);
+    }
+
+    pub fn begin(&mut self, mix: &mut Stereo) {
+        *mix = QUIET;
+        self.space.begin();
+    }
+
+    /// block: the track as its channel in the mixer left it.
+    pub fn add(&mut self, track: usize, block: &Stereo, frames: usize, settings: &Strip, mix: &mut Stereo) {
+        if let (Some(level), Some(fader)) = (self.levels.get(track), self.faders.get_mut(track)) {
+            fader.run(block, frames, amplitude(level.unwrap_or(settings.volume)), settings, mix, &mut self.space);
+        }
+    }
+
+    /// It comes out as late as the mix does: a singer who hears this one is recorded in the same place.
+    pub fn finish(&mut self, mix: &mut Stereo, frames: usize, volume: f32) {
+        self.space.run(mix, frames);
+        let gain = self.volume.run(amplitude(volume), frames);
+        for (side, peak) in mix.iter_mut().zip(&mut self.peaks) {
+            side[..frames].iter_mut().enumerate().for_each(|(index, sample)| *sample *= gain(index));
+            *peak = side[..frames].iter().fold(0.0, |peak, sample| peak.max(sample.abs()));
+        }
+        if self.master.limit {
+            self.limiter.run(mix, frames, 10f32.powf(self.master.ceiling / 20.0), self.rate);
+        }
     }
 }
 
@@ -626,6 +694,30 @@ mod tests {
             }
         }
         assert_eq!(mixer.channels[0].peak, 0.0);
+    }
+
+    #[test]
+    fn the_singer_hears_every_track_as_loud_as_it_was_set() {
+        let strips = [Strip { muted: true, volume: -6.0, ..Strip::default() }, Strip { solo: true, ..Strip::default() }, Strip { pan: 1.0, ..Strip::default() }];
+        let (mut mixer, mut cue) = (Mixer::new(RATE, &strips, plain(), 120.0), Cue::new(RATE, vec![None, Some(-20.0), Some(-60.0)], &strips, plain(), 120.0));
+        let mut heard = QUIET;
+        for _ in 0..20 {
+            let mut mix = QUIET;
+            mixer.begin(&mut mix);
+            cue.begin(&mut heard);
+            for (track, strip) in strips.iter().enumerate() {
+                let mut block = [[0.5; BLOCK]; 2];
+                mixer.add(track, &mut block, BLOCK, &mut mix);
+                cue.add(track, &block, BLOCK, strip, &mut heard);
+            }
+            mixer.finish(&mut mix, BLOCK);
+            cue.finish(&mut heard, BLOCK, -6.0);
+            assert!((mix[0][BLOCK - 1] - 0.5).abs() < 0.5); // the desk hears only the second one
+        }
+        // The first as in the mix although it is muted there, the second as it was set, the third not at all.
+        let expected = 0.5 * (amplitude(-6.0) + amplitude(-20.0)) * amplitude(-6.0);
+        assert!((heard[0][BLOCK - 1] - expected).abs() < 1e-4, "{} {expected}", heard[0][BLOCK - 1]);
+        assert!((cue.peaks[0] - expected).abs() < 1e-3);
     }
 
     #[test]

@@ -41,6 +41,8 @@ flowchart LR
   in -- monitoring --> out
 ```
 
+When the singer's headphones have outputs of their own, every track goes through the mixer once and is then added to two mixes, so that the second one costs little. Both come out equally late, and a singer who hears either is recorded in the right place. The microphone at the desk is added at the very end, after everything that a recording or an export takes.
+
 A disk that stops for up to ten seconds costs nothing. After that the missing part becomes silence of the same length, so that everything that follows stays in place, and the studio says so.
 
 **Placement.** Every call carries the time at which its first frame was at the microphone, or will be at the headphones. A recording is placed by these times, not by the moment at which the computer got the sound. A cable from output 1 to input 1 measures what a card does not tell, once for each card, rate and buffer.

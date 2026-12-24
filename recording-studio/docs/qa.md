@@ -24,9 +24,9 @@ As of 24 December 2026, version 0.1.0.
 
 | | Where | |
 | --- | --- | --- |
-| `cargo test` | Linux | 51 tests of the engine, mixer, keys, files, library, KORG sets and sign-in |
+| `cargo test` | Linux | 54 tests of the engine, mixer, keys, files, library, KORG sets and sign-in |
 | `cargo test -- --ignored` | Linux | The 30 minutes |
-| `tests/test_whole.py` | Linux | 34 tests of the whole program through its own address, as people and strangers use it |
+| `tests/test_whole.py` | Linux | 37 tests of the whole program through its own address, as people and strangers use it |
 | `tests/soundcard.py` | A small virtual computer with Ubuntu's kernel | The cable at two rates and buffers; measuring; a computer that stands still for 0.4 seconds; the card's own levels; the card pulled out and put back |
 | `tests/installation.py` | A computer of GitHub | Installing as a service, updating, going back, falling and starting again |
 | `iso/try.py --recording` | Two empty virtual computers, one with UEFI and one with BIOS | Installing both studios from the disc without a network, recording 30 seconds, and a power cut while recording |
@@ -46,6 +46,9 @@ As of 24 December 2026, version 0.1.0.
 - A track with a long Hebrew name could not be exported.
 - A backup of a very large project would have been given up by Safari after a minute, and by Firefox after five.
 - A song that was opened showed the time at which the song before it had stopped.
+- On the page of the song the mixer was partly under the edge of the screen when there were more than four tracks.
+- A fader that was moved and at once put back from elsewhere went on showing the old place.
+- On an Intel Mac the program could not be linked.
 - Settings written by a newer version would have kept an older one from starting, after going back to it.
 
 ## What only a real device can tell

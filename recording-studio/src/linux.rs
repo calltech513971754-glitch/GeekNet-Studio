@@ -3,7 +3,7 @@
 //! only in software and claim to have 64 channels; the card's own volumes are set here; and the sound comes
 //! before everything else that the computer does.
 
-use crate::card::{Found, Level, RATES, Setting};
+use crate::card::{Found, Level, RATES, Setting, Want};
 use alsa::ctl::{Ctl, DeviceIter};
 use alsa::mixer::{Mixer, Selem, SelemChannelId};
 use alsa::pcm::{Access, Format, HwParams, PCM};
@@ -32,16 +32,15 @@ fn code(error: alsa::Error) -> &'static str {
     }
 }
 
-/// Leaves only one way to use the card: this rate, two outputs or as many inputs as there are, up to so many, and
-/// the best samples.
-fn narrow<'a>(pcm: &'a PCM, rate: u32, input: Option<u16>) -> alsa::Result<(HwParams<'a>, u16, Option<SampleFormat>)> {
+/// Leaves only one way to use the card: this rate, the channels that are wanted, and the best samples.
+fn narrow<'a>(pcm: &'a PCM, rate: u32, want: Want) -> alsa::Result<(HwParams<'a>, u16, Option<SampleFormat>)> {
     let can = HwParams::any(pcm)?;
     can.set_rate(rate, ValueOr::Nearest)?;
     let (least, most) = (can.get_channels_min()?, can.get_channels_max()?.min(64));
     let can_be = |count: &u32| can.test_channels(*count).is_ok();
-    let channels = match input {
-        Some(enough) => (least..=most.min(enough.into())).rev().find(can_be),
-        None => (2..=most).find(can_be),
+    let channels = match want {
+        Want::Inputs(enough) => (least..=most.min(enough.into())).rev().find(can_be),
+        Want::Outputs(enough) => (enough.into()..=most).find(can_be).or_else(|| (least..=most).rev().find(can_be)),
     };
     let channels = channels.unwrap_or(least);
     can.set_channels(channels)?;
@@ -55,10 +54,10 @@ fn narrow<'a>(pcm: &'a PCM, rate: u32, input: Option<u16>) -> alsa::Result<(HwPa
 }
 
 /// How a card is opened with cpal: its names there, the channels and the samples.
-pub fn way(id: &str, rate: u32, input: Option<u16>) -> Result<([String; 2], u16, SampleFormat), &'static str> {
+pub fn way(id: &str, rate: u32, want: Want) -> Result<([String; 2], u16, SampleFormat), &'static str> {
     let place = id.strip_prefix("alsa:hw:CARD=").ok_or("card_gone")?;
-    let pcm = PCM::new(&format!("hw:CARD={place}"), if input.is_some() { Direction::Capture } else { Direction::Playback }, true).map_err(code)?;
-    let (_, channels, format) = narrow(&pcm, rate, input).map_err(code)?;
+    let pcm = PCM::new(&format!("hw:CARD={place}"), if matches!(want, Want::Inputs(_)) { Direction::Capture } else { Direction::Playback }, true).map_err(code)?;
+    let (_, channels, format) = narrow(&pcm, rate, want).map_err(code)?;
     let kind = if format.is_some() { "hw" } else { "plughw" };
     // Not every card is listed by its name.
     let (name, device) = place.split_once(",DEV=").ok_or("card_gone")?;
@@ -81,7 +80,7 @@ static KNOWN: Mutex<BTreeMap<(String, bool), Side>> = Mutex::new(BTreeMap::new()
 fn side(place: &str, input: bool) -> Option<Side> {
     let ask = || -> alsa::Result<Side> {
         let pcm = PCM::new(place, if input { Direction::Capture } else { Direction::Playback }, true)?;
-        let every = input.then_some(64);
+        let every = if input { Want::Inputs(64) } else { Want::Outputs(64) };
         let rates: Vec<u32> = RATES.into_iter().filter(|rate| narrow(&pcm, *rate, every).is_ok()).collect();
         let usual = rates.iter().copied().find(|rate| *rate == 48000).or(rates.first().copied()).unwrap_or(48000);
         let (can, channels, _) = narrow(&pcm, usual, every)?;
@@ -249,6 +248,6 @@ mod tests {
         assert!(rank(&microphone, true) > rank(&screen, false));
         assert_eq!((title("Scarlett 2i2 USB", "USB Audio"), title("HDA Intel PCH", "ALC892 Analog")), ("Scarlett 2i2 USB".into(), "HDA Intel PCH, ALC892 Analog".into()));
         cards(); // a computer without any card is no reason to fall
-        assert!(levels("alsa:hw:CARD=Nothing,DEV=0").is_err() && way("alsa:hw:CARD=Nothing,DEV=0", 48000, Some(64)).is_err() && way("test", 48000, None).is_err());
+        assert!(levels("alsa:hw:CARD=Nothing,DEV=0").is_err() && way("alsa:hw:CARD=Nothing,DEV=0", 48000, Want::Inputs(64)).is_err() && way("test", 48000, Want::Outputs(2)).is_err());
     }
 }
