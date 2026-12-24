@@ -81,6 +81,7 @@ As of 25 December 2026, version 0.3.1.
 - When the music broke off while recording, because the computer did not read it in time, only the singer knew.
 - An installation without the internet stopped, also when nothing was missing.
 - Opened with a double click on a Mac, the application showed its setup code nowhere, so nobody could get past the first page. The tests had read the code from the terminal that started it.
+- The window of the application on a Mac waited for a picture that macOS keeps of every application. On GitHub's busy Mac it came minutes later, or not at all, and until then there was no window and no way to quit.
 - A page on a tablet that had its line for the meters and the keys open would have kept it after the network was switched off.
 - A sound card that another program held was reported with a code instead of words.
 

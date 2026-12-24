@@ -79,7 +79,7 @@ jobs:
       matrix:
         os: [macos-26, macos-26-intel, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     continue-on-error: true
     permissions:
       contents: write
@@ -92,6 +92,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Spotlight would read all that is built here, on a computer that has little time as it is.
+      - run: sudo mdutil -a -i off || true
       - run: rustup update stable --no-self-update && rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - name: Build
         id: build
@@ -111,6 +113,15 @@ jobs:
       - name: The whole program, as people and strangers use it
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests
+      - name: The application, as a person opens it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash # which fails when the first of the two does
+        run: python3 -u -B tests/application.py GeekNet-Recording-Mac.zip "$RUNNER_TEMP/window" | grep -v "a JPEG in base64"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: window-${{ matrix.os }}
+          path: ${{ runner.temp }}/window/*.jpg
       - name: Release
         if: contains(github.event.head_commit.message, '[mac]')
         env:
