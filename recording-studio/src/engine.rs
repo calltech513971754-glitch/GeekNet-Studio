@@ -2257,10 +2257,11 @@ mod tests {
         }
     }
 
-    /// Tests with a real clock are tried again when the computer was too busy, each time after a longer rest.
-    fn patiently(test: impl Fn(usize) -> bool) {
+    /// Tests with a real clock are tried again when the computer was too busy, each time after a longer rest and with a
+    /// slower card, so that it leaves more time for every block. They get the number of the try and how fast the card is.
+    fn patiently(test: impl Fn(usize, f64) -> bool) {
         let rested = |round| std::thread::sleep(Duration::from_millis(400 * round as u64));
-        assert!((0..5).any(|round| { rested(round); test(round) }), "never in time");
+        assert!((0..5).any(|round| { rested(round); test(round, 1.0 / (1 + round) as f64) }), "never in time");
     }
 
     fn whole(path: &str) -> Vec<f32> {
@@ -2350,14 +2351,14 @@ mod tests {
 
     #[test]
     fn a_loop_goes_round_without_a_seam() {
-        patiently(|round| {
-            let mut bench = Bench::new(&format!("loop{round}"), 2.0, 48000, 256);
+        patiently(|round, pace| {
+            let mut bench = Bench::new(&format!("loop{round}"), 2.0 * pace, 48000, 256);
             let (line, sound) = bench.music(48000, 4);
             bench.engine.ask(Ask::Song(Song { tracks: vec![line], ..Song::default() }));
             let reels = vec![Reel { track: 5, path: bench.path("take.wav"), inputs: vec![0] }];
             bench.engine.ask(Ask::Play { from: 0, counted: 0, around: Some((24000, 48000)), until: None, reels });
             let ahead = bench.until("rolling", 3.0)["ahead"][0].as_i64().unwrap();
-            std::thread::sleep(Duration::from_millis(1300));
+            std::thread::sleep(Duration::from_millis(1300).div_f64(pace));
             bench.engine.ask(Ask::Stop);
             let late = bench.until("recorded", 3.0)["late"].clone();
             let (take, route) = (whole(&bench.path("take.wav")), Route::new(0, Some((24000, 48000))));
@@ -2759,8 +2760,8 @@ mod tests {
         /// microphone hears is all of them at the same place, to the sample.
         #[test]
         fn tracks_with_plug_ins_stay_with_the_others() {
-            patiently(|round| {
-                let mut bench = Bench::new(&format!("plugs{round}"), 1.0, 48000, 256);
+            patiently(|round, pace| {
+                let mut bench = Bench::new(&format!("plugs{round}"), pace, 48000, 256);
                 let (shelf, (line, sound)) = (Shelf::new(&format!("stay{round}")), bench.music(48000, 4));
                 let with = |plugs| Line { plugs, ..line.clone() };
                 let tracks = vec![with(vec![shelf.set(1, &[(GAIN, HALF), (DELAY, 3000.0)])]), line.clone(), with(vec![shelf.set(2, &[(GAIN, HALF)]), shelf.set(3, &[(GAIN, HALF), (DELAY, 77.0)])])];
@@ -2795,8 +2796,8 @@ mod tests {
         /// mix. Whatever is changed meanwhile, nothing moves, and in a loop the plug-ins know the place in the song.
         #[test]
         fn the_metronome_and_the_singer_wait_for_the_plug_ins_of_the_mix() {
-            patiently(|round| {
-                let mut bench = Bench::new(&format!("whole{round}"), 1.0, 48000, 256);
+            patiently(|round, pace| {
+                let mut bench = Bench::new(&format!("whole{round}"), pace, 48000, 256);
                 let shelf = Shelf::new(&format!("whole{round}"));
                 let mut writer = Writer::create(&bench.folder.join("beats.wav"), 1, 48000).unwrap();
                 writer.write(&(0..240_000).map(|place| if place % 24000 == 0 { 0.5 } else { 0.0 }).collect::<Vec<_>>()).unwrap();
@@ -2831,17 +2832,17 @@ mod tests {
 
         #[test]
         fn plug_ins_know_the_place_in_a_loop() {
-            patiently(|round| {
-                let mut bench = Bench::new(&format!("places{round}"), 1.0, 48000, 256);
+            patiently(|round, pace| {
+                let mut bench = Bench::new(&format!("places{round}"), pace, 48000, 256);
                 let shelf = Shelf::new(&format!("places{round}"));
                 let plugs = vec![shelf.set(1, &[(FOLLOW, 1.0), (DELAY, 700.0)])];
                 bench.engine.ask(Ask::Song(Song { tracks: vec![Line { plugs, ..Line::default() }], master: Master { limit: false, ..Master::default() }, states: shelf.0.clone(), ..Song::default() }));
                 bench.fitted(1);
                 let mut heard = bench.listen(vec![0]);
                 bench.run_to(0);
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(100).div_f64(pace));
                 bench.engine.ask(Ask::Play { from: 1000, counted: 0, around: Some((10000, 30000)), until: None, reels: vec![] });
-                std::thread::sleep(Duration::from_millis(1500));
+                std::thread::sleep(Duration::from_millis(1500).div_f64(pace));
                 if bench.late() {
                     return false;
                 }
@@ -2858,8 +2859,8 @@ mod tests {
         /// A plug-in is added while the music plays, and later one falls while something is recorded.
         #[test]
         fn a_plug_in_comes_and_another_one_falls_while_the_music_plays() {
-            patiently(|round| {
-                let mut bench = Bench::new(&format!("comes{round}"), 1.0, 48000, 256);
+            patiently(|round, pace| {
+                let mut bench = Bench::new(&format!("comes{round}"), pace, 48000, 256);
                 let (shelf, (line, sound)) = (Shelf::new(&format!("comes{round}")), bench.music(48000, 5));
                 let master = Master { limit: false, ..Master::default() };
                 let plugs = vec![shelf.set(1, &[(GAIN, HALF), (DELAY, 1500.0)])];
@@ -2887,6 +2888,7 @@ mod tests {
                 bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels });
                 let ahead = bench.until("rolling", 3.0)["ahead"][0].as_i64().unwrap();
                 bench.run_to(48000);
+                let before = bench.late(); // the process that falls takes this with it
                 bench.engine.ask(Ask::Turn { plug: 1, knob: TROUBLE, value: 1.0, serial: 2 });
                 assert_eq!(bench.until("plug_fell", 5.0)["plugs"], json!([1]));
                 bench.until("plug_ready", 10.0);
@@ -2902,12 +2904,12 @@ mod tests {
                     if (recorded - sound * 1.5).abs() < 1e-5 { 1.5 } else if (recorded - sound * 2.0).abs() < 1e-5 { 2.0 } else { 0.0 }
                 };
                 // Until it falls it is half as loud, then as it is, then half as loud again. It never leaves its place.
-                assert!((4800..48000).all(|place| loud(place) == 1.5));
-                assert!((again + 20000..again + 38000).all(|place| loud(place) == 1.5), "{again}");
+                let wrong = (4800..48000).chain(again + 20000..again + 38000).find(|place| loud(*place) != 1.5);
                 let without = (48000..again + 20000).filter(|place| loud(*place) == 2.0).count();
                 let other = (48000..again + 20000).filter(|place| loud(*place) == 0.0).count();
-                assert!(without > 500 && other <= 4 * 128, "{without} {other}");
-                true
+                let right = wrong.is_none() && without > 500 && other <= 4 * 128;
+                assert!(right || before || bench.late(), "{again} {wrong:?} {without} {other}");
+                right
             });
         }
 
@@ -2915,13 +2917,13 @@ mod tests {
         /// the voice as it was sung.
         #[test]
         fn a_voice_is_heard_through_its_plug_ins_and_recorded_without_them() {
-            patiently(|round| {
-                let mut bench = Bench::new(&format!("voice{round}"), 1.0, 48000, 512);
+            patiently(|round, pace| {
+                let mut bench = Bench::new(&format!("voice{round}"), pace, 48000, 512);
                 let shelf = Shelf::new(&format!("voice{round}"));
                 let line = |plugs| Line { inputs: vec![2], monitor: true, plugs, ..Line::default() };
                 let song = |plugs, whole| Song { tracks: vec![line(plugs)], master: Master { limit: false, ..Master::default() }, plugs: whole, states: shelf.0.clone(), ..Song::default() };
                 bench.engine.ask(Ask::Song(song(vec![], vec![])));
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(100).div_f64(pace));
                 bench.said.lock().unwrap().clear();
                 let before = bench.until("now", 1.0)["latency"].as_f64().unwrap();
                 bench.engine.ask(Ask::Song(song(vec![shelf.set(1, &[(GAIN, HALF), (DELAY, 48.0)])], vec![shelf.set(2, &[(DELAY, 9000.0)])])));
@@ -2934,15 +2936,11 @@ mod tests {
                 bench.run_to(48000);
                 bench.engine.ask(Ask::Stop);
                 bench.until("recorded", 3.0);
-                if bench.late() {
-                    return false;
-                }
                 let (voice, heard) = (whole(&bench.path("voice.wav")), whole(&bench.path("heard.wav")));
                 let way = (after * 48.0).round() as usize;
-                for index in 20000..40000 {
-                    assert!((heard[index] - voice[index - way] * 0.5).abs() < 1e-5, "{index}");
-                }
-                true
+                let wrong = (20000..40000).find(|index| (heard[*index] - voice[index - way] * 0.5).abs() >= 1e-5);
+                assert!(wrong.is_none() || bench.late(), "{wrong:?}");
+                wrong.is_none()
             });
         }
     }
