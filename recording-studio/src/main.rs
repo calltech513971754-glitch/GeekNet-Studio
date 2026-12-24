@@ -20,6 +20,7 @@ mod server;
 mod smf;
 mod studio;
 mod tape;
+mod tune;
 mod users;
 mod wav;
 
@@ -226,6 +227,7 @@ fn run(folder: &Path, open: bool) -> Result<(), Box<dyn Error>> {
         users,
         korg: Mutex::new(korg),
         library: Mutex::new(library),
+        voices: Default::default(),
         activity: activity::Activity::new(folder),
         tls: net.network,
         setup: Mutex::new(code),

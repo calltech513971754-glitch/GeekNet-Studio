@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::tune::{Note, STEPS, sound_plan};
+
 pub const MAX_TRACKS: usize = 48;
 /// Inputs from here on are not of the sound card: the keys, left and right, and then the band.
 pub const OWN: u16 = 100;
@@ -83,6 +85,15 @@ pub struct Take {
     pub length: i64,
     pub at: i64, // where in the song it was sung; may be before the beginning
     pub created: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuned: Option<Tuned>,
+}
+
+/// Which recording a take was made from by moving its notes, and how, so that it can be done again in another way.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Tuned {
+    pub of: u32,
+    pub plan: Vec<Note>,
 }
 
 /// A piece of a take that is heard.
@@ -122,6 +133,18 @@ impl Track {
 
     pub fn take(&self, id: u32) -> Option<&Take> {
         self.takes.iter().find(|take| take.id == id)
+    }
+
+    /// Takes over a take of another track, and the recording that it was made from. Gives back what it is called here.
+    pub fn adopt(&mut self, other: &Track, id: u32, next: &mut u32) -> Option<u32> {
+        let take = other.take(id)?.clone();
+        if let Some(same) = self.takes.iter().find(|known| (&known.file, known.from, known.length) == (&take.file, take.from, take.length)) {
+            return Some(same.id);
+        }
+        let tuned = take.tuned.map(|tuned| Tuned { of: self.adopt(other, tuned.of, next).unwrap_or(tuned.of), ..tuned });
+        let id = new_id(next);
+        self.takes.push(Take { id, tuned, ..take });
+        Some(id)
     }
 
     /// Empties a part of the track. Whatever is cut stays in its take.
@@ -207,7 +230,11 @@ impl Project {
                     && track.cue.is_none_or(|level| (-60.0..=12.0).contains(&level))
                     && track.inputs.len() <= 2
                     && (track.inputs.iter().all(|input| *input < OWN) || [vec![OWN, OWN + 1], vec![OWN + 2, OWN + 3]].contains(&track.inputs))
-                    && track.takes.iter().all(|take| safe_file(&take.file) && (0..FAR).contains(&take.from) && (0..FAR).contains(&take.length) && (-FAR..FAR).contains(&take.at))
+                    && track.takes.iter().all(|take| {
+                        safe_file(&take.file) && (0..FAR).contains(&take.from) && (0..FAR).contains(&take.length) && (-FAR..FAR).contains(&take.at)
+                            // It was made after the recording that it was made from.
+                            && take.tuned.as_ref().is_none_or(|tuned| tuned.of < take.id && sound_plan(&tuned.plan, take.length / (self.rate as i64 / STEPS as i64) + 1))
+                    })
                     && track.clips.iter().all(|clip| {
                         (0..FAR).contains(&clip.at) && clip.from >= 0 && clip.length > 0 && (0..FAR).contains(&clip.fade_in) && (0..FAR).contains(&clip.fade_out)
                             && track.take(clip.take).is_some_and(|take| clip.from.checked_add(clip.length).is_some_and(|end| end <= take.length))
@@ -228,7 +255,7 @@ mod tests {
     fn track() -> Track {
         let mut track = Track::new(1, "x".into());
         for id in [1, 2] {
-            track.takes.push(Take { id, file: format!("t{id}.wav"), from: 0, length: 1000, at: 0, created: 0 });
+            track.takes.push(Take { id, file: format!("t{id}.wav"), from: 0, length: 1000, at: 0, created: 0, tuned: None });
         }
         track
     }
@@ -254,6 +281,21 @@ mod tests {
         assert!(track.choose(1, -500, 5000, &mut next));
         assert_eq!((track.clips[0].at, track.clips[0].from, track.clips[0].length), (0, 200, 800));
         assert!(!track.choose(1, 900, 950, &mut next));
+    }
+
+    #[test]
+    fn a_tuned_take_moves_with_the_recording_it_was_made_from() {
+        let (mut first, mut second, mut next) = (track(), Track::new(5, "y".into()), 10);
+        let plan = vec![Note { from: 0, to: 2, pitch: 6000, shift: 20, ..Note::default() }];
+        first.takes[1].tuned = Some(Tuned { of: 1, plan: plan.clone() });
+        assert_eq!(second.adopt(&first, 2, &mut next), Some(12));
+        assert_eq!(second.adopt(&first, 2, &mut next), Some(12));
+        assert_eq!(second.takes.iter().map(|take| (take.id, take.file.as_str())).collect::<Vec<_>>(), [(11, "t1.wav"), (12, "t2.wav")]);
+        assert_eq!(second.takes[1].tuned, Some(Tuned { of: 11, plan }));
+        // What an older version wrote says nothing about it, and what is written without it looks as before.
+        let old = serde_json::json!({"id": 1, "file": "t1.wav", "from": 0, "length": 1000, "at": 0, "created": 0});
+        assert_eq!(serde_json::from_value::<Take>(old.clone()).unwrap(), first.takes[0]);
+        assert_eq!(serde_json::to_value(&first.takes[0]).unwrap(), old);
     }
 
     #[test]

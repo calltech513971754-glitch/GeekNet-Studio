@@ -232,6 +232,48 @@ class Song(unittest.TestCase):
         live.close()
         self.client.until(lambda state: not talking(state), 1.5, "the end with the page")
 
+    def test_a_note_is_moved_and_the_recording_stays(self):
+        self.song(armed=0)
+        self.client.do("add_track", name="קול")
+        self.arm(0, [4])        # a tone of 440 Hz, which is the A of 6900
+        self.client.record(0, 1.5 / FASTER)
+        track = self.track()
+        first, audio = track["takes"][0], self.studio.data / "projects" / self.id / "audio"
+        recorded = (audio / first["file"]).read_bytes()
+        heard = self.client.get("voice", track=track["id"], take=first["id"])
+        self.assertEqual((heard["of"], heard["plan"], len(heard["notes"])), (first["id"], None, 1))
+        note = heard["notes"][0]
+        self.assertAlmostEqual(note[2], 6900, delta=2)
+        self.assertAlmostEqual(heard["curve"][50], 6900, delta=2)
+
+        def move(shift, take):
+            plan = [[*note[:5], shift, 0, 0]] if shift else []
+            made = self.client.post("voice", {"track": track["id"], "take": take, "plan": plan})["take"]
+            samples, _ = left_side(self.file(self.export()[0]))
+            part = samples[RATE // 4:RATE * 5 // 4]
+            rounds = sum(before < 0 <= after for before, after in zip(part, part[1:]))
+            self.assertAlmostEqual(rounds, 440 * 2 ** (shift / 1200), delta=1)
+            return made, [(other["id"], other.get("tuned")) for other in self.track()["takes"]], {clip["take"] for clip in self.track()["clips"]}
+
+        quarter, takes, used = move(50, first["id"])        # a quarter tone up
+        self.assertEqual((takes, used), ([(first["id"], None), (quarter, {"of": first["id"]})], {quarter}))
+        again = self.client.get("voice", track=track["id"], take=quarter)
+        self.assertEqual((again["of"], again["curve"], again["plan"][0][5]), (first["id"], heard["curve"], 50))
+        lower, takes, used = move(-200, quarter)            # from the recording, and not from what was made of it
+        self.assertEqual((takes, used), ([(first["id"], None), (lower, {"of": first["id"]})], {lower}))
+        self.client.do("undo")
+        self.assertEqual({clip["take"] for clip in self.track()["clips"]}, {quarter})
+        back, takes, used = move(0, quarter)
+        self.assertEqual((back, takes, used), (first["id"], [(first["id"], None)], {first["id"]}))
+        self.assertEqual((audio / first["file"]).read_bytes(), recorded)
+        # What is not used any more is gone when the song is opened again, and the recording never is.
+        self.client.do("shut")
+        self.client.do("open", id=self.id)
+        self.assertEqual([file.name for file in audio.iterdir()], [first["file"]])
+        for plan in ([[0, 5, 6900, 0, False, 5000, 0, 0]], [[5, 5, 6900, 0, False, 0, 0, 0]], [[0, 10 ** 6, 6900, 0, False, 1, 0, 0]], "x"):
+            with self.assertRaises(Refused):
+                self.client.post("voice", {"track": track["id"], "take": first["id"], "plan": plan})
+
     def test_a_loop_gives_a_take_for_every_round_and_a_part_can_be_chosen(self):
         self.song()
         self.client.do("desk", desk={**self.client.whole()["desk"], "around": [0, RATE], "looped": True, "count_in": 0})
@@ -498,8 +540,8 @@ class Strangers(unittest.TestCase):
 
     def test_nobody_comes_in_without_signing_in(self):
         nobody = Client(self.client.address)
-        paths = [("GET", path) for path in ("state", "projects", "users", "exports", "exports/x.wav", "activity", "me", "korg", "korg/0123456789ab", "korg/0123456789ab/zip", "wave?track=1&take=1", "live")]
-        paths += [("POST", path) for path in ("do", "users", "password", "korg", "rhythm", "import?name=x.wav", "korg-file?id=x&path=y", "korg-zip?name=x&model=")]
+        paths = [("GET", path) for path in ("state", "projects", "users", "exports", "exports/x.wav", "activity", "me", "korg", "korg/0123456789ab", "korg/0123456789ab/zip", "wave?track=1&take=1", "voice?track=1&take=1", "live")]
+        paths += [("POST", path) for path in ("do", "voice", "users", "password", "korg", "rhythm", "import?name=x.wav", "korg-file?id=x&path=y", "korg-zip?name=x&model=")]
         for method, path in paths:
             headers = {"Content-Type": "application/json"} if method == "POST" else {}
             if path == "live":
@@ -527,7 +569,8 @@ class Strangers(unittest.TestCase):
                     self.assertEqual(status, 200 if allowed else 403, (role, path, body, data[:100]))
         for body in ({"do": "discard", "id": self.song}, {"do": "card", "input": None, "output": "test", "buffer": 256}):
             self.assertEqual(self.people["engineer"].send("POST", "/api/do", json.dumps(body), {"Content-Type": "application/json"})[0], 403)
-        for path, body in (("pack", {"do": "make", "project": self.song, "password": PASSWORD}), ("pack", {"do": "open", "file": "x", "password": PASSWORD}), ("library", {"do": "remove", "id": "x"})):
+        self.assertEqual(self.people["musician"].send("GET", f"/api/voice?track={track['id']}&take=1")[0], 403)
+        for path, body in (("voice", {"track": track["id"], "take": 1, "plan": []}), ("pack", {"do": "make", "project": self.song, "password": PASSWORD}), ("pack", {"do": "open", "file": "x", "password": PASSWORD}), ("library", {"do": "remove", "id": "x"})):
             self.assertEqual(self.people["musician"].send("POST", f"/api/{path}", json.dumps(body), {"Content-Type": "application/json"})[0], 403, body)
         for path in ("unpack", "library-file?name=x.wav"):
             self.assertEqual(self.people["musician"].send("POST", f"/api/{path}", b"x", {"Content-Type": "application/octet-stream"})[0], 403, path)

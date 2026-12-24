@@ -41,6 +41,7 @@ pub struct App {
     pub studio: Shared,
     pub korg: Mutex<Korg>,
     pub library: Mutex<Library>,
+    pub voices: studio::Voices,
     pub users: Users,
     pub activity: Activity,
     pub tls: bool,
@@ -66,6 +67,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/levels", get(levels))
         .route("/api/exports/{file}", get(export))
         .route("/api/wave", get(wave))
+        .route("/api/voice", get(voice).post(retune))
         .route("/api/users", get(users).post(change_user))
         .route("/api/activity", get(activity))
         .route("/api/health", get(health))
@@ -615,6 +617,44 @@ async fn wave(State(app): State<Arc<App>>, headers: HeaderMap, Query(asked): Que
     let (path, take) = lock(&app.studio).take(asked.track, asked.take).map_err(wrong)?;
     let shape = work(move || crate::wav::shape(&path, take.from as u64, take.length as u64).map_err(|_| "file_missing")).await?;
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], shape).into_response())
+}
+
+/// What was sung in a take: the pitch for every hundredth of a second, the notes, and how they were moved before.
+async fn voice(State(app): State<Arc<App>>, headers: HeaderMap, Query(asked): Query<Wave>) -> Reply {
+    signed_in(&app, &headers, Role::Engineer)?;
+    let here = Arc::new(());
+    let alive = Arc::downgrade(&here);
+    let job = work(move || {
+        let heard = studio::hear(&app.studio, &app.voices, asked.track, asked.take, &alive)?;
+        let curve: Vec<i32> = heard.voice.curve.iter().map(|pitch| pitch.round() as i32).collect();
+        Ok(json!({"of": heard.take.id, "curve": curve, "notes": heard.voice.notes, "plan": heard.plan}))
+    });
+    patiently(Duration::from_secs(4), async move {
+        let _here = here;
+        job.await
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Retune {
+    track: u32,
+    take: u32,
+    plan: Vec<crate::tune::Note>,
+}
+
+async fn retune(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Reply {
+    signed_in(&app, &headers, Role::Engineer)?;
+    let asked: Retune = read(&body)?;
+    let here = Arc::new(());
+    let alive = Arc::downgrade(&here);
+    let job = work(move || Ok(json!({"take": studio::retune(&app.studio, &app.voices, asked.track, asked.take, asked.plan, &alive)?})));
+    patiently(Duration::from_secs(4), async move {
+        let _here = here;
+        job.await
+    })
+    .await
 }
 
 /// A project of many hours is larger than any other file that comes in.

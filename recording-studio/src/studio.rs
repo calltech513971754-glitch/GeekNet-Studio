@@ -10,11 +10,12 @@ use crate::disk::{now, private_folder, random, read_json, read_or_aside, write_j
 use crate::engine::{Ask, Keys, Line, Phones, Reel, Route, Song, Touch};
 use crate::files;
 use crate::midi;
-use crate::model::{Clip, MAX_TRACKS, Master, OWN, Project, RATES, STAGES, Strip, Take, Track, new_id};
+use crate::model::{Clip, MAX_TRACKS, Master, OWN, Project, RATES, STAGES, Strip, Take, Track, Tuned, new_id};
 use crate::pack;
 use crate::tape::pieces;
+use crate::tune::{self, Note, Voice};
 use crate::users::Role;
-use crate::wav::{Reader, repair};
+use crate::wav::{Reader, Writer, repair};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
@@ -29,6 +30,8 @@ pub type Answer<T> = Result<T, &'static str>;
 
 const UNDO: usize = 200;
 const LEAST_DISK: u64 = 500 << 20;
+/// How the files of takes with moved notes begin.
+const TUNED: &str = "tune-";
 
 // ---------------------------------------------------------------- what is kept
 
@@ -306,6 +309,38 @@ fn sweep(folder: &Path, age: Duration) {
     }
 }
 
+/// A project as the pages see it. How the notes of a take were moved is long, and only asked for when somebody opens it.
+fn shown(project: &Project) -> Value {
+    let mut shown = json!(project);
+    let tracks = shown["tracks"].as_array_mut().into_iter().flatten();
+    for take in tracks.filter_map(|track| track["takes"].as_array_mut()).flatten() {
+        if let Some(tuned) = take.get_mut("tuned") {
+            *tuned = json!({"of": tuned["of"]});
+        }
+    }
+    shown
+}
+
+/// Removes tuned takes that nothing in the project or in its kept versions uses. They are made again from the
+/// recording and the plan. A recording itself is never removed.
+fn tidy(folder: &Path, project: &Project) {
+    let mut used: Vec<String> = vec![];
+    let mut add = |project: &Project| used.extend(project.tracks.iter().flat_map(|track| &track.takes).map(|take| take.file.clone()));
+    add(project);
+    for entry in std::fs::read_dir(folder.join("versions")).into_iter().flatten().flatten() {
+        match read_json::<Project>(&entry.path()) {
+            Ok(Some(project)) => add(&project),
+            _ => return, // nobody knows what it needs
+        }
+    }
+    for entry in std::fs::read_dir(folder.join("audio")).into_iter().flatten().flatten() {
+        let name = entry.file_name().into_string().unwrap_or_default();
+        if name.starts_with(TUNED) && !used.contains(&name) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 pub fn load_project(folder: &Path) -> Answer<Project> {
     let project: Project = read_json(&folder.join("project.json")).map_err(|_| "damaged")?.ok_or("not_found")?;
     if project.valid() { Ok(project) } else { Err("damaged") }
@@ -338,7 +373,7 @@ fn take_in(project: &mut Project, journal: &Journal, frames: &[u64]) -> usize {
             // The first one also keeps the moment before play, because nothing that was recorded is thrown away.
             let from = if number == 0 { 0 } else { start - ahead };
             let extra = start - ahead - from;
-            let take = Take { id: new_id(&mut next), file: file.clone(), from, length: length + extra, at: route.place(start).0 - extra, created: journal.started };
+            let take = Take { id: new_id(&mut next), file: file.clone(), from, length: length + extra, at: route.place(start).0 - extra, created: journal.started, tuned: None };
             // Of several rounds, the last one that was sung more or less to its end is heard.
             if best.is_none() || length * 2 > (*whole).min(1 << 40) {
                 best = Some(take.id);
@@ -412,7 +447,7 @@ impl Studio {
         let mut state = json!({"version": self.version, "now": self.now, "computer": self.computer, "recording": self.busy(), "exports": self.exports, "packing": self.packing});
         if seen != self.version {
             let current = self.current.as_ref().map(|current| {
-                json!({"id": current.id, "project": current.project, "length": current.project.length(), "undo": current.undo.len(), "redo": current.redo.len()})
+                json!({"id": current.id, "project": shown(&current.project), "length": current.project.length(), "undo": current.undo.len(), "redo": current.redo.len()})
             });
             state["whole"] = json!({"current": current, "desk": self.desk, "cards": self.cards, "card": self.card, "wanted": {"input": self.settings.input, "output": self.settings.output, "buffer": self.settings.buffer}, "presets": self.settings.presets, "keys": self.settings.keys, "wires": self.settings.wires, "phones": self.settings.phones, "styles": self.settings.styles, "midi": self.midi, "korg": self.korg, "notes": self.notes});
         }
@@ -946,16 +981,8 @@ impl Studio {
                 let place = project.tracks[from].clips.iter().position(|other| other.id == clip).ok_or("no_clip")?;
                 let mut clip = project.tracks[from].clips.remove(place);
                 if from != to {
-                    let take = project.tracks[from].take(clip.take).ok_or("not_found")?.clone();
-                    let same = project.tracks[to].takes.iter().find(|other| (&other.file, other.from, other.length) == (&take.file, take.from, take.length)).map(|other| other.id);
-                    clip.take = match same {
-                        Some(id) => id,
-                        None => {
-                            let id = new_id(&mut next);
-                            project.tracks[to].takes.push(Take { id, ..take });
-                            id
-                        }
-                    };
+                    let source = project.tracks[from].clone();
+                    clip.take = project.tracks[to].adopt(&source, clip.take, &mut next).ok_or("not_found")?;
                 }
                 clip.at = at.max(0);
                 let target = &mut project.tracks[to];
@@ -1160,6 +1187,7 @@ impl Studio {
         let folder = self.folder.join("projects").join(id);
         let project = load_project(&folder)?;
         let rate = project.rate;
+        tidy(&folder, &project);
         self.current = Some(Current { id: id.into(), folder, project, undo: vec![], redo: vec![], last: None, dirty: false });
         self.desk = Desk { click: self.desk.click, click_volume: self.desk.click_volume, count_in: self.desk.count_in, ..Desk::default() };
         self.version += 1;
@@ -1404,7 +1432,7 @@ pub fn import(studio: &Shared, source: std::fs::File, extension: &str, name: &st
                 }
             };
             let (take, at) = (new_id(&mut next), at.clamp(0, 1 << 40));
-            project.tracks[index].takes.push(Take { id: take, file, from: 0, length: frames as i64, at, created: now() });
+            project.tracks[index].takes.push(Take { id: take, file, from: 0, length: frames as i64, at, created: now(), tuned: None });
             project.tracks[index].choose(take, at, i64::MAX, &mut next);
             project.next = next;
             Ok(())
@@ -1418,6 +1446,141 @@ pub fn import(studio: &Shared, source: std::fs::File, extension: &str, name: &st
 
 /// Whoever asked is still there. When the page is closed, its connection ends and so does the work.
 pub type Alive = std::sync::Weak<()>;
+
+/// A take as it is listened to. Around it there is silence, also when its file goes on.
+struct Sung {
+    reader: Reader,
+    from: i64,
+    length: i64,
+}
+
+impl tune::Sound for Sung {
+    fn frames(&self) -> i64 {
+        self.length
+    }
+
+    fn read(&mut self, from: i64, left: &mut [f32], right: &mut [f32]) -> std::io::Result<()> {
+        left.fill(0.0);
+        right.fill(0.0);
+        let (start, end) = (from.clamp(0, self.length), (from + left.len() as i64).clamp(0, self.length));
+        if start < end {
+            let place = (start - from) as usize..(end - from) as usize;
+            self.reader.read((self.from + start) as u64, &mut left[place.clone()], &mut right[place])?;
+        }
+        Ok(())
+    }
+}
+
+/// A recording, as the notes that were sung in it.
+pub struct Heard {
+    pub take: Take, // the recording itself, also when the take that was asked for was made from it
+    pub plan: Option<Vec<Note>>, // and how it was made
+    pub voice: Arc<Voice>,
+    path: PathBuf,
+}
+
+/// What was heard in the last few recordings. The page asks first, and what it then wants needs the same again.
+#[derive(Default)]
+pub struct Voices(Mutex<VecDeque<(PathBuf, i64, i64, Arc<Voice>)>>);
+
+fn sung(path: &Path, take: &Take) -> std::io::Result<Sung> {
+    Ok(Sung { reader: Reader::open(path)?, from: take.from, length: take.length })
+}
+
+/// Ends the work when nobody waits for it any more.
+fn going(alive: &Alive) -> impl FnMut(f32) -> std::io::Result<()> + '_ {
+    |_| if alive.strong_count() > 0 { Ok(()) } else { Err(std::io::ErrorKind::Interrupted.into()) }
+}
+
+/// Listens to a take and finds its notes.
+pub fn hear(studio: &Shared, voices: &Voices, track: u32, take: u32, alive: &Alive) -> Answer<Heard> {
+    let (path, take, plan) = {
+        let studio = lock(studio);
+        let (path, take) = studio.take(track, take)?;
+        match take.tuned.as_ref().and_then(|tuned| Some((studio.take(track, tuned.of).ok()?, tuned.plan.clone()))) {
+            Some(((path, original), plan)) => (path, original, Some(plan)),
+            None => (path, take, None),
+        }
+    };
+    // One after the other: whoever asks for the same a moment later gets it at once.
+    let mut known = voices.0.lock().unwrap_or_else(|broken| broken.into_inner());
+    let found = known.iter().find(|(file, from, length, _)| (file, *from, *length) == (&path, take.from, take.length)).map(|(.., voice)| voice.clone());
+    let voice = match found {
+        Some(voice) => voice,
+        None => {
+            let mut sound = sung(&path, &take).map_err(|_| "file_missing")?;
+            let rate = sound.reader.rate;
+            if take.length / rate as i64 > tune::LONGEST {
+                return Err("too_long");
+            }
+            let voice = Arc::new(tune::listen(&mut sound, rate, &mut going(alive)).map_err(|_| "disk")?);
+            known.push_front((path.clone(), take.from, take.length, voice.clone()));
+            known.truncate(4);
+            voice
+        }
+    };
+    Ok(Heard { take, plan, voice, path })
+}
+
+/// Makes a take from a recording with its notes moved, and lets it be heard wherever the other take was. The
+/// recording stays as it is. A plan that moves nothing brings it back.
+pub fn retune(studio: &Shared, voices: &Voices, track: u32, take: u32, plan: Vec<Note>, alive: &Alive) -> Answer<u32> {
+    let heard = hear(studio, voices, track, take, alive)?;
+    let source = &heard.take;
+    if !tune::sound_plan(&plan, heard.voice.curve.len() as i64) {
+        return Err("bad_request");
+    }
+    let id = {
+        let studio = lock(studio);
+        if studio.busy() {
+            return Err("recording");
+        }
+        studio.current.as_ref().map(|current| current.id.clone()).ok_or("no_project")?
+    };
+    let changes = plan.iter().any(|note| (note.shift, note.steady, note.moved) != (0, 0, 0));
+    let file = format!("{TUNED}{}.wav", random(8));
+    let target = heard.path.with_file_name(&file);
+    let make = || -> std::io::Result<()> {
+        let mut sound = sung(&heard.path, source)?;
+        let (channels, rate) = (sound.reader.channels, sound.reader.rate);
+        let (mut writer, mut both) = (Writer::create(&target, channels as u16, rate)?, vec![]);
+        tune::change(&mut sound, rate, &heard.voice, &plan, &mut going(alive), &mut |left, right| {
+            both.clear();
+            left.iter().zip(right).for_each(|(left, right)| both.extend_from_slice(&[*left, *right][..channels]));
+            writer.write(&both)
+        })?;
+        writer.finish()?;
+        Ok(())
+    };
+    let made = if changes { make().map_err(|_| "disk") } else { Ok(()) };
+    let result = made.and_then(|_| {
+        let mut studio = lock(studio);
+        if studio.current.as_ref().is_none_or(|current| current.id != id) {
+            return Err("no_project");
+        }
+        let mut made = source.id;
+        studio.cut(|project| {
+            let mut next = project.next;
+            let track = project.track(track).ok_or("not_found")?;
+            if changes {
+                made = new_id(&mut next);
+                track.takes.push(Take { id: made, file: file.clone(), from: 0, created: now(), tuned: Some(Tuned { of: source.id, plan: plan.clone() }), ..source.clone() });
+            }
+            track.clips.iter_mut().filter(|clip| clip.take == take).for_each(|clip| clip.take = made);
+            // What it was before this is not worth a place in the list: undo brings it back.
+            if ![source.id, made].contains(&take) && track.takes.iter().all(|other| other.tuned.as_ref().is_none_or(|tuned| tuned.of != take)) {
+                track.takes.retain(|other| other.id != take);
+            }
+            project.next = next;
+            Ok(())
+        })?;
+        Ok(made)
+    });
+    if result.is_err() && changes {
+        let _ = std::fs::remove_file(&target);
+    }
+    result
+}
 
 /// Says how far the work on a project's file is. A recording goes first: when one starts, this ends.
 fn packing<'a>(studio: &'a Shared, alive: &'a Alive) -> impl Fn(f32) -> Answer<()> + 'a {
