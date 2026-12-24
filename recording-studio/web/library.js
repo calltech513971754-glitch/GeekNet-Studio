@@ -65,13 +65,14 @@ function libraryRow(item, may) {
   const brief = [wordOr("kind", about.kind), about.category && t(`category_${about.category}`), about.tempo && ltr(`${about.tempo} BPM`), about.maqam && t(`scale_${about.maqam}`)].filter(Boolean).flatMap((it, index) => index ? [" · ", it] : [it]);
   return h("tr", { className: heard ? "now" : "" },
     h("td", {}, sound && small(heard ? "stop" : "play", t(heard ? "library_stop" : "library_play", about.name), () => hear(item), "small")),
-    h("td", { className: "name" }, h("b", {}, h("bdi", {}, about.name)), h("span", { className: "muted" }, ltr([item.kind.toUpperCase(), item.seconds && duration(item.seconds)].filter(Boolean).join(" · "))), about.note && h("span", { className: "muted" }, h("bdi", {}, about.note)), h("span", { className: "brief" }, brief)),
+    h("td", { className: "name" }, h("b", {}, h("bdi", {}, about.name)), h("span", { className: "muted" }, ltr([item.kind.toUpperCase(), item.seconds && duration(item.seconds)].filter(Boolean).join(" · ")), item.marks?.pitch && [" · ", h("bdi", {}, keyName(Math.round(item.marks.pitch / 100)))], item.marks?.around && [" · ", t("sample_round")]), about.note && h("span", { className: "muted" }, h("bdi", {}, about.note)), h("span", { className: "brief" }, brief)),
     h("td", {}, wordOr("kind", about.kind)), h("td", {}, wordOr("category", about.category)), h("td", {}, ltr(about.tempo ?? "—")), h("td", {}, wordOr("scale", about.maqam)), h("td", {}, about.model ? ltr(modelName(about.model)) : "—"),
     h("td", {}, wordOr("license", about.license), about.source && h("span", { className: "muted" }, h("bdi", {}, about.source))), h("td", { className: "size" }, size(item.size)), h("td", {}, date(item.added)),
     h("td", {}, h("div", { className: "row-actions" },
       sound && whole.current && small("plus", t("library_use", about.name), () => useItem(item), "small", { disabled: recording }),
       ["mid", "midi"].includes(item.kind) && small("drum", t("library_rhythm"), () => openRhythm(item), "small"),
       h("a", { className: "button small only", href: `/api/library/${item.id}`, download: item.file, title: t("download"), "aria-label": `${t("download")}: ${about.name}` }, icon("download")),
+      may && sound && small("studio", t("sample_open", about.name), () => openSample(item), "small"),
       may && small("edit", t("library_edit"), () => editItem(item), "small quiet"),
       may && small("remove", t("library_remove"), () => confirmed(t("library_remove_question", about.name), t("library_remove_help"), t("library_remove"), async () => { try { await libraryDo("remove", { id: item.id }); } catch (error) { toast(error.message); } readLibrary(); }), "small quiet"))));
 }

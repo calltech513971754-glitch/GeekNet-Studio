@@ -599,7 +599,12 @@ function clipPanel() {
       number(t("fade_in"), inSeconds(clip.fade_in), (value) => act("fade", { track: track.id, clip: clip.id, fade_in: inFrames(value), fade_out: clip.fade_out })),
       number(t("fade_out"), inSeconds(clip.fade_out), (value) => act("fade", { track: track.id, clip: clip.id, fade_in: clip.fade_in, fade_out: inFrames(value) })))),
     h("section", {}, h("h3", {}, t("clip_do")), h("div", { className: "actions" }, button(t("split"), splitHere, "small", { symbol: "split", disabled: off }), button(t("clip_remove"), removeClip, "small", { symbol: "remove", disabled: off }),
-      button(t("clip_mark"), () => act("desk", { desk: { ...whole.desk, around: [clip.at, clip.at + clip.length] } }), "small", { symbol: "punch", disabled: recording })), h("p", { className: "muted" }, t("clip_safe"))));
+      button(t("clip_mark"), () => act("desk", { desk: { ...whole.desk, around: [clip.at, clip.at + clip.length] } }), "small", { symbol: "punch", disabled: recording }),
+      is("engineer") && button(t("clip_keep"), keepClip, "small", { symbol: "library" })), h("p", { className: "muted" }, t("clip_safe"))));
+}
+/** A piece of the song becomes a sound of the library, to make a sample or a loop of it. */
+async function keepClip() {
+  try { toast(t("sample_kept", (await ask("library", { do: "clip", track: chosen.track, clip: chosen.clip })).about.name)); } catch (error) { toast(error.message); }
 }
 async function splitHere() {
   const track = chosenTrack();

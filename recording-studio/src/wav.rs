@@ -1,6 +1,7 @@
 //! Recordings as WAV, 24 bits. The header is brought up to date while recording, so a file stays whole
 //! when the power goes out, except for the last second.
 
+use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -17,7 +18,11 @@ pub struct Writer {
 }
 
 fn header(channels: u16, rate: u32, frames: u64) -> [u8; HEADER as usize] {
-    let (frame, mut head) = (channels as u32 * 3, [0; HEADER as usize]);
+    head(channels, rate, frames, 24)
+}
+
+fn head(channels: u16, rate: u32, frames: u64, bits: u16) -> [u8; HEADER as usize] {
+    let (frame, mut head) = ((channels * bits / 8) as u32, [0; HEADER as usize]);
     let bytes = (frames * frame as u64) as u32;
     head[0..4].copy_from_slice(b"RIFF");
     head[4..8].copy_from_slice(&(bytes + bytes % 2 + 36).to_le_bytes());
@@ -28,7 +33,7 @@ fn header(channels: u16, rate: u32, frames: u64) -> [u8; HEADER as usize] {
     head[24..28].copy_from_slice(&rate.to_le_bytes());
     head[28..32].copy_from_slice(&(rate * frame).to_le_bytes());
     head[32..34].copy_from_slice(&(frame as u16).to_le_bytes());
-    head[34..36].copy_from_slice(&24u16.to_le_bytes());
+    head[34..36].copy_from_slice(&bits.to_le_bytes());
     head[36..40].copy_from_slice(b"data");
     head[40..44].copy_from_slice(&bytes.to_le_bytes());
     head
@@ -43,6 +48,10 @@ impl Writer {
         let mut file = BufWriter::with_capacity(1 << 17, OpenOptions::new().write(true).create_new(true).open(path)?);
         file.write_all(&header(channels, rate, 0))?;
         Ok(Writer { file, channels, rate, frames: 0 })
+    }
+
+    pub fn channels(&self) -> usize {
+        self.channels as usize
     }
 
     pub fn full(&self) -> bool {
@@ -127,6 +136,97 @@ impl Reader {
     }
 }
 
+// ---------------------------------------------------------------- what samplers want to know
+
+/// What a file says about its pitch, in cents (6000 is middle C), and about the part of it that goes round for as long
+/// as a key is held: from the first frame up to the second one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Marks {
+    pub pitch: Option<i32>,
+    pub around: Option<(u64, u64)>,
+}
+
+/// As the chunk that samplers read. It names the key below, and how far above it the sound is. A file has to name one, so
+/// where nothing is known it is middle C, and the word for the kind of sampler says that it was not meant.
+fn sampler(rate: u32, marks: &Marks) -> Vec<u8> {
+    let pitch = marks.pitch.unwrap_or(6000).clamp(0, 12_799) as u32;
+    let mut words = vec![0, marks.pitch.is_none() as u32, 1_000_000_000 / rate, pitch / 100, (pitch % 100 * 42_949_673).min(u32::MAX), 0, 0, marks.around.is_some() as u32, 0];
+    if let Some((from, to)) = marks.around {
+        words.extend([0, 0, from as u32, to as u32 - 1, 0, 0]);
+    }
+    [&b"smpl"[..], &(words.len() as u32 * 4).to_le_bytes()].into_iter().flatten().copied().chain(words.iter().flat_map(|word| word.to_le_bytes())).collect()
+}
+
+/// A whole WAV file, of one side or two, with 16 or 24 bits.
+pub fn file(sides: &[Vec<f32>], rate: u32, bits: u16, marks: &Marks) -> Vec<u8> {
+    let frames = sides[0].len();
+    let mut data = Vec::with_capacity(HEADER as usize + frames * sides.len() * bits as usize / 8 + 70);
+    data.extend(head(sides.len() as u16, rate, frames as u64, bits));
+    let mut dither = Dither::default();
+    for index in 0..frames {
+        for side in sides {
+            if bits == 16 {
+                data.extend(dither.to_16(side[index]).to_le_bytes());
+            } else {
+                data.extend(&to_24(side[index]).to_le_bytes()[..3]);
+            }
+        }
+    }
+    if data.len() % 2 == 1 {
+        data.push(0);
+    }
+    if *marks != Marks::default() {
+        data.extend(sampler(rate, marks));
+    }
+    let size = data.len() as u32 - 8;
+    data[4..8].copy_from_slice(&size.to_le_bytes());
+    data
+}
+
+/// Fewer bits, with a little noise instead of a rattle in what fades out. The same sound gives the same file.
+#[derive(Default)]
+pub struct Dither(u32);
+
+impl Dither {
+    pub fn to_16(&mut self, sample: f32) -> i16 {
+        if sample == 0.0 {
+            return 0; // silence stays silent
+        }
+        let mut roll = || {
+            self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (self.0 >> 16) as f32 / 65536.0
+        };
+        (sample * 32768.0 + roll() - roll()).round().clamp(-32768.0, 32767.0) as i16
+    }
+}
+
+/// Finds what a WAV file of any program says about its pitch and its round.
+pub fn marks(path: &Path) -> io::Result<Marks> {
+    let (mut file, mut head) = (File::open(path)?, [0; 12]);
+    file.read_exact(&mut head)?;
+    if &head[..4] != b"RIFF" || &head[8..] != b"WAVE" {
+        return Ok(Marks::default());
+    }
+    let mut name = [0; 8];
+    while file.read_exact(&mut name).is_ok() {
+        let size = u32::from_le_bytes(name[4..].try_into().unwrap());
+        if &name[..4] != b"smpl" {
+            file.seek(SeekFrom::Current(size as i64 + size as i64 % 2))?;
+            continue;
+        }
+        let mut data = vec![0; size.min(60) as usize];
+        file.read_exact(&mut data)?;
+        let word = |index: usize| data.get(index * 4..index * 4 + 4).map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()));
+        let known = (word(0), word(1)) != (Some(0), Some(1));
+        let pitch = word(3).zip(word(4)).filter(|(key, _)| known && *key < 128).map(|(key, more)| key as i32 * 100 + (more as f64 / 42_949_672.96).round() as i32);
+        // Going to and fro, or backwards, is not known here.
+        let around = (word(7).unwrap_or(0) > 0 && word(10) == Some(0)).then(|| word(11).zip(word(12))).flatten().map(|(from, to)| (from as u64, to as u64 + 1)).filter(|(from, to)| from < to);
+        return Ok(Marks { pitch, around });
+    }
+    Ok(Marks::default())
+}
+
 /// The lowest and the highest point of every hundredth of a second, as bytes, to draw a recording.
 pub fn shape(path: &Path, from: u64, length: u64) -> io::Result<Vec<u8>> {
     let mut reader = Reader::open(path)?;
@@ -164,6 +264,20 @@ pub fn repair(path: &Path) -> io::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_says_where_it_goes_round() {
+        let path = std::env::temp_dir().join(format!("geeknet-marks-{}.wav", std::process::id()));
+        let sides = [vec![0.25; 1001], vec![-0.5; 1001]];
+        for (marks, bits) in [(Marks { pitch: Some(6035), around: Some((200, 1000)) }, 24), (Marks { pitch: Some(5999), around: None }, 16), (Marks { pitch: None, around: Some((0, 1001)) }, 16), (Marks::default(), 24)] {
+            std::fs::write(&path, file(&sides, 44100, bits, &marks)).unwrap();
+            assert_eq!(super::marks(&path).unwrap(), marks);
+            let sound = crate::files::load(File::open(&path).unwrap(), "wav", 48000, 1).unwrap();
+            assert_eq!((sound.rate, sound.sides.len(), sound.frames()), (44100, 2, 1001));
+            assert!(sound.sides.iter().zip([0.25, -0.5]).all(|(side, level)| side.iter().all(|sample| (sample - level).abs() < 1.0 / 16000.0)));
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn every_24_bit_value_survives() {

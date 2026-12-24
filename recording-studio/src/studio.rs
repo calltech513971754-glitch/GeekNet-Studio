@@ -7,12 +7,13 @@
 use crate::band::Style;
 use crate::card::{self, Found};
 use crate::disk::{now, private_folder, random, read_json, read_or_aside, write_json};
+use crate::dsp::BLOCK;
 use crate::engine::{Ask, Keys, Line, Phones, Reel, Route, Song, Touch};
 use crate::files;
 use crate::midi;
 use crate::model::{Clip, MAX_TRACKS, Master, OWN, Project, RATES, STAGES, Strip, Take, Track, Tuned, new_id};
 use crate::pack;
-use crate::tape::pieces;
+use crate::tape::{Tape, pieces};
 use crate::tune::{self, Note, Voice, Wishes};
 use crate::users::Role;
 use crate::wav::{Reader, Writer, repair};
@@ -1442,6 +1443,31 @@ pub fn import(studio: &Shared, source: std::fs::File, extension: &str, name: &st
         let _ = std::fs::remove_file(&target);
     }
     result
+}
+
+/// A clip as a file for the library: as it is heard, without what the mixer does to it. Gives back what its track is called.
+pub fn clip(studio: &Shared, track: u32, clip: u32, target: &Path) -> Answer<String> {
+    let (piece, rate, name) = {
+        let studio = lock(studio);
+        let current = studio.current.as_ref().ok_or("no_project")?;
+        let track = current.project.tracks.iter().find(|other| other.id == track).ok_or("not_found")?;
+        let only = Track { clips: track.clips.iter().filter(|other| other.id == clip).cloned().collect(), ..track.clone() };
+        (pieces(&only, &current.audio()).pop().ok_or("not_found")?, current.project.rate, track.name.clone())
+    };
+    let channels = Reader::open(Path::new(&piece.path)).map_err(|_| "file_missing")?.channels;
+    let (first, length) = (piece.at, piece.length);
+    let (mut tape, mut writer) = (Tape::new(&[piece], rate), Writer::create(target, channels as u16, rate).map_err(|_| "disk")?);
+    let (mut left, mut right, mut both) = ([0.0; BLOCK], [0.0; BLOCK], vec![]);
+    for at in (0..length).step_by(BLOCK) {
+        tape.read(first + at, &mut left, &mut right);
+        both.clear();
+        for index in 0..(length - at).min(BLOCK as i64) as usize {
+            both.extend(&[left[index], right[index]][..channels]);
+        }
+        writer.write(&both).map_err(|_| "disk_full")?;
+    }
+    writer.finish().map_err(|_| "disk_full")?;
+    if tape.missing { Err("file_missing") } else { Ok(name) }
 }
 
 /// Whoever asked is still there. When the page is closed, its connection ends and so does the work.

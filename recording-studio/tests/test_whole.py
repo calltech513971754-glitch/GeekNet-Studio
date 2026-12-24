@@ -276,7 +276,7 @@ class Song(unittest.TestCase):
             with self.assertRaises(Refused):
                 self.client.post("voice", {"track": track["id"], "plans": [[first["id"], plan]], "how": {**how, **more}})
         # Two takes, each for a part of the song: they are corrected together, and one step back brings both back.
-        self.client.record(0, 1.5 / FASTER)
+        self.client.record(0, 2.5 / FASTER)     # longer than the first one, so that nothing of it is left at the end
         second = self.track()["takes"][1]
         self.client.do("choose", track=track["id"], take=first["id"], start=0, end=RATE // 2)
         both = [clip["take"] for clip in self.track()["clips"]]
@@ -555,8 +555,8 @@ class Strangers(unittest.TestCase):
 
     def test_nobody_comes_in_without_signing_in(self):
         nobody = Client(self.client.address)
-        paths = [("GET", path) for path in ("state", "projects", "users", "exports", "exports/x.wav", "activity", "me", "korg", "korg/0123456789ab", "korg/0123456789ab/zip", "wave?track=1&take=1", "voice?track=1&take=1", "live")]
-        paths += [("POST", path) for path in ("do", "voice", "users", "password", "korg", "rhythm", "import?name=x.wav", "korg-file?id=x&path=y", "korg-zip?name=x&model=")]
+        paths = [("GET", path) for path in ("state", "projects", "users", "exports", "exports/x.wav", "activity", "me", "korg", "korg/0123456789ab", "korg/0123456789ab/zip", "wave?track=1&take=1", "voice?track=1&take=1", "library", "library/0123456789ab", "sample/0123456789ab", "live")]
+        paths += [("POST", path) for path in ("do", "voice", "users", "password", "korg", "rhythm", "library", "sample/0123456789ab", "library-file?name=x.wav", "import?name=x.wav", "korg-file?id=x&path=y", "korg-zip?name=x&model=")]
         for method, path in paths:
             headers = {"Content-Type": "application/json"} if method == "POST" else {}
             if path == "live":
@@ -584,8 +584,9 @@ class Strangers(unittest.TestCase):
                     self.assertEqual(status, 200 if allowed else 403, (role, path, body, data[:100]))
         for body in ({"do": "discard", "id": self.song}, {"do": "card", "input": None, "output": "test", "buffer": 256}):
             self.assertEqual(self.people["engineer"].send("POST", "/api/do", json.dumps(body), {"Content-Type": "application/json"})[0], 403)
-        self.assertEqual(self.people["musician"].send("GET", f"/api/voice?track={track['id']}&take=1")[0], 403)
-        for path, body in (("voice", {"track": track["id"], "plans": [], "how": {}}), ("pack", {"do": "make", "project": self.song, "password": PASSWORD}), ("pack", {"do": "open", "file": "x", "password": PASSWORD}), ("library", {"do": "remove", "id": "x"})):
+        for path in (f"voice?track={track['id']}&take=1", "sample/0123456789ab"):
+            self.assertEqual(self.people["musician"].send("GET", f"/api/{path}")[0], 403, path)
+        for path, body in (("voice", {"track": track["id"], "plans": [], "how": {}}), ("pack", {"do": "make", "project": self.song, "password": PASSWORD}), ("pack", {"do": "open", "file": "x", "password": PASSWORD}), ("library", {"do": "remove", "id": "x"}), ("library", {"do": "clip", "track": 1, "clip": 1}), ("sample/0123456789ab", {"do": "pitch", "shape": {}})):
             self.assertEqual(self.people["musician"].send("POST", f"/api/{path}", json.dumps(body), {"Content-Type": "application/json"})[0], 403, body)
         for path in ("unpack", "library-file?name=x.wav"):
             self.assertEqual(self.people["musician"].send("POST", f"/api/{path}", b"x", {"Content-Type": "application/octet-stream"})[0], 403, path)

@@ -1,6 +1,6 @@
 //! Files that come in, such as a backing track, and songs that go out.
 
-use crate::dsp::{BLOCK, Mixer, QUIET};
+use crate::dsp::{BLOCK, Between, Mixer, QUIET, product};
 use crate::model::{Project, Strip};
 use crate::tape::{Tape, pieces};
 use crate::wav::Writer;
@@ -20,47 +20,33 @@ use symphonia::core::probe::Hint;
 
 const MAX_SECONDS: u64 = 4 * 3600;
 
-/// Changes the sample rate, with a filter of 64 samples around each point.
+/// Changes the sample rate, with a filter of 64 samples around each point, or more when it goes down.
 pub struct Resampler {
     step: f64,
     at: f64,
-    kernel: Vec<f32>,
+    between: Between,
+    weights: Vec<f32>,
     waiting: [Vec<f32>; 2],
 }
-
-const WIDTH: usize = 32;
-const PHASES: usize = 512;
 
 impl Resampler {
     pub fn new(from: u32, to: u32) -> Self {
         let step = from as f64 / to as f64;
         // Cuts just below the lower one of the two rates.
-        let edge = (1.0 / step).min(1.0) * 0.96;
-        let mut kernel = Vec::with_capacity((PHASES + 1) * WIDTH * 2);
-        for phase in 0..=PHASES {
-            for tap in 0..WIDTH * 2 {
-                let x = tap as f64 - (WIDTH as f64 - 1.0) - phase as f64 / PHASES as f64;
-                let sinc = if x.abs() < 1e-9 { edge } else { (std::f64::consts::PI * x * edge).sin() / (std::f64::consts::PI * x) };
-                let part = (x / WIDTH as f64).clamp(-1.0, 1.0);
-                let window = 0.42 + 0.5 * (std::f64::consts::PI * part).cos() + 0.08 * (std::f64::consts::TAU * part).cos();
-                kernel.push((sinc * window) as f32);
-            }
-        }
+        let between = Between::new((32.0 * step.max(1.0)).ceil() as usize, (1.0 / step).min(1.0) * 0.96);
         // Half a filter of silence first, so that the first sample stays first.
-        Resampler { step, at: 0.0, kernel, waiting: [0, 1].map(|_| vec![0.0; WIDTH - 1]) }
+        Resampler { step, at: 0.0, weights: vec![0.0; between.side * 2], waiting: [0, 1].map(|_| vec![0.0; between.side - 1]), between }
     }
 
     pub fn run(&mut self, input: [&[f32]; 2], output: &mut [Vec<f32>; 2]) {
         for side in 0..2 {
             self.waiting[side].extend_from_slice(input[side]);
         }
-        while self.at as usize + WIDTH * 2 <= self.waiting[0].len() {
-            let (whole, part) = (self.at as usize, self.at.fract() * PHASES as f64);
-            let (phase, blend) = (part as usize, part.fract() as f32);
-            let (one, two) = (&self.kernel[phase * WIDTH * 2..][..WIDTH * 2], &self.kernel[(phase + 1) * WIDTH * 2..][..WIDTH * 2]);
+        let length = self.weights.len();
+        while self.at as usize + length <= self.waiting[0].len() {
+            self.between.weights(self.at.fract(), &mut self.weights);
             for side in 0..2 {
-                let around = &self.waiting[side][whole..whole + WIDTH * 2];
-                output[side].push(around.iter().zip(one).zip(two).map(|((sample, a), b)| sample * (a + (b - a) * blend)).sum());
+                output[side].push(product(&self.waiting[side][self.at as usize..][..length], &self.weights));
             }
             self.at += self.step;
         }
@@ -69,6 +55,12 @@ impl Resampler {
         for side in &mut self.waiting {
             side.drain(..done.min(side.len()));
         }
+    }
+
+    /// The last piece, which waited for what comes after it.
+    pub fn finish(&mut self, output: &mut [Vec<f32>; 2]) {
+        let silence = vec![0.0; self.between.side];
+        self.run([&silence; 2], output);
     }
 }
 
@@ -88,21 +80,16 @@ pub fn measure(source: File, extension: &str) -> Result<(Option<f64>, Option<u32
     Ok((seconds.filter(|seconds| seconds.is_finite()), about.sample_rate))
 }
 
-/// Turns a sound file into a recording of this studio. Gives back its frames, or a code of what is wrong.
-pub fn import(source: File, extension: &str, target: &Path, rate: u32) -> Result<u64, &'static str> {
+/// Reads a sound file from its beginning to its end. take is given the sample rate, the number of channels and a piece
+/// of both sides, which are the same when there is only one.
+fn decode(source: File, extension: &str, take: &mut dyn FnMut(u32, usize, [Vec<f32>; 2]) -> Result<(), &'static str>) -> Result<(), &'static str> {
     let mut format = open(source, extension)?;
     let track = format.tracks().iter().find(|track| track.codec_params.codec != CODEC_TYPE_NULL).ok_or("bad_sound")?;
     let number = track.id;
     let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(|_| "bad_sound")?;
-    let mut out: Option<(Writer, Resampler, u32, usize)> = None;
-    let mut finished = [vec![], vec![]];
-    let mut together = vec![];
-    loop {
-        let packet = match format.next_packet() {
-            Ok(packet) => packet,
-            Err(Error::IoError(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(_) => break,
-        };
+    let mut first = None;
+    // It ends with an error that says so, and one that is cut off in the middle is as good as its beginning.
+    while let Ok(packet) = format.next_packet() {
         if packet.track_id() != number {
             continue;
         }
@@ -113,43 +100,78 @@ pub fn import(source: File, extension: &str, target: &Path, rate: u32) -> Result
         };
         let (spec, frames) = (*sound.spec(), sound.capacity() as u64);
         let channels = spec.channels.count();
-        if channels == 0 || !(8000..=192_000).contains(&spec.rate) {
+        if channels == 0 || !(8000..=192_000).contains(&spec.rate) || *first.get_or_insert((spec.rate, channels)) != (spec.rate, channels) {
             return Err("bad_sound");
         }
         let mut samples = SampleBuffer::<f32>::new(frames, spec);
         samples.copy_interleaved_ref(sound);
-        if out.is_none() {
-            let writer = Writer::create(target, channels.min(2) as u16, rate).map_err(|_| "disk")?;
-            out = Some((writer, Resampler::new(spec.rate, rate), spec.rate, channels));
-        }
-        let (writer, resampler, first_rate, first_channels) = out.as_mut().unwrap();
-        if (spec.rate, channels) != (*first_rate, *first_channels) {
-            return Err("bad_sound");
-        }
-        let count = samples.samples().len() / channels;
-        let side = |number: usize| (0..count).map(|frame| samples.samples()[frame * channels + number.min(channels - 1)]).collect::<Vec<f32>>();
-        let (left, right) = (side(0), side(1));
-        if spec.rate == rate {
-            finished = [left, right];
-        } else {
-            finished.iter_mut().for_each(Vec::clear);
-            resampler.run([&left, &right], &mut finished);
-        }
-        weave(&finished, channels.min(2), &mut together);
-        writer.write(&together).map_err(|_| "disk")?;
-        if writer.frames > MAX_SECONDS * rate as u64 || writer.full() {
-            return Err("too_long");
-        }
+        take(spec.rate, channels, [0, 1].map(|side| samples.samples().iter().skip(side.min(channels - 1)).step_by(channels).copied().collect()))?;
     }
-    let (mut writer, mut resampler, first_rate, channels) = out.ok_or("bad_sound")?;
-    if first_rate != rate {
-        finished.iter_mut().for_each(Vec::clear);
-        resampler.run([&[0.0; WIDTH]; 2], &mut finished);
-        weave(&finished, channels.min(2), &mut together);
+    if first.is_some() { Ok(()) } else { Err("bad_sound") }
+}
+
+/// Turns a sound file into a recording of this studio. Gives back its frames, or a code of what is wrong.
+pub fn import(source: File, extension: &str, target: &Path, rate: u32) -> Result<u64, &'static str> {
+    let mut out: Option<(Writer, Option<Resampler>)> = None;
+    let mut together = vec![];
+    decode(source, extension, &mut |from, channels, mut sides| {
+        let (writer, resampler) = match &mut out {
+            Some(out) => out,
+            None => out.insert((Writer::create(target, channels.min(2) as u16, rate).map_err(|_| "disk")?, (from != rate).then(|| Resampler::new(from, rate)))),
+        };
+        if let Some(resampler) = resampler {
+            let came = std::mem::take(&mut sides);
+            resampler.run([&came[0], &came[1]], &mut sides);
+        }
+        weave(&sides, channels.min(2), &mut together);
+        writer.write(&together).map_err(|_| "disk")?;
+        if writer.frames > MAX_SECONDS * rate as u64 || writer.full() { Err("too_long") } else { Ok(()) }
+    })?;
+    let (mut writer, resampler) = out.ok_or("bad_sound")?;
+    if let Some(mut resampler) = resampler {
+        let mut sides = [vec![], vec![]];
+        resampler.finish(&mut sides);
+        weave(&sides, writer.channels(), &mut together);
         writer.write(&together).map_err(|_| "disk")?;
     }
     let frames = writer.finish().map_err(|_| "disk")?;
     if frames == 0 { Err("bad_sound") } else { Ok(frames) }
+}
+
+/// A whole sound in memory, with one side or two.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sound {
+    pub rate: u32,
+    pub sides: Vec<Vec<f32>>,
+}
+
+impl Sound {
+    pub fn frames(&self) -> usize {
+        self.sides[0].len()
+    }
+}
+
+/// Reads a short sound file, at its own sample rate if that is not above `most`.
+pub fn load(source: File, extension: &str, most: u32, seconds: u64) -> Result<Sound, &'static str> {
+    let (mut sides, mut about, mut resampler) = ([vec![], vec![]], None, None);
+    decode(source, extension, &mut |from, channels, came| {
+        if about.is_none() {
+            about = Some((from.min(most), channels.min(2)));
+            resampler = (from > most).then(|| Resampler::new(from, most));
+        }
+        match &mut resampler {
+            Some(resampler) => resampler.run([&came[0], &came[1]], &mut sides),
+            None => sides.iter_mut().zip(&came).for_each(|(side, came)| side.extend_from_slice(came)),
+        }
+        if sides[0].len() as u64 > seconds * from.min(most) as u64 { Err("too_long") } else { Ok(()) }
+    })?;
+    if let Some(mut resampler) = resampler {
+        resampler.finish(&mut sides);
+    }
+    let (rate, channels) = about.ok_or("bad_sound")?;
+    let mut sides = Vec::from(sides);
+    sides.truncate(channels);
+    if sides[0].is_empty() { Err("bad_sound") } else { Ok(Sound { rate, sides }) }
 }
 
 fn weave(sides: &[Vec<f32>; 2], channels: usize, together: &mut Vec<f32>) {
@@ -248,7 +270,7 @@ pub fn write(sides: &[Vec<f32>; 2], rate: u32, format: &str, title: &str, target
                 let mut lower = [vec![], vec![]];
                 let mut resampler = Resampler::new(rate, 48000);
                 resampler.run([&sides[0], &sides[1]], &mut lower);
-                resampler.run([&[0.0; WIDTH]; 2], &mut lower);
+                resampler.finish(&mut lower);
                 (48000, std::borrow::Cow::Owned(lower))
             } else {
                 (rate, std::borrow::Cow::Borrowed(sides))
@@ -299,7 +321,7 @@ mod tests {
             for piece in input.chunks(1000) {
                 resampler.run([piece, piece], &mut output);
             }
-            resampler.run([&[0.0; WIDTH]; 2], &mut output);
+            resampler.finish(&mut output);
             assert!((output[0].len() as i64 - to as i64).abs() <= 2, "{}", output[0].len());
             for index in 500..to as usize - 500 {
                 assert!((output[0][index] - tone(index, to)).abs() < 5e-4, "{from} to {to}, {index}: {} {}", output[0][index], tone(index, to));

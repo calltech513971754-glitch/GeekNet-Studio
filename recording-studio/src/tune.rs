@@ -1,9 +1,9 @@
 //! Pitch and time of one voice: what was sung, as notes, and the same recording with some of the notes moved.
 //! Nothing here knows a scale. Where a note belongs is decided on the page, by the people who hear it.
 
-use std::io;
-
+use crate::dsp::product;
 use serde::{Deserialize, Serialize};
+use std::io;
 
 /// The curve has a point for every hundredth of a second, like the drawing of a recording.
 pub const STEPS: usize = 100;
@@ -13,7 +13,7 @@ const RANGE: [f32; 2] = [60.0, 1200.0];
 pub const LONGEST: i64 = 20 * 60;
 
 /// Pitch is counted in hundredths of a semitone. 6900 is the A of 440 hertz, 6000 is middle C.
-fn cents(hertz: f32) -> f32 {
+pub fn cents(hertz: f32) -> f32 {
     6900.0 + 1200.0 * (hertz / 440.0).log2()
 }
 
@@ -96,19 +96,6 @@ pub struct Voice {
 
 // ---------------------------------------------------------------- the curve
 
-/// The sum of the products, eight at a time, which the processor does at once.
-fn product(first: &[f32], second: &[f32]) -> f32 {
-    let mut sums = [0.0; 8];
-    let (a, b) = (first.chunks_exact(8), second.chunks_exact(8));
-    let rest: f32 = a.remainder().iter().zip(b.remainder()).map(|(x, y)| x * y).sum();
-    for (a, b) in a.zip(b) {
-        for lane in 0..8 {
-            sums[lane] += a[lane] * b[lane];
-        }
-    }
-    sums.iter().sum::<f32>() + rest
-}
-
 /// How alike two pieces are: 1 is the same wave, 0 is nothing in common.
 fn alike(first: &[f32], second: &[f32]) -> f32 {
     let power = product(first, first) as f64 * product(second, second) as f64;
@@ -116,7 +103,7 @@ fn alike(first: &[f32], second: &[f32]) -> f32 {
 }
 
 /// Where the top of a curve through three points is, from the middle one, and how high.
-fn top(before: f32, here: f32, after: f32) -> (f32, f32) {
+pub fn top(before: f32, here: f32, after: f32) -> (f32, f32) {
     let bend = before - 2.0 * here + after;
     if bend >= -1e-9 {
         return (0.0, here);

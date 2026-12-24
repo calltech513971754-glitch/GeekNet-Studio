@@ -20,6 +20,54 @@ fn pace(seconds: f32, rate: f32) -> f32 {
     1.0 - (-1.0 / (seconds * rate)).exp()
 }
 
+/// The sum of the products, eight at a time, which the processor does at once.
+pub fn product(first: &[f32], second: &[f32]) -> f32 {
+    let mut sums = [0.0; 8];
+    let (a, b) = (first.chunks_exact(8), second.chunks_exact(8));
+    let rest: f32 = a.remainder().iter().zip(b.remainder()).map(|(x, y)| x * y).sum();
+    for (a, b) in a.zip(b) {
+        for lane in 0..8 {
+            sums[lane] += a[lane] * b[lane];
+        }
+    }
+    sums.iter().sum::<f32>() + rest
+}
+
+const PHASES: usize = 512;
+
+/// Finds what lies between two samples, by those around the place: so many before it and as many after it.
+pub struct Between {
+    pub side: usize,
+    table: Vec<f32>,
+}
+
+impl Between {
+    /// edge: how much of the sound is kept. 1 is everything up to half of the sample rate.
+    pub fn new(side: usize, edge: f64) -> Self {
+        let mut table = Vec::with_capacity((PHASES + 1) * side * 2);
+        for phase in 0..=PHASES {
+            for tap in 0..side * 2 {
+                let x = tap as f64 - (side as f64 - 1.0) - phase as f64 / PHASES as f64;
+                let sinc = if x.abs() < 1e-9 { edge } else { (std::f64::consts::PI * x * edge).sin() / (std::f64::consts::PI * x) };
+                let part = (x / side as f64).clamp(-1.0, 1.0);
+                let window = 0.42 + 0.5 * (std::f64::consts::PI * part).cos() + 0.08 * (std::f64::consts::TAU * part).cos();
+                table.push((sinc * window) as f32);
+            }
+        }
+        Between { side, table }
+    }
+
+    /// What every sample around has to be multiplied with. part: how far the place is from the last sample before it.
+    pub fn weights(&self, part: f64, weights: &mut [f32]) {
+        let (length, place) = (self.side * 2, part * PHASES as f64);
+        let (phase, blend) = ((place as usize).min(PHASES - 1), place.fract() as f32);
+        let (one, two) = (&self.table[phase * length..][..length], &self.table[(phase + 1) * length..][..length]);
+        for ((weight, a), b) in weights.iter_mut().zip(one).zip(two) {
+            *weight = a + (b - a) * blend;
+        }
+    }
+}
+
 // ---------------------------------------------------------------- filters
 
 #[derive(Clone, Copy, PartialEq)]

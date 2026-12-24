@@ -339,10 +339,11 @@ function follow(element, move) {
   return element;
 }
 
-const PAGES = { projects: projectsPage, song: () => songPage(), keys: () => keysPage(), library: () => libraryPage(), korg: () => korgPage(), settings: settingsPage, guide: () => guidePage() };
+const PAGES = { projects: projectsPage, song: () => songPage(), keys: () => keysPage(), library: () => libraryPage(), sample: () => samplePage(), korg: () => korgPage(), settings: settingsPage, guide: () => guidePage() };
 
 function show(name) {
   if (name !== "library") hush();
+  if (name !== "sample") hushSample();
   page = name;
   history.replaceState(null, "", `#${name}`);
   draw();
@@ -359,7 +360,7 @@ function draw() {
 }
 
 function rail() {
-  const item = (name, symbol) => h("button", { type: "button", className: "item", onclick: () => show(name), "aria-current": page === name ? "page" : null }, icon(symbol), t(`page_${name}`));
+  const item = (name, symbol) => h("button", { type: "button", className: "item", onclick: () => show(name), "aria-current": page === name || page === "sample" && name === "library" ? "page" : null }, icon(symbol), t(`page_${name}`));
   return h("nav", { className: "rail", "aria-label": t("main_menu") },
     h("a", { className: "home", href: "#projects", onclick: (event) => { event.preventDefault(); show("projects"); } }, h("img", { src: "/icon.png", alt: "GeekNet Recording Studio" })),
     item("projects", "projects"), item("song", "studio"), item("keys", "keys"), is("musician") && item("library", "library"), item("korg", "korg"), h("span", { className: "space" }),

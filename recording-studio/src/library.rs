@@ -3,6 +3,7 @@
 
 use crate::disk::{hex, now, private_folder, random, read_or_aside, write_json};
 use crate::files;
+use crate::wav::{self, Marks};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -59,6 +60,8 @@ pub struct Item {
     pub added: u64,
     pub seconds: Option<f64>,
     pub rate: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks: Option<Marks>, // what the file itself says about its pitch and its round
     pub about: About,
 }
 
@@ -147,7 +150,8 @@ impl Library {
         let clean: String = stem.chars().map(|letter| if letter.is_control() || letter == '_' { ' ' } else { letter }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(100).collect();
         let about = About { name: if clean.is_empty() { ending.to_uppercase() } else { clean }, kind: kind.into(), tempo: tempo_in(stem), ..About::default() };
         let file = name.chars().filter(|letter| !letter.is_control() && !"/\\".contains(*letter)).take(200).collect();
-        Ok(Item { id: random(6), kind: ending, file, size, sha256, added: now(), seconds, rate, about })
+        let marks = if ending == "wav" { wav::marks(received).ok().filter(|marks| *marks != Marks::default()) } else { None };
+        Ok(Item { id: random(6), kind: ending, file, size, sha256, added: now(), seconds, rate, marks, about })
     }
 
     /// Keeps a file that was looked at.
@@ -192,6 +196,23 @@ impl Library {
         Ok(item.about.name)
     }
 
+    /// What was made of a sound here, with what is known about the sound that it was made of. speed: how much faster it is.
+    pub fn made(received: &Path, from: &Item, name: &str, speed: f64) -> Answer<Item> {
+        let mut item = Library::look(received, "x.wav")?;
+        let kind = if ["sample", "loop", "backing"].contains(&from.about.kind.as_str()) { item.about.kind } else { from.about.kind.clone() };
+        let tempo = from.about.tempo.map(|tempo| (tempo * speed * 100.0).round() / 100.0).filter(|tempo| (20.0..=400.0).contains(tempo));
+        item.about = About { name: name.trim().into(), kind, tempo, ..from.about.clone() };
+        item.about.valid()?;
+        item.file = item.about.name.chars().map(|letter| if "/\\:*?\"<>|".contains(letter) || letter.is_control() { ' ' } else { letter }).chain(".wav".chars()).collect();
+        Ok(item)
+    }
+
+    /// The name, with a number when another sound has it already.
+    pub fn free_name(&self, name: &str) -> String {
+        let taken = |name: &str| self.items.iter().any(|item| item.about.name == name);
+        std::iter::once(name.to_string()).chain((2..).map(|number| format!("{name} {number}"))).find(|name| !taken(name)).unwrap_or_default()
+    }
+
     /// Whether it can become a track of a song.
     pub fn is_sound(item: &Item) -> bool {
         SOUNDS.contains(&item.kind.as_str())
@@ -223,6 +244,7 @@ mod tests {
         let add = |library: &mut Library, path: &Path, name: &str| library.add(path, Library::look(path, name)?);
         let short = add(&mut library, &sound(&folder, 1, 0.5), "Darbuka_Dum.WAV").unwrap();
         assert_eq!((short.about.name.as_str(), short.about.kind.as_str(), short.seconds, short.rate), ("Darbuka Dum", "sample", Some(1.0), Some(48000)));
+        assert_eq!(["Darbuka Dum", "Darbuka"].map(|name| library.free_name(name)), ["Darbuka Dum 2", "Darbuka"]);
         let long = add(&mut library, &sound(&folder, 5, 0.2), "דבקה 112 bpm.wav").unwrap();
         assert_eq!((long.about.kind.as_str(), long.about.tempo), ("loop", Some(112.0)));
         assert_eq!(add(&mut library, &sound(&folder, 5, 0.2), "again.wav"), Err("already_there"));

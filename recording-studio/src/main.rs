@@ -16,6 +16,7 @@ mod midi;
 mod model;
 mod pack;
 mod pages;
+mod sample;
 mod server;
 mod smf;
 mod studio;
@@ -228,6 +229,7 @@ fn run(folder: &Path, open: bool) -> Result<(), Box<dyn Error>> {
         korg: Mutex::new(korg),
         library: Mutex::new(library),
         voices: Default::default(),
+        sample: Default::default(),
         activity: activity::Activity::new(folder),
         tls: net.network,
         setup: Mutex::new(code),

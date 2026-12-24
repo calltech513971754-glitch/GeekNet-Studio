@@ -5,10 +5,13 @@ use crate::activity::Activity;
 use crate::card;
 use crate::disk;
 use crate::engine::Touch;
+use crate::files::Sound;
 use crate::korg::{self, Korg, Plan};
 use crate::library::{self, Library};
+use crate::sample::{self, Shape};
 use crate::studio::{self, Act, Shared, lock};
 use crate::users::{Next, Role, User, Users, same};
+use crate::wav::Marks;
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -42,6 +45,7 @@ pub struct App {
     pub korg: Mutex<Korg>,
     pub library: Mutex<Library>,
     pub voices: studio::Voices,
+    pub sample: Mutex<Option<Arc<Opened>>>, // the sound that was shaped last
     pub users: Users,
     pub activity: Activity,
     pub tls: bool,
@@ -79,6 +83,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/import", post(import).layer(DefaultBodyLimit::disable()))
         .route("/api/library", get(library_list).post(library_do))
         .route("/api/library/{id}", get(library_file))
+        .route("/api/sample/{id}", get(sample_open).post(sample_do))
         .route("/api/library-file", post(library_add).layer(DefaultBodyLimit::disable()))
         .route("/api/pack", post(pack))
         .route("/api/pack/{file}", get(packed))
@@ -731,6 +736,8 @@ enum LibraryDo {
     Remove { id: String },
     /// Into the open song, as a track of its own.
     Use { id: String, at: i64 },
+    /// And from the open song.
+    Clip { track: u32, clip: u32 },
 }
 
 async fn library_do(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body: Bytes) -> Reply {
@@ -738,9 +745,13 @@ async fn library_do(State(app): State<Arc<App>>, from: Where, headers: HeaderMap
     let asked: LibraryDo = read(&body)?;
     let least = if matches!(asked, LibraryDo::Use { .. }) { Role::Musician } else { Role::Engineer };
     let (user, from) = (signed_in(&app, &headers, least)?, address(&from));
-    work(move || {
+    let answer = work(move || {
+        let mut answer = json!({});
         let (what, name) = match asked {
-            LibraryDo::Edit { id, about } => return sounds(&app).edit(&id, about),
+            LibraryDo::Edit { id, about } => {
+                sounds(&app).edit(&id, about)?;
+                return Ok(answer);
+            }
             LibraryDo::Remove { id } => ("library_removed", sounds(&app).remove(&id)?),
             LibraryDo::Use { id, at } => {
                 let (path, item) = sounds(&app).file(&id)?;
@@ -751,12 +762,24 @@ async fn library_do(State(app): State<Arc<App>>, from: Where, headers: HeaderMap
                 studio::import(&app.studio, std::fs::File::open(path).map_err(|_| "file_missing")?, &item.kind, &title, None, at)?;
                 ("imported", item.about.name)
             }
+            LibraryDo::Clip { track, clip } => {
+                let file = lock(&app.studio).incoming().join(disk::random(12));
+                let item = studio::clip(&app.studio, track, clip, &file).and_then(|name| Library::look(&file, &format!("{name}.wav"))).and_then(|mut item| {
+                    let mut library = sounds(&app);
+                    item.about.name = library.free_name(&item.about.name);
+                    library.add(&file, item)
+                });
+                let _ = std::fs::remove_file(&file);
+                let item = item?;
+                answer = json!(item);
+                ("library_added", item.about.name)
+            }
         };
         app.activity.add(&user.name, &from, what, json!(name));
-        Ok(())
+        Ok(answer)
     })
     .await?;
-    reply(json!({}))
+    reply(answer)
 }
 
 /// To listen to it, or to keep it.
@@ -784,6 +807,103 @@ async fn library_add(State(app): State<Arc<App>>, from: Where, headers: HeaderMa
     })
     .await?;
     reply(item)
+}
+
+// ---------------------------------------------------------------- a sound of the library, shaped
+
+/// A sound of the library in memory.
+pub struct Opened {
+    id: String,
+    sound: Sound,
+    marks: Marks,
+}
+
+/// The page asks for the same sound many times, so the last one is kept.
+fn opened(app: &App, id: &str) -> Result<(Arc<Opened>, library::Item), &'static str> {
+    let mut last = app.sample.lock().unwrap_or_else(|broken| broken.into_inner());
+    let (path, item) = sounds(app).file(id)?;
+    if let Some(opened) = last.as_ref().filter(|opened| opened.id == id) {
+        return Ok((opened.clone(), item));
+    }
+    if !Library::is_sound(&item) {
+        return Err("bad_sound");
+    }
+    *last = None;
+    let sound = crate::files::load(std::fs::File::open(&path).map_err(|_| "file_missing")?, &item.kind, sample::RATE, sample::LONGEST).map_err(|error| if error == "too_long" { "sample_long" } else { error })?;
+    // What the file says is counted at its own sample rate.
+    let scale = |place: u64| (place as f64 * sound.rate as f64 / item.rate.unwrap_or(sound.rate) as f64).round() as u64;
+    let marks = if item.kind == "wav" { crate::wav::marks(&path).unwrap_or_default() } else { Marks::default() };
+    let around = marks.around.map(|(from, to)| (scale(from), scale(to).min(sound.frames() as u64))).filter(|(from, to)| from + 16 <= *to);
+    let opened = Arc::new(Opened { id: id.into(), sound, marks: Marks { around, ..marks } });
+    *last = Some(opened.clone());
+    Ok((opened, item))
+}
+
+/// Its samples, to draw them and to listen to it as it came.
+async fn sample_open(State(app): State<Arc<App>>, headers: HeaderMap, Part(id): Part<String>) -> Reply {
+    signed_in(&app, &headers, Role::Engineer)?;
+    let data = work(move || {
+        let (opened, _) = opened(&app, &id)?;
+        Ok(crate::wav::file(&opened.sound.sides, opened.sound.rate, 24, &opened.marks))
+    })
+    .await?;
+    Ok(([(header::CONTENT_TYPE, "audio/wav")], data).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+enum SampleDo {
+    /// As it will sound.
+    Hear { shape: Shape },
+    /// Finds where it can go round without being noticed.
+    Round { shape: Shape },
+    /// Finds its pitch, in the part that is not cut away. A drum has none.
+    Pitch { shape: Shape },
+    /// As a new sound of the library, beside the one that it was made of.
+    Keep { shape: Shape, name: String },
+}
+
+async fn sample_do(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, Part(id): Part<String>, body: Bytes) -> Reply {
+    let (user, asked, from) = (signed_in(&app, &headers, Role::Engineer)?, read::<SampleDo>(&body)?, address(&from));
+    work(move || {
+        let (opened, item) = opened(&app, &id)?;
+        let sound = &opened.sound;
+        let (SampleDo::Hear { shape } | SampleDo::Round { shape } | SampleDo::Pitch { shape } | SampleDo::Keep { shape, .. }) = &asked;
+        if !shape.valid(sound.frames()) {
+            return Err("bad_request");
+        }
+        Ok(match &asked {
+            SampleDo::Round { shape } => {
+                let ((from, to), alike) = sample::smooth(sound, shape).ok_or("no_round")?;
+                axum::Json(json!({"around": [from, to], "alike": alike})).into_response()
+            }
+            SampleDo::Pitch { shape } => {
+                axum::Json(json!({"pitch": sample::pitch(sound, shape.start as usize, shape.end as usize).map(|pitch| pitch.round() as i32)})).into_response()
+            }
+            SampleDo::Hear { shape } => {
+                let (made, marks) = sample::render(sound, shape);
+                ([(header::CONTENT_TYPE, "audio/wav")], crate::wav::file(&made.sides, made.rate, 24, &marks)).into_response()
+            }
+            SampleDo::Keep { shape, name } => {
+                let (made, marks) = sample::render(sound, shape);
+                let data = crate::wav::file(&made.sides, made.rate, 24, &marks);
+                let (file, room) = {
+                    let studio = lock(&app.studio);
+                    (studio.incoming().join(disk::random(12)), studio.room())
+                };
+                if data.len() as u64 > room {
+                    return Err("disk_full");
+                }
+                let speed = (shape.cents as f64 / 1200.0).exp2();
+                let result = std::fs::write(&file, data).map_err(|_| "disk_full").and_then(|_| Library::made(&file, &item, name, speed)).and_then(|item| sounds(&app).add(&file, item));
+                let _ = std::fs::remove_file(&file);
+                let item = result?;
+                app.activity.add(&user.name, &from, "library_added", json!(item.about.name));
+                axum::Json(item).into_response()
+            }
+        })
+    })
+    .await
 }
 
 // ---------------------------------------------------------------- the KORG
