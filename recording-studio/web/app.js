@@ -515,16 +515,20 @@ const cardName = (id) => whole.cards.find((card) => card.id === id)?.name ?? id;
 // ---------------------------------------------------------------- projects
 
 let projects = null;      // the list, with its versions
-let projectSearch = "";
+let projectSearch = "", projectAlbum = "";
 async function readProjects() {
   try { projects = (await ask("projects")).projects; } catch (error) { toast(error.message); }
   refresh();
 }
+const albums = () => [...new Set((projects ?? []).map((item) => item.album).filter(Boolean))].sort((one, two) => one.localeCompare(two));
+const chosenAlbum = () => albums().includes(projectAlbum) ? projectAlbum : ""; // its last song may have gone to another one
+/** Offers those that there are. */
+const albumField = (value) => field(t("project_album"), [h("input", { name: "album", maxLength: 100, value, list: "albums", autocomplete: "off" }), h("datalist", { id: "albums" }, albums().map((name) => h("option", { value: name })))]);
 
 function projectsPage() {
   readProjects();
-  const list = part("div", "part", () => [projects, whole.current?.id, projectSearch, recording], () => {
-    const found = projects?.filter((item) => `${item.name} ${item.client ?? ""}`.toLowerCase().includes(projectSearch.trim().toLowerCase()));
+  const list = part("div", "part", () => [projects, whole.current?.id, projectSearch, chosenAlbum(), recording], () => {
+    const found = projects?.filter((item) => (!chosenAlbum() || item.album === chosenAlbum()) && `${item.name} ${item.client ?? ""} ${item.album ?? ""}`.toLowerCase().includes(projectSearch.trim().toLowerCase()));
     if (!found) return h("p", { className: "empty" }, t("loading"));
     if (!projects.length) return h("div", { className: "card" }, h("p", {}, t("no_projects")), is("engineer") && h("div", { className: "actions" }, button(t("project_new"), newProject, "main", { symbol: "plus" })));
     if (!found.length) return h("p", { className: "empty" }, t("nothing_found"));
@@ -532,7 +536,7 @@ function projectsPage() {
       const open = item.id === whole.current?.id;
       return h("li", { className: open ? "now" : "" },
         h("div", { className: "what" }, h("b", {}, h("bdi", {}, item.name)), item.damaged ? h("span", { className: "error" }, t("error_damaged"))
-          : h("span", { className: "muted" }, item.client && [h("bdi", {}, item.client), " · "], t(`stage_${item.stage}`), " · ", ltr(duration(item.length)), " · ", t("tracks_count", item.tracks), " · ", t("changed_at", date(item.changed)))),
+          : h("span", { className: "muted" }, item.client && [h("bdi", {}, item.client), " · "], item.album && [h("bdi", {}, item.album), " · "], t(`stage_${item.stage}`), " · ", ltr(duration(item.length)), " · ", t("tracks_count", item.tracks), " · ", t("changed_at", date(item.changed)))),
         item.unfinished && !open && h("span", { className: "lamp wait" }, t("project_unfinished")),
         is("engineer") && !item.damaged && small("download", t("project_pack", item.name), () => packProject(item), "small quiet", { disabled: recording }),
         open ? button(t("project_show"), () => show("song"), "main small") : !item.damaged && is("musician") && button(t("project_open"), () => openProject(item.id), "small", { disabled: recording }),
@@ -543,8 +547,9 @@ function projectsPage() {
   const file = h("input", { type: "file", accept: ".zip", hidden: true, onchange: () => { const [chosenFile] = file.files; file.value = ""; if (chosenFile) unpackProject(chosenFile); } });
   return [pageHead(t("page_projects"), is("engineer") && [part("span", "", () => [whole.copies.on, recording], () => whole.copies.on && button(t("copies_restore"), restoreCopy, "", { symbol: "disk", disabled: recording })),
     button(t("project_unpack"), () => file.click(), "", { symbol: "upload" }), file, button(t("project_new"), newProject, "main", { symbol: "plus" })]),
-    h("div", { className: "page-body" }, facts(), h("div", { className: "part" },
-      h("input", { type: "search", placeholder: t("project_search"), "aria-label": t("project_search"), value: projectSearch, oninput: (event) => { projectSearch = event.target.value; refresh(); } }), list))];
+    h("div", { className: "page-body" }, facts(), h("div", { className: "part" }, h("div", { className: "toolbar find" },
+      h("input", { type: "search", placeholder: t("project_search"), "aria-label": t("project_search"), value: projectSearch, oninput: (event) => { projectSearch = event.target.value; refresh(); } }),
+      part("span", "", () => [albums(), chosenAlbum()], () => albums().length > 0 && choice(t("project_album"), [["", t("albums_all")], ...albums().map((name) => [name, name])], chosenAlbum(), (value) => { projectAlbum = value; refresh(); }))), list))];
 }
 
 /** 100 random bits, in letters that are not mistaken for others. */
@@ -606,13 +611,13 @@ function newProject() {
   const rates = [44100, 48000, 96000].filter((rate) => chosen.length === 0 ? rate !== 96000 : chosen.every((card) => card.rates.includes(rate)));
   const box = dialog(t("project_new"), form([
     field(t("project_name"), h("input", { name: "name", required: true, maxLength: 100 })),
-    field(t("project_client"), h("input", { name: "client", maxLength: 100 })),
+    field(t("project_client"), h("input", { name: "client", maxLength: 100 })), albumField(chosenAlbum()),
     h("div", { className: "columns" },
       field(t("rate"), h("select", { name: "rate" }, options((rates.length ? rates : [48000]).map((rate) => [rate, `\u2066${rate / 1000} kHz · 24 bit\u2069`]), 48000))),
       field(t("tempo"), h("input", { name: "tempo", type: "number", className: "ltr", min: 30, max: 300, step: "any", value: 100, required: true })),
       field(t("beats"), h("select", { name: "beats" }, options([2, 3, 4, 5, 6, 7, 8, 9, 10].map((beats) => [beats, String(beats)]), 4)))),
   ], t("project_create"), async (data) => {
-    await ask("do", { do: "create", name: data.get("name"), client: data.get("client"), rate: Number(data.get("rate")), tempo: Number(data.get("tempo")), beats: Number(data.get("beats")) });
+    await ask("do", { do: "create", name: data.get("name"), client: data.get("client"), album: data.get("album"), rate: Number(data.get("rate")), tempo: Number(data.get("tempo")), beats: Number(data.get("beats")) });
     box.close();
     await load();
     forgetSong();
@@ -624,11 +629,11 @@ function projectDetails() {
   const song = project();
   const box = dialog(t("project_details"), form([
     field(t("project_name"), h("input", { name: "name", required: true, maxLength: 100, value: song.name })),
-    field(t("project_client"), h("input", { name: "client", maxLength: 100, value: song.client })),
+    field(t("project_client"), h("input", { name: "client", maxLength: 100, value: song.client })), albumField(song.album ?? ""),
     field(t("project_stage"), h("select", { name: "stage" }, options(["idea", "recording", "editing", "mixing", "done"].map((stage) => [stage, t(`stage_${stage}`)]), song.stage))),
     field(t("project_notes"), h("textarea", { name: "notes", rows: 5, maxLength: 5000, value: song.notes })),
   ], t("save"), async (data) => {
-    await ask("do", { do: "details", name: data.get("name"), client: data.get("client"), notes: data.get("notes"), stage: data.get("stage") });
+    await ask("do", { do: "details", name: data.get("name"), client: data.get("client"), album: data.get("album"), notes: data.get("notes"), stage: data.get("stage") });
     box.close();
   }));
 }
@@ -721,15 +726,16 @@ async function askLevels() {
   try { levels = (await ask("levels")).cards; } catch { levels = null; }
   refresh();
 }
-function levelName(name) {
-  const [, base, boost] = name.match(/^(.*?)( Boost)?$/);
-  const known = WORDS[`level_${base}`] ? t(`level_${base}`) : base;
+function levelName(name, input) {
+  if (/^\d+$/.test(name)) return t(input ? "input_number" : "output_number", name); // on a Mac a plug has only its number
+  const [, base, number, boost] = name.match(/^(.*?)( \d+)?( Boost)?$/);
+  const known = `${WORDS[`level_${base}`] ? t(`level_${base}`) : base}${number ?? ""}`;
   return boost ? t("level_boost", known) : known;
 }
 function ownLevels() {
   const control = (card, { name, index, input, volume, on, choice: chosen, choices }) => {
     const set = (change) => send(`level ${card} ${name} ${index} ${input} ${Object.keys(change)}`, "level", { card, setting: { name, index, input, ...change } });
-    const label = `${levelName(name)}${index ? ` ${index + 1}` : ""}`;
+    const label = `${levelName(name, input)}${index ? ` ${index + 1}` : ""}`;
     return h("div", { className: "part" },
       volume !== null && knob(label, () => volume, (value) => set({ volume: value }), { min: 0, max: 1, step: 0.01, text: percent }),
       on !== null && check(volume === null ? label : t("level_on"), on, (value) => set({ on: value }), { "aria-label": `${label}: ${t("level_on")}` }),

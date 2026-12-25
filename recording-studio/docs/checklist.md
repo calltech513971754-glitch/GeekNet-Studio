@@ -1,6 +1,6 @@
 # Master checklist
 
-What the specification asks for, and how it stands on 25 December 2026, version 0.3.3.
+What the specification asks for, and how it stands on 25 December 2026, version 0.4.0.
 
 - **Works**: built, and a test did it from end to end. Where the test ran is in [qa.md](qa.md).
 - **Needs a device**: built, and tested as far as a computer without that device can. It is not called finished before it was tried on the real one.
@@ -21,7 +21,7 @@ What the specification asks for, and how it stands on 25 December 2026, version 
 
 | | State | Note |
 | --- | --- | --- |
-| A project for each song, with client, date, notes, stage and versions | Works | An album has no level of its own; the search finds songs by name and client |
+| A project for each song, with singer or client, album, date, notes, stage and versions | Works | The list can show one album, and the search finds songs by name, singer and album |
 | Several tracks at once | Needs a device | Eight inputs for 30 minutes on a card made for tests. Up to 64 inputs and 48 tracks |
 | Each track in its own file, the original always kept | Works | |
 | Pause and go on | Works | One button. It goes on exactly where the music stopped, also in the middle of a part that is sung again, and meanwhile everything can be heard and edited. During the count it goes back to where the recording would have begun. In a loop it only stops |
@@ -39,14 +39,14 @@ What the specification asks for, and how it stands on 25 December 2026, version 
 | Volume, pan, peak and RMS meters, equalizer, compressor, gate, de-esser, reverb, delay, limiter | Works | Each checked with signals of known size |
 | Presets for a singer, bypass, comparing A and B | Works | |
 | Dry and wet apart | Works | Reverb and delay are shared, and each track sets how much. Every plug-in has a slider of its own for it |
-| Hearing oneself | In part | Through the studio, with its latency. Direct monitoring is a knob on the sound card |
-| The card's own levels: microphone gain, headphones | Needs a device | On Linux. Tried on the kernel's own test cards |
+| Hearing oneself | Needs a device | Through the studio, with its latency. Direct monitoring happens inside the sound card: where its driver lets a computer switch it, the switch is in the studio's settings, and otherwise on the card |
+| The card's own levels: microphone gain, headphones, phantom power, which plug is recorded | Needs a device | On Linux and on a Mac, also from a tablet, as far as the card's driver offers them. On a Mac they are the same ones that macOS shows. Tried on the test cards of Linux and of a Mac |
 | A separate mix for the singer | Needs a device | On outputs of its own, from a card with four or more. Every track as in the mix, or as the singer likes; the singer may set it from a tablet. Mute and solo at the desk do not reach it |
 | Talkback | Needs a device | A microphone at the desk, open while a button is held. It goes to the singer only, and enters neither a recording nor an export. An input that is recorded on a track is recorded as always |
 | Correcting time and pitch, with maqams and quarter tones | Works | The studio draws every note that was sung and names the maqam. One note or all of them move up, down and in time. The recording itself stays as it was. For one voice alone, not for a choir on one microphone |
-| Plug-ins: finding them, trying each, order, settings with the song and under a name, bypass, dry and wet | Works | CLAP and VST 3 effects. 389 free ones of Ubuntu were found and tried, and 359 of them measured. 180 come with the installation |
+| Plug-ins: finding them, trying each, order, settings with the song and under a name, bypass, dry and wet | Works | CLAP and VST 3 effects, and Audio Units on a Mac. 389 free ones of Ubuntu were found and tried, and 359 of them measured. 180 come with the installation. The 22 of macOS were found and tried on a Mac |
 | Plug-ins that fall, hang or give nonsense | Works | Every chain runs in a process of its own. The sound goes on without it, and it is started again |
-| Plug-ins on a Mac | Needs a device | Only the studio's own test plug-in is tried there, before the application is released. No plug-in of a company has been |
+| Plug-ins on a Mac | Needs a device | Apple's own effects work there, in the studio's process and in one that macOS starts for them. The application is released only after that was tried. No plug-in of another company has been |
 | Plug-ins that are paid for | Needs a device | They need their licence and mostly a Mac. The studio shows every knob that a plug-in reports, but not the window that the plug-in draws itself |
 | VST 2, plug-ins on Windows, instruments as plug-ins | Not built | The free licence of VST 3 does not cover VST 2 |
 

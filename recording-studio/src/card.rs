@@ -56,16 +56,29 @@ pub struct Setting {
     pub choice: Option<u32>,
 }
 
-/// The card's own volumes. On a Mac and on Windows the system has a place for them.
+/// The card's own volumes. On Windows the system has a place for them.
+#[cfg(target_os = "macos")]
+pub use crate::apple::{levels, set};
 #[cfg(target_os = "linux")]
 pub use crate::linux::{levels, set};
 
-#[cfg(not(target_os = "linux"))]
+/// macOS keeps them itself. A keyboard changes them there too, and the studio does not turn them back.
+pub const KEPT: bool = cfg!(target_os = "macos");
+
+/// Whether macOS still waits for somebody to say if the studio may hear the microphones. A card opens only after that.
+pub fn asks() -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::mac::hears().is_none();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn levels(_: &str) -> Result<Vec<Level>, &'static str> {
     Ok(vec![])
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn set(_: &str, _: &Setting) -> Result<(), &'static str> {
     Err("bad_request")
 }
@@ -359,6 +372,11 @@ pub const TEST_IN: u64 = 300;
 /// Input 2 counts samples, so that a single missing one is noticed. The others are quiet tones, but input 8 hears
 /// output 3 when that is opened: the singer's own headphones.
 fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u16, u16) -> (TakeIn, OutOf)) -> Open {
+    if std::env::var_os("GEEKNET_TEST_STILL").is_some_and(|path| std::path::Path::new(&path).exists()) {
+        loop {
+            std::thread::park(); // as in the driver of a broken card
+        }
+    }
     let (inputs, outputs) = (if wish.input.is_some() { 8 } else { 0 }, wish.outputs.clamp(2, 4));
     let (mut into, mut out_of) = make(inputs, outputs);
     let (rate, size, closing) = (wish.rate as u64, wish.buffer as usize, Arc::new(AtomicBool::new(false)));

@@ -3,6 +3,8 @@
 
 mod activity;
 #[cfg(target_os = "macos")]
+mod apple;
+#[cfg(target_os = "macos")]
 mod au;
 mod band;
 mod card;

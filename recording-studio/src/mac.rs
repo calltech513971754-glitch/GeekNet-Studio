@@ -157,7 +157,7 @@ unsafe extern "C" {
 }
 
 /// Whether macOS lets the studio hear the inputs of a card. None: nobody has answered its question yet.
-fn hears() -> Option<bool> {
+pub fn hears() -> Option<bool> {
     // SAFETY: the class, its method and the name are a part of every macOS that this runs on.
     let answer: isize = unsafe { msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: AVMediaTypeAudio] };
     (answer != 0).then_some(answer == 3)

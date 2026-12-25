@@ -299,6 +299,7 @@ struct Dial {
     most: f64,
     bent: bool, // its values do not lie evenly: high tones lie closer together. It is turned from 0 to 1, and macOS knows the way
     unit: String,
+    whole: bool, // it goes in steps
     choices: Vec<String>,
     speaks: bool, // it writes its values itself
 }
@@ -308,10 +309,12 @@ impl Dial {
         if let Some(choice) = self.choices.get((value - self.least).round() as usize) {
             return choice.clone();
         }
-        let digits = [100.0, 10.0].iter().filter(|size| value.abs() < **size).count();
+        // A room of 0.015 seconds is one of 15 milliseconds.
+        let (value, unit) = if self.unit == "s" && value.abs() < 1.0 { (value * 1000.0, "ms") } else { (value, self.unit.as_str()) };
+        let digits = if self.whole { 0 } else { [100.0, 10.0].iter().filter(|size| value.abs() < **size).count() };
         let number = format!("{value:.digits$}");
         let number = if number.bytes().any(|digit| (b'1'..=b'9').contains(&digit)) { number } else { "0".into() };
-        with_unit(number, &self.unit)
+        with_unit(number, unit)
     }
 }
 
@@ -395,8 +398,11 @@ impl UnitDesk {
             let bent = steps == 0 && info.flags.0 & AudioUnitParameterOptions::Flag_DisplayMask.0 != 0 && self.place(id, least).abs() < 0.01 && (self.place(id, most) - 1.0).abs() < 0.01;
             // SAFETY: a text of its own.
             let unit = if info.unit == AudioUnitParameterUnit::CustomUnit { unsafe { text(info.unitName) } } else { unit_name(info.unit).into() };
-            let choices = if steps > 0 { self.choices(id) } else { vec![] };
-            self.dials.insert(id, Dial { least, most, bent, unit, choices, speaks: steps > 0 || has(AudioUnitParameterOptions::Flag_ValuesHaveStrings) });
+            let mut choices = if steps > 0 { self.choices(id) } else { vec![] };
+            if choices.is_empty() && info.unit == AudioUnitParameterUnit::Boolean {
+                choices = ["Off", "On"].map(String::from).to_vec();
+            }
+            self.dials.insert(id, Dial { least, most, bent, unit, whole: steps > 0, choices, speaks: steps > 0 || has(AudioUnitParameterOptions::Flag_ValuesHaveStrings) });
         }
         let on_its_way = |value: f64| if self.dials[&id].bent { self.place(id, value).clamp(0.0, 1.0) } else { value };
         let (value, usual) = (kept(value), kept(info.defaultValue));
@@ -424,7 +430,7 @@ impl UnitDesk {
         let value = self.presets.iter().position(|preset| preset.0 == number).or_else(|| self.presets.iter().position(|preset| preset.1 == name)).map_or(0, |at| at + 1);
         let choices: Vec<String> = std::iter::once("–".to_string()).chain(self.presets.iter().map(|preset| preset.1.clone())).collect();
         let (steps, text) = (self.presets.len() as u32, choices[value].clone());
-        self.dials.insert(PRESETS, Dial { least: 0.0, most: steps as f64, bent: false, unit: String::new(), choices: choices.clone(), speaks: true });
+        self.dials.insert(PRESETS, Dial { least: 0.0, most: steps as f64, bent: false, unit: String::new(), whole: true, choices: choices.clone(), speaks: true });
         Some(Knob { id: PRESETS, name: "Preset".into(), least: 0.0, most: steps as f64, value: value as f64, text, steps, choices, ..Knob::default() })
     }
 
@@ -815,7 +821,8 @@ mod tests {
         assert_eq!(kind.choices.len() as u32, kind.steps + 1);
         assert!(kind.choices.iter().all(|choice| choice.len() > 2), "{:?}", kind.choices);
         assert_eq!(kind.text, kind.choices[(kind.value - kind.least) as usize]);
-        assert!(knobs.iter().any(|knob| knob.steps == 1));
+        let switch = knobs.iter().find(|knob| knob.steps == 1).expect("a switch");
+        assert_eq!((&switch.choices, switch.text == switch.choices[(switch.value - switch.least) as usize]), (&vec!["Off".to_string(), "On".into()], true));
     }
 
     #[test]
@@ -829,6 +836,7 @@ mod tests {
         let after = desk.knobs();
         assert_eq!((after[0].value, after[0].text.as_str()), (hall as f64, "Large Hall"));
         assert!(after[1..].iter().zip(&knobs[1..]).any(|(one, two)| one.value != two.value));
+        assert!(after.iter().any(|knob| knob.text.ends_with(" ms")) && !after.iter().any(|knob| knob.text == "0 s"));
         // The song keeps it. Whoever turns it to none, or to one that is not there, changes nothing.
         let Made { desk: mut other, .. } = made("aufx mrev appl");
         assert!(other.load(&desk.save().expect("its settings")));

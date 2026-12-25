@@ -1,4 +1,4 @@
-# Only for a while: Audio Units on a Mac, without all the rest.
+# Only for a while: what is different on a Mac, without all the rest.
 name: Units
 on:
   push:
@@ -30,22 +30,11 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo mdutil -a -i off || true
-      - run: sw_vers; uname -m; rustup update stable --no-self-update; auval -a 2>/dev/null | grep -E "^(aufx|aumf)" || true
+      - run: sw_vers; uname -m; rustup update stable --no-self-update
       - run: cargo build --locked
-      - name: Every one that is installed
+      - name: The engine
         if: ${{ !cancelled() }}
-        run: |
-          for apart in "" 1; do
-            echo "== in a program of its own: ${apart:-no}"
-            [ -z "$apart" ] || export GEEKNET_PLUGS_APART=1
-            auval -a 2>/dev/null | grep -E "^(aufx|aumf)" | cut -c1-14 | while read -r a b c; do
-              date +%T; target/debug/geeknet-recording try-plugs au "$a $b $c" 0 < /dev/null | grep -v trying | cut -c1-600 || true
-            done
-          done
-      - name: The tests with those of Apple
+        run: cargo test --locked -- au:: apple:: --nocapture --test-threads=1
+      - name: The whole program
         if: ${{ !cancelled() }}
-        run: |
-          cargo test --locked au:: -- --nocapture --test-threads=1
-      - name: The whole program with those of Apple
-        if: ${{ !cancelled() }}
-        run: PROGRAM="$PWD/target/debug/geeknet-recording" python3 -u -B -m unittest discover -v -s tests -k AudioUnits
+        run: PROGRAM="$PWD/target/debug/geeknet-recording" python3 -u -B -m unittest discover -v -s tests -k AudioUnits -k Volumes -k Trouble

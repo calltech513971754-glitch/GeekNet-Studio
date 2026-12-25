@@ -227,6 +227,8 @@ pub struct Project {
     pub format: u32,
     pub name: String,
     pub client: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub album: String,
     pub notes: String,
     pub stage: String,
     pub created: u64,

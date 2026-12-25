@@ -3,6 +3,7 @@
 //! known here: whoever installs one has to have the right to.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// How many plug-ins one track, or the whole mix, may have.
@@ -45,6 +46,19 @@ pub struct Knob {
     pub shows: bool,   // it only shows something and cannot be turned
 }
 
+/// Some call the frequency of every band of an equalizer "Frequency". These get numbers, in the order of the plug-in.
+pub fn tell_apart(knobs: &mut [Knob]) {
+    let mut names: HashMap<(String, String), (u32, u32)> = HashMap::new();
+    let called = |knob: &Knob| (knob.group.clone(), knob.name.clone());
+    knobs.iter().for_each(|knob| names.entry(called(knob)).or_default().0 += 1);
+    for knob in knobs {
+        if let Some((2.., number)) = names.get_mut(&called(knob)) {
+            *number += 1;
+            knob.name = format!("{} {number}", knob.name).trim().into();
+        }
+    }
+}
+
 /// One plug-in of a track, as the engine is told.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fitted {
@@ -79,4 +93,17 @@ pub struct Tried {
     pub knobs: usize,
     pub load: f32,   // the part of one processor that it needs
     pub keeps: bool, // whether its settings can be kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knobs_with_one_name_are_told_apart() {
+        let knob = |group: &str, name: &str| Knob { group: group.into(), name: name.into(), ..Knob::default() };
+        let mut knobs = vec![knob("", "Gain"), knob("", "Frequency"), knob("", "Q"), knob("Low", "Q"), knob("", "Frequency"), knob("", ""), knob("", "Frequency"), knob("", "")];
+        tell_apart(&mut knobs);
+        assert_eq!(knobs.iter().map(|knob| knob.name.as_str()).collect::<Vec<_>>(), ["Gain", "Frequency 1", "Q", "Q", "Frequency 2", "1", "Frequency 3", "2"]);
+    }
 }

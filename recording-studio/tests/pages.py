@@ -52,16 +52,23 @@ FAULTS = """() => {
       if (number.width && unit.width && Math.abs(number.top - unit.top) < 4 && number.left > unit.left) found.push(`turned round: ${match[0]}`);
     }
   }
-  for (const one of all("option")) if (getComputedStyle(one.closest("select")).direction === "rtl" && /^[−-]?\\d.*[a-z]/i.test(one.textContent)) found.push(`turned round: ${one.textContent}`);
+  for (const one of all("select option")) if (getComputedStyle(one.closest("select")).direction === "rtl" && /^[−-]?\\d.*[a-z]/i.test(one.textContent)) found.push(`turned round: ${one.textContent}`);
   for (const row of all(".toolbar, .actions, .transport, .head, .columns")) {
     const parts = [...row.children].map((one) => [one, one.getBoundingClientRect()]).filter(([, box]) => box.width && box.height);
     parts.forEach(([one, a], index) => { for (const [other, b] of parts.slice(index + 1)) if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2) found.push(`on each other: ${name(one)} and ${name(other)}`); });
   }
   return [...new Set(found)].slice(0, 10);
 }"""
-WATCH = """() => {
+# The own volumes of a card, as a Mac and as Linux have them. The test card has none.
+LEVELS = {"cards": [{"id": "test", "name": "USB Audio CODEC", "levels": [
+    {"name": name, "index": 0, "input": input, "volume": volume, "decibels": None, "on": on, "choice": 1 if choices else None, "choices": choices}
+    for name, input, volume, on, choices in (("Volume", True, 0.62, True, []), ("1", True, 0.4, None, []), ("Phantom Power 1", True, None, False, []), ("Mic Boost", True, 0.33, None, []), ("Input Source", True, None, None, ["Microphone", "Line in"]),
+                                             ("Volume", False, 0.8, True, []), ("Direct Monitor", False, 0.5, True, []), ("Headphone 2", False, 0.71, False, []))]}]}
+WATCH = """(levels) => {
   if (window.faults) return;
   window.faults = [];
+  const ask = fetch;
+  window.fetch = (where, ...more) => where === "/api/levels" ? Promise.resolve(Response.json(levels)) : ask(where, ...more);
   addEventListener("error", (event) => window.faults.push(`${event.message}, ${event.filename}:${event.lineno}`));
   addEventListener("unhandledrejection", (event) => window.faults.push(String(event.reason?.stack ?? event.reason)));
   const play = HTMLMediaElement.prototype.play;
@@ -172,7 +179,7 @@ class Person:
         browser = self.browser
         browser.ask("POST", "/url", url=self.studio.client.address)
         browser.there("form [name=password]")
-        browser.run(WATCH)
+        browser.run(WATCH, LEVELS)
         self.look("sign-in")
         browser.type("[name=name]", "dana")
         browser.type("[name=password]", PASSWORD)
@@ -189,7 +196,7 @@ class Person:
 
     def back(self):
         self.browser.until(lambda: self.browser.run("() => !!document.querySelector('.studio .transport .record:not(:disabled)') && !document.querySelector('.notice.bad')"), "the studio")
-        self.browser.run(WATCH)
+        self.browser.run(WATCH, LEVELS)
 
     def every_page(self, language, width, height):
         browser = self.browser
@@ -200,13 +207,16 @@ class Person:
         for page in ("projects", "song", "keys", "library", "korg", "settings", "guide"):
             self.go(page)
             self.look(f"{language}-{page}")
+            if page == "settings":
+                browser.run("() => [...document.querySelectorAll('main h3')].find((one) => one.textContent === t('own_levels')).scrollIntoView()")
+                self.look(f"{language}-levels")
             for tab in range(1, browser.run("(tabs) => document.querySelectorAll(tabs).length", TABS)):
                 browser.run("(tabs, tab) => { document.querySelectorAll(tabs)[tab].click(); }", TABS, tab)
                 self.look(f"{language}-{page}-{tab}")
 
     def dialogs(self, language):
         browser = self.browser
-        for page, button in (("projects", "project_new"), ("song", "track_add"), ("song", "tempo_change"), ("song", "export"), ("library", "library_edit")):
+        for page, button in (("projects", "project_new"), ("song", "project_details"), ("song", "track_add"), ("song", "tempo_change"), ("song", "export"), ("library", "library_edit")):
             self.go(page)
             self.press(button)
             browser.there("dialog[open]")
@@ -263,7 +273,8 @@ def prepare(studio):
     secret = Client(admin.address).sign_in("dana", PASSWORD).secret
     admin.upload("library-file", sound(4, tone=0.3), name="עוד, לה 3.wav")
     admin.upload("library-file", sound(3, tone=0.2), name="Kanun A4 with a name that is rather long.wav")
-    admin.do("create", name="ליל אהבה", client="להקת הגליל", rate=RATE, tempo=90, beats=4)
+    admin.do("create", name="מה שנשאר מהקיץ האחרון, גרסה עם תזמורת", client="רנא", album="شمس وقمر", rate=RATE, tempo=74, beats=3)
+    admin.do("create", name="ליל אהבה", client="להקת הגליל", album="ערב ראשון בגליל", rate=RATE, tempo=90, beats=4)
     admin.do("desk", desk={**admin.whole()["desk"], "count_in": 0, "click": False})
     for name, inputs in (("סמיר, קול ראשי", [0]), ("עוד", [100, 101]), ("להקה עם שם ארוך במיוחד", [102, 103])):
         admin.do("add_track", name=name)

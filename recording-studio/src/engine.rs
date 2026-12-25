@@ -1266,6 +1266,7 @@ pub struct Engine {
     tried: Instant,
     cards: [String; 2], // what was there when the cards were listed, and a moment ago
     looked: Instant,
+    ticked: Instant,
     song: Song,
     click: (bool, f32),
     phones: Phones,
@@ -1310,6 +1311,7 @@ impl Engine {
             tried: Instant::now(),
             cards: Default::default(),
             looked: Instant::now(),
+            ticked: Instant::now(),
             song: Song::default(),
             click: (false, -12.0),
             phones: Phones::default(),
@@ -1978,12 +1980,15 @@ impl Engine {
             self.refit();
         }
         let mut gone = None;
+        let held = self.ticked.elapsed() > Duration::from_millis(500);
+        self.ticked = Instant::now();
         if let Some(device) = &mut self.device {
             for trash in &mut device.trash {
                 while trash.pop().is_ok() {}
             }
             let alive = device.faults.alive.load(Relaxed);
-            if alive != device.alive.0 {
+            // When everything on this computer stood still for a moment, the card gets its time from then on.
+            if alive != device.alive.0 || held {
                 device.alive = (alive, Instant::now());
             }
             if device.faults.lost.load(Relaxed) || device.alive.1.elapsed() > Duration::from_secs(2) {
@@ -2773,6 +2778,12 @@ mod tests {
                 assert!(!self.engine.refits);
             }
 
+            /// What it is from now on, as soon as the card has told the time of both its sides.
+            fn latency(&mut self) -> f64 {
+                self.said.lock().unwrap().clear();
+                (0..200).find_map(|_| self.until("now", 1.0)["latency"].as_f64()).unwrap()
+            }
+
             fn listen(&mut self, inputs: Vec<u16>) -> Consumer<f32> {
                 let (ring, heard) = RingBuffer::new(1 << 19);
                 let catch = Catch::new(inputs, ring, RingBuffer::new(4).0);
@@ -2950,13 +2961,10 @@ mod tests {
                 let line = |plugs| Line { inputs: vec![2], monitor: true, plugs, ..Line::default() };
                 let song = |plugs, whole| Song { tracks: vec![line(plugs)], master: Master { limit: false, ..Master::default() }, plugs: whole, states: shelf.0.clone(), ..Song::default() };
                 bench.engine.ask(Ask::Song(song(vec![], vec![])));
-                std::thread::sleep(Duration::from_millis(100).div_f64(pace));
-                bench.said.lock().unwrap().clear();
-                let before = bench.until("now", 1.0)["latency"].as_f64().unwrap();
+                let before = bench.latency();
                 bench.engine.ask(Ask::Song(song(vec![shelf.set(1, &[(GAIN, HALF), (DELAY, 48.0)])], vec![shelf.set(2, &[(DELAY, 9000.0)])])));
                 bench.fitted(2);
-                bench.said.lock().unwrap().clear();
-                let after = bench.until("now", 1.0)["latency"].as_f64().unwrap();
+                let after = bench.latency();
                 assert!((after - before - (512.0 + 48.0) / 48.0).abs() < 0.1, "{before} {after}");
                 let reels = vec![Reel { track: 0, path: bench.path("voice.wav"), inputs: vec![2] }, Reel { track: 1, path: bench.path("heard.wav"), inputs: vec![0] }];
                 bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels });

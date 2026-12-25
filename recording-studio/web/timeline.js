@@ -50,8 +50,8 @@ function songPage() {
   if (!project()) return [pageHead(t("page_song")), h("div", { className: "page-body" }, h("div", { className: "card" }, h("p", {}, t("no_song")), h("div", { className: "actions" }, button(t("projects_show"), () => show("projects"), "main"))))];
   const file = h("input", { type: "file", accept: ".wav,.mp3,.flac,.m4a,.aac,.ogg,.aif,.aiff,audio/*", hidden: true, multiple: true, onchange: () => { bringIn([...file.files]); file.value = ""; } });
   const canUndo = (again) => (whole.current[again ? "redo" : "undo"] || canStep(again)) && !recording;
-  const head = part("header", "page-head", () => [project().name, project().client, project().stage, project().rate, canUndo(), canUndo(true), recording, exporting], () => [
-    h("h1", {}, h("bdi", {}, project().name)), h("span", { className: "muted" }, project().client && [h("bdi", {}, project().client), " · "], t(`stage_${project().stage}`), " · ", ltr(`${project().rate / 1000} kHz`)),
+  const head = part("header", "page-head", () => [project().name, project().client, project().album, project().stage, project().rate, canUndo(), canUndo(true), recording, exporting], () => [
+    h("h1", {}, h("bdi", {}, project().name)), h("span", { className: "muted" }, project().client && [h("bdi", {}, project().client), " · "], project().album && [h("bdi", {}, project().album), " · "], t(`stage_${project().stage}`), " · ", ltr(`${project().rate / 1000} kHz`)),
     h("span", { className: "space" }), h("div", { className: "tools" },
     is("engineer") && [small("undo", t("undo"), () => undo(), "", { disabled: !canUndo() }), small("redo", t("redo"), () => undo(true), "", { disabled: !canUndo(true) })],
     is("musician") && button(t("import"), () => file.click(), "", { symbol: "upload", disabled: recording }),

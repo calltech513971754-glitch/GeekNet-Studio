@@ -504,6 +504,7 @@ class Song(unittest.TestCase):
     def test_an_export_in_every_format(self):
         self.song(armed=0, name="שיר: מיקס / 1")
         self.client.upload("import", sound(2, rate=44100, channels=2, tone=0.25), name="רקע.wav")
+        self.client.do("details", name="שיר: מיקס / 1", client="אמל", album="ערב ראשון", notes="", stage="mixing")
         samples, _ = left_side(self.file(self.export(peak=-3.0)[0]))
         self.assertAlmostEqual(len(samples) / RATE, 2, delta=6)     # the rings of the effects may follow
         self.assertAlmostEqual(20 * math.log10(max(map(abs, samples))), -3, delta=0.1)
@@ -514,6 +515,8 @@ class Song(unittest.TestCase):
             self.assertNotRegex(name, r"[/:]")
             status, headers, part = self.client.send("GET", "/api/exports/" + __import__("urllib.parse").parse.quote(name), headers={"Range": "bytes=10-19"})
             self.assertEqual((status, part, headers["Content-Range"]), (206, data[10:20], f"bytes 10-19/{len(data)}"))
+            if kind == "mp3":
+                self.assertTrue(all(name + bytes([0, 0, 0, len(words.encode()) + 1, 0, 0, 3]) + words.encode() in data[:200] for name, words in ((b"TIT2", "שיר: מיקס / 1"), (b"TALB", "ערב ראשון"))), data[:200])
             if shutil.which("ffprobe"):
                 path = self.studio.folder / f"check.{kind}"
                 path.write_bytes(data)
@@ -618,6 +621,10 @@ class Trouble(unittest.TestCase):
         self.client.do("record", **{"from": 0})
         self.client.until(lambda state: state["now"].get("recording") and state["now"]["position"] >= seconds * RATE, 20, "recording")
 
+    def engine(self):
+        children = subprocess.run(["pgrep", "-P", str(self.studio.process.pid), "-f", " engine$"], capture_output=True, text=True).stdout.split()
+        return int(children[0]) if children else None
+
     def whole(self, take):
         """The recording has every sample: the second input of the test card counts them."""
         path = self.studio.data / "projects" / self.song / "audio" / take["file"]
@@ -652,8 +659,7 @@ class Trouble(unittest.TestCase):
 
     def test_the_engine_falls(self):
         self.begin(3)
-        engine = int(subprocess.run(["pgrep", "-P", str(self.studio.process.pid)], capture_output=True, text=True, check=True).stdout.split()[0])
-        os.kill(engine, signal.SIGKILL)
+        os.kill(self.engine(), signal.SIGKILL)
         self.client.until(lambda state: "recovered" in [note["code"] for note in state["whole"]["notes"]], 10, "the recording")
         self.assertEqual(codes(self.client), ["engine_fell", "recovered"])
         self.assertGreater(self.whole(self.client.project()["tracks"][0]["takes"][0]), 3)
@@ -663,12 +669,59 @@ class Trouble(unittest.TestCase):
 
     def test_an_engine_that_stands_still_holds_nobody_up(self):
         """On a Mac it waits like this until somebody has answered whether the studio may hear the microphones."""
-        engine = int(subprocess.run(["pgrep", "-P", str(self.studio.process.pid)], capture_output=True, text=True, check=True).stdout.split()[0])
-        os.kill(engine, signal.SIGSTOP)
+        os.kill(self.engine(), signal.SIGSTOP)
         time.sleep(1.5)
         began = time.monotonic()
         self.assertEqual(self.studio.stop(), 0)
         self.assertLess(time.monotonic() - began, 5)
+
+    def test_a_card_that_never_answers_holds_nobody_up(self):
+        """The engine stands still in its driver. Another card can be chosen, and the studio itself does not wait for ever either."""
+        still = self.studio.folder / "still"
+        self.studio.stop()
+        self.studio.settings["GEEKNET_TEST_STILL"] = str(still)
+        self.studio.start()
+        self.studio.client.secret = self.client.secret
+        self.client = self.studio.client.sign_in("admin", PASSWORD)
+
+        def works(buffer):
+            self.client.until(lambda state: (state["whole"]["card"] or {}).get("buffer") == buffer and state["now"].get("card"), 10, f"the card with {buffer} frames")
+
+        works(256)
+        still.touch()
+        self.client.do("card", input="test", output="test", buffer=512)
+        time.sleep(3.5)
+        still.unlink()                                                  # the next card is a good one
+        self.client.do("card", input="test", output="test", buffer=128)
+        works(128)
+        self.assertEqual(codes(self.client), [])                        # nobody hears that it fell
+        still.touch()
+        self.client.do("card", input="test", output="test", buffer=512)
+        first = self.engine()
+        self.client.until(lambda state: "card_still" in codes(self.client), 25, "word that the card does not answer")
+        self.client.until(lambda state: self.engine() not in (first, None), 10, "another engine, which tries it once more")
+        second = self.engine()
+        self.client.until(lambda state: self.engine() not in (second, None), 25, "an engine that leaves this card alone")
+        third = self.engine()
+        time.sleep(16.5)
+        self.assertEqual((self.engine(), codes(self.client), self.client.whole()["card"]), (third, ["card_still"], None))
+        still.unlink()
+        self.client.do("cards")                                         # somebody asks for it
+        works(512)
+
+    def test_a_recording_ends_although_the_engine_stands_still(self):
+        self.begin(1)
+        engine = self.engine()
+        os.kill(engine, signal.SIGSTOP)
+        time.sleep(2.5)
+        os.kill(engine, signal.SIGCONT)                                 # the whole computer was held up, and goes on
+        self.client.until(lambda state: state["now"].get("position", 0) > 4 * RATE, 10, "the music after it")
+        self.assertEqual((self.client.state()["recording"], codes(self.client)), (True, []))
+        os.kill(engine, signal.SIGSTOP)
+        time.sleep(10.5)
+        self.client.do("stop")
+        self.client.until(lambda state: not state["recording"], 10, "the end")
+        self.assertGreater(self.whole(self.client.project()["tracks"][0]["takes"][0]), 3.5)
 
     def test_the_program_is_stopped_while_it_records(self):
         self.begin(2)
@@ -701,6 +754,39 @@ class Trouble(unittest.TestCase):
         self.assertEqual(refused.exception.code, "damaged")
         self.assertEqual(self.client.get("projects")["projects"][0]["damaged"], "damaged")
         self.assertEqual(path.read_bytes(), whole[:-40])
+
+
+@unittest.skipUnless(sys.platform == "darwin", "only macOS has a volume of its own for every card")
+class Volumes(unittest.TestCase):
+    """The volumes of a card are the same in the studio as in macOS, whoever changes them."""
+
+    def test_they_agree(self):
+        studio = Studio(18519)
+        self.addCleanup(studio.end)
+        client = studio.administrator()
+        card = next(card["id"] for card in client.whole()["cards"] if card["first_output"])
+        client.do("card", input=None, output=card, buffer=512)          # without its microphone, so that macOS asks nobody
+        client.until(lambda state: (state["whole"]["card"] or {}).get("output") == card, 10, "the computer's own card")
+
+        def says(words):
+            return subprocess.run(["osascript", "-e", words], capture_output=True, text=True, check=True).stdout.strip()
+
+        def both(input, volume):
+            """It takes macOS a moment until all its programs know."""
+            for _ in range(50):
+                here = next(level["volume"] for level in client.get("levels")["cards"][0]["levels"] if (level["name"], level["input"]) == ("Volume", input))
+                there = int(says(f"{'input' if input else 'output'} volume of (get volume settings)")) / 100
+                if max(abs(here - volume), abs(there - volume)) < 0.03:
+                    return
+                time.sleep(0.1)
+            self.fail(f"{input} {volume}: {here} here, {there} in macOS")
+
+        for input in (True, False):
+            for volume in (0.2, 0.7):
+                client.do("level", card=card, setting={"name": "Volume", "index": 0, "input": input, "volume": volume})
+                both(input, volume)
+            says(f"set volume {'input' if input else 'output'} volume 45")
+            both(input, 0.45)
 
 
 class Strangers(unittest.TestCase):
@@ -1162,7 +1248,7 @@ class Keeping(unittest.TestCase):
         return left_side(self.client.ask("GET", f"/api/exports/{quote(done['files'][0])}"))
 
     def test_a_project_goes_to_a_file_and_comes_back(self):
-        id = self.client.do("create", name="שיר לגיבוי", client="אמל", rate=RATE, tempo=100, beats=4)["id"]
+        id = self.client.do("create", name="שיר לגיבוי", client="אמל", album="ערב ראשון", rate=RATE, tempo=100, beats=4)["id"]
         self.client.upload("import", sound(3, [RATE], tone=0.3), name="מוזיקה.wav")
         self.client.do("add_track", name="קול")
         voice = self.client.project()["tracks"][1]["id"]
@@ -1179,7 +1265,7 @@ class Keeping(unittest.TestCase):
         self.assertEqual(made["name"], "שיר לגיבוי 2026-12-24.zip")
         status, headers, data = self.client.send("GET", f"/api/pack/{made['file']}")
         self.assertEqual((status, len(data), headers.get_content_type()), (200, made["size"], "application/zip"))
-        self.assertFalse(any(word.encode() in data for word in ("שיר לגיבוי", "לפני המיקס", "tracks", "אמל")), "something can be read without the password")
+        self.assertFalse(any(word.encode() in data for word in ("שיר לגיבוי", "לפני המיקס", "tracks", "אמל", "ערב ראשון")), "something can be read without the password")
         if program := shutil.which("7z"):       # any program that knows such files opens it
             file = self.studio.folder / "song.zip"
             file.write_bytes(data)
@@ -1200,6 +1286,7 @@ class Keeping(unittest.TestCase):
         self.assertTrue(self.mix() == heard, "the mix is not the same, sample by sample")
         found = self.client.get("projects")["projects"]
         self.assertEqual([version["name"] for version in found[0]["versions"]], ["לפני המיקס"])
+        self.assertEqual(found[0]["album"], "ערב ראשון")
         self.assertTrue(self.client.get("exports")["exports"])
 
         # Once more beside it, under a name of its own.

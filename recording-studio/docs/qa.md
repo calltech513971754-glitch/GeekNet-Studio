@@ -1,6 +1,6 @@
 # QA report
 
-As of 25 December 2026, version 0.3.3.
+As of 25 December 2026, version 0.4.0.
 
 **No real sound card, microphone, KORG, tablet or QNAP has been tried yet, and no person has opened the application on a Mac.** Everything below ran on computers of GitHub and on a developer's computer without sound. The sound cards were these three:
 
@@ -102,6 +102,9 @@ As of 25 December 2026, version 0.3.3.
 - In Firefox the sliders were nearly white on the dark pages.
 - With a finger the sliders lay too close to each other, and on an upright tablet those of the keys were as short as a fingertip.
 - An export could put a track in the wrong place when one of its plug-ins says only while it works how late it is, and the computer was busy at that moment or the plug-in slow at first. GitHub's busy Mac showed it.
+- A sound card whose driver never answers held the engine up for good. No other card could be chosen, and nobody was told. A Mac with macOS 26 showed it.
+- After a moment in which the whole computer stood still, the studio could take a card for lost that was still there, and end the recording.
+- The volume of the metronome and the count before a recording were forgotten when the studio was switched off.
 
 ## What only a real device can tell
 

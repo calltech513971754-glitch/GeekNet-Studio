@@ -79,15 +79,15 @@ class Songs(unittest.TestCase):
         chains = [track.get("plugs", []) for track in project["tracks"]] + [project.get("plugs", [])]
         return next(one.get("state") for chain in chains for one in chain if one["id"] == plug)
 
-    def loud(self, **more):
-        """How loud the song goes out, and how long it is."""
+    def loud(self, rings=0, **more):
+        """How loud the song goes out, and that it is as long as it was, except for a filter that rings after its end."""
         self.client.do("export", **{"stems": False, "format": "wav", "peak": None, **more})
         done = self.client.until(lambda state: state["exports"] and state["exports"][-1]["state"] != "working" and state["exports"][-1], 60, "the export")
         if done["error"]:
             return done
         from urllib.parse import quote
         samples = left_side(self.client.ask("GET", f"/api/exports/{quote(done['files'][0])}"))[0]
-        self.assertEqual(len(samples), 2 * RATE)
+        self.assertTrue(2 * RATE <= len(samples) <= 2 * RATE + rings, len(samples))
         return max(samples[RATE // 2:RATE])
 
     def start_again(self):
@@ -348,7 +348,7 @@ class AudioUnits(Songs):
         self.turn(plug, knob["id"], 1)          # everything goes through
         self.assertAlmostEqual(self.loud(), whole, 2)
         low = self.turn(plug, knob["id"], 0)    # and nothing that anybody could hear
-        self.assertLess(self.loud(), whole / 100)
+        self.assertLess(self.loud(rings=RATE // 10), whole / 100)
         self.client.do("undo")
         self.client.do("undo")
         self.assertEqual(self.settings(plug), first)
@@ -358,7 +358,7 @@ class AudioUnits(Songs):
         self.start_again()
         self.ready(plug)
         self.assertEqual((self.settings(plug), self.knobs(plug)[knob["id"]]["value"]), (low, 0))
-        self.assertLess(self.loud(), whole / 100)
+        self.assertLess(self.loud(rings=RATE // 10), whole / 100)
 
 
 class AudioUnitsApart(AudioUnits):
@@ -380,7 +380,7 @@ class AudioUnitsApart(AudioUnits):
         self.client.until(lambda state: "plug_fell" in codes(self.client)[said:], 20, "the word about it")
         self.ready(plug)
         self.assertEqual(self.knobs(plug)[knob["id"]]["value"], 0)
-        self.assertLess(self.loud(), whole / 100)
+        self.assertLess(self.loud(rings=RATE // 10), whole / 100)
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ use crate::files;
 use crate::midi;
 use crate::model::{Clip, MAX_TRACKS, Master, OWN, Plug, Project, RATES, STAGES, Strip, Take, Track, Tuned, new_id};
 use crate::pack;
-use crate::plug::{Fitted, Kind, Knob, MOST_PLUGS};
+use crate::plug::{Fitted, Kind, Knob, MOST_PLUGS, tell_apart};
 use crate::rack::Fault;
 use crate::shelf::{Scout, Shelf};
 use crate::tape::{Tape, pieces};
@@ -134,10 +134,25 @@ pub struct Export {
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Act {
     // projects
-    Create { name: String, client: String, rate: u32, tempo: f64, beats: u32 },
+    Create {
+        name: String,
+        client: String,
+        #[serde(default)]
+        album: String,
+        rate: u32,
+        tempo: f64,
+        beats: u32,
+    },
     Open { id: String },
     Shut,
-    Details { name: String, client: String, notes: String, stage: String },
+    Details {
+        name: String,
+        client: String,
+        #[serde(default)]
+        album: String,
+        notes: String,
+        stage: String,
+    },
     Tempo { tempo: f64, beats: u32 },
     Discard { id: String },
     Keep { name: String },
@@ -317,6 +332,8 @@ pub struct Studio {
     engine: Option<ChildStdin>,
     child: Option<Child>,
     spoke: Instant, // when the engine said something last
+    hangs: u32,     // how often in a row it stood still
+    roused: bool,   // it was ended on purpose, so nobody has to hear that it fell
     cards: Vec<Found>,
     card: Value,
     now: Value,
@@ -497,6 +514,8 @@ impl Studio {
             engine: None,
             child: None,
             spoke: Instant::now(),
+            hangs: 0,
+            roused: false,
             cards: vec![],
             card: Value::Null,
             now: json!({"card": false}),
@@ -707,6 +726,14 @@ impl Studio {
         }
     }
 
+    /// An engine that says nothing for so long stands still, mostly in the driver of a sound card. It is ended, and the thread
+    /// that listens to it starts another one, which opens the card that is chosen by then.
+    fn rouse(&mut self, patience: u64) -> bool {
+        let Some(child) = self.child.as_mut().filter(|_| self.spoke.elapsed() > Duration::from_secs(patience)) else { return false };
+        let _ = child.kill();
+        true
+    }
+
     fn song(&mut self) {
         let Some(current) = &self.current else {
             self.fittings.clear();
@@ -754,6 +781,7 @@ impl Studio {
             "plug_knobs" => {
                 let Some(fitting) = self.fittings.get_mut(&id(&said["plug"])) else { return };
                 fitting.knobs = serde_json::from_value(said["knobs"].clone()).unwrap_or_default();
+                tell_apart(&mut fitting.knobs);
                 fitting.changed += 1;
             }
             "plug_turned" => {
@@ -797,6 +825,10 @@ impl Studio {
         self.version += 1;
     }
 
+    fn uses(&self, card: &str) -> bool {
+        [&self.settings.input, &self.settings.output].into_iter().flatten().any(|id| id == card)
+    }
+
     fn rate(&self) -> u32 {
         self.current.as_ref().map_or(48000, |current| current.project.rate)
     }
@@ -814,6 +846,9 @@ impl Studio {
                 self.settings.buffer = self.settings.buffer.clamp(card.least, card.most.max(card.least));
             }
             (self.settings.output, self.settings.input) = (output.map(|card| card.id.clone()), input.map(|card| card.id.clone()));
+        }
+        if self.hangs > 1 {
+            return; // it held the engine up twice, so it waits for somebody to ask for it
         }
         let Some(output) = self.settings.output.clone() else { return };
         if [Some(&output), self.settings.input.as_ref()].into_iter().flatten().any(|id| !self.cards.iter().any(|card| card.id == *id)) {
@@ -840,7 +875,7 @@ impl Studio {
             Some(false) => self.note("microphones_blocked", Value::Null),
             None => self.note("microphones_asked", Value::Null), // for somebody at another computer
             Some(true) if !self.busy() && self.now["playing"] != true => {
-                self.card = Value::Null;
+                (self.card, self.hangs) = (Value::Null, 0);
                 self.open_card();
             }
             _ => {}
@@ -853,7 +888,11 @@ impl Studio {
         match said["is"].as_str().unwrap_or("") {
             "now" => self.now = said,
             "cards" => {
-                self.cards = serde_json::from_value(said["cards"].clone()).unwrap_or_default();
+                let cards: Vec<Found> = serde_json::from_value(said["cards"].clone()).unwrap_or_default();
+                if !cards.iter().map(|card| &card.id).eq(self.cards.iter().map(|card| &card.id)) {
+                    self.hangs = 0; // one was plugged in or pulled out
+                }
+                self.cards = cards;
                 self.version += 1;
                 if (self.card.is_null() || !self.settings.chosen) && !self.busy() && self.now["playing"] != true {
                     self.open_card();
@@ -865,7 +904,7 @@ impl Studio {
                         let _ = card::set(id, setting); // another version of the driver may not have it
                     }
                 }
-                self.card = said;
+                (self.card, self.hangs) = (said, 0);
                 self.version += 1;
             }
             "closed" => {
@@ -1113,11 +1152,12 @@ impl Studio {
         self.used = Instant::now();
         let track_of = |project: &mut Project, id: u32| -> Answer<usize> { project.tracks.iter().position(|track| track.id == id).ok_or("not_found") };
         match act {
-            Act::Create { name, client, rate, tempo, beats } => {
+            Act::Create { name, client, album, rate, tempo, beats } => {
                 let project = Project {
                     format: 1,
                     name: text(&name, 100, true)?,
                     client: text(&client, 100, false)?,
+                    album: text(&album, 100, false)?,
                     notes: String::new(),
                     stage: STAGES[0].into(),
                     created: now(),
@@ -1155,13 +1195,13 @@ impl Studio {
                 self.leave()?;
                 self.song();
             }
-            Act::Details { name, client, notes, stage } => {
-                let (name, client, notes) = (text(&name, 100, true)?, text(&client, 100, false)?, text(&notes, 5000, false)?);
+            Act::Details { name, client, album, notes, stage } => {
+                let (name, client, album, notes) = (text(&name, 100, true)?, text(&client, 100, false)?, text(&album, 100, false)?, text(&notes, 5000, false)?);
                 if !STAGES.contains(&stage.as_str()) {
                     return Err("bad_request");
                 }
                 self.edit(None, |project| {
-                    (project.name, project.client, project.notes, project.stage) = (name, client, notes, stage);
+                    (project.name, project.client, project.album, project.notes, project.stage) = (name, client, album, notes, stage);
                     Ok(())
                 })?;
             }
@@ -1505,9 +1545,16 @@ impl Studio {
                     self.version += 1;
                 }
                 self.tell(&Ask::Stop);
+                if self.busy() {
+                    self.rouse(10); // what it recorded is on the disk
+                }
             }
 
-            Act::Cards => self.tell(&Ask::Cards),
+            Act::Cards => {
+                self.hangs = 0;
+                self.roused |= !self.busy() && self.rouse(3);
+                self.tell(&Ask::Cards);
+            }
             Act::Card { input, output, buffer } => {
                 if self.busy() {
                     return Err("recording");
@@ -1521,14 +1568,14 @@ impl Studio {
                 let (input, output) = (input.map(|card| card.id.clone()), output.id.clone());
                 (self.settings.input, self.settings.output, self.settings.buffer, self.settings.chosen) = (input, Some(output), buffer, true);
                 self.save_settings()?;
-                self.card = Value::Null;
+                (self.card, self.hangs) = (Value::Null, 0);
+                self.roused |= self.rouse(3);
                 self.open_card();
             }
             Act::Level { card, setting } => {
-                if ![&self.settings.input, &self.settings.output].contains(&&Some(card.clone())) {
-                    return Err("card_gone");
+                if card::KEPT {
+                    return Ok(Value::Null);
                 }
-                card::set(&card, &setting)?;
                 let kept = self.settings.levels.entry(card).or_default();
                 match kept.iter_mut().find(|old| (&old.name, old.index, old.input) == (&setting.name, setting.index, setting.input)) {
                     Some(old) => *old = card::Setting { volume: setting.volume.or(old.volume), on: setting.on.or(old.on), choice: setting.choice.or(old.choice), ..setting },
@@ -1725,6 +1772,12 @@ impl Studio {
             self.tell(&Ask::Stop);
             self.note("disk_full", Value::Null);
         }
+        if !self.busy() && !card::asks() && self.rouse(15) {
+            (self.hangs, self.roused) = (self.hangs + 1, true);
+            if self.hangs == 1 {
+                self.note("card_still", Value::Null);
+            }
+        }
         if self.packing.is_none() && self.swept.elapsed() > Duration::from_secs(600) {
             self.swept = Instant::now();
             sweep(&self.incoming(), Duration::from_secs(2 * 3600));
@@ -1799,7 +1852,7 @@ pub fn projects(studio: &Shared) -> Vec<Value> {
             Some(match load_project(&entry.path()) {
                 Ok(project) => {
                     let versions: Vec<Value> = versions(&entry.path());
-                    (changed, json!({"id": id, "name": project.name, "client": project.client, "stage": project.stage, "created": project.created, "changed": changed, "tracks": project.tracks.len(), "length": project.length() as f64 / project.rate as f64, "rate": project.rate, "versions": versions, "unfinished": entry.path().join("recording.json").exists()}))
+                    (changed, json!({"id": id, "name": project.name, "client": project.client, "album": project.album, "stage": project.stage, "created": project.created, "changed": changed, "tracks": project.tracks.len(), "length": project.length() as f64 / project.rate as f64, "rate": project.rate, "versions": versions, "unfinished": entry.path().join("recording.json").exists()}))
                 }
                 Err(error) => (changed, json!({"id": id, "name": id, "damaged": error, "changed": changed})),
             })
@@ -1822,6 +1875,13 @@ fn settle(studio: &Shared) {
 pub fn perform(studio: &Shared, act: Act) -> Answer<Value> {
     if act.settles() {
         settle(studio);
+    }
+    if let Act::Level { card, setting } = &act {
+        // Its driver may take its time. The studio goes on.
+        if !lock(studio).uses(card) {
+            return Err("card_gone");
+        }
+        card::set(card, setting)?;
     }
     lock(studio).act(act)
 }
@@ -1868,7 +1928,7 @@ pub fn run_engine(studio: &Shared, program: PathBuf) {
                 if studio.closing {
                     return;
                 }
-                (studio.engine, studio.child) = (child.stdin.take(), Some(child));
+                (studio.engine, studio.child, studio.spoke) = (child.stdin.take(), Some(child), Instant::now());
                 let (keys, wires) = (studio.settings.keys.clone(), studio.settings.wires.clone());
                 studio.tell(&Ask::Keys(keys));
                 let [keys, kit] = studio.own.clone();
@@ -1893,7 +1953,10 @@ pub fn run_engine(studio: &Shared, program: PathBuf) {
             }
             (guard.engine, guard.card, guard.now) = (None, Value::Null, json!({"card": false}));
             guard.fittings.values_mut().for_each(|fitting| (fitting.state, fitting.turned) = ("loading", None));
-            guard.note("engine_fell", Value::Null);
+            guard.version += 1;
+            if !std::mem::take(&mut guard.roused) {
+                guard.note("engine_fell", Value::Null);
+            }
             if guard.journal.take().is_some() {
                 guard.recover();
             }
@@ -2285,7 +2348,7 @@ pub fn export(studio: &Shared, stems: bool, format: String, peak: Option<f32>) -
                     None => format!("{title} - {stamp}.{format}"),
                 };
                 let beside = folder.join("exports").join(format!(".{}.{format}", random(6)));
-                files::write(&sides, project.rate, &format, &project.name, &beside).inspect_err(|_| drop(std::fs::remove_file(&beside))).map_err(|error| (error, None))?;
+                files::write(&sides, project.rate, &format, &project.name, &project.album, &beside).inspect_err(|_| drop(std::fs::remove_file(&beside))).map_err(|error| (error, None))?;
                 std::fs::rename(&beside, folder.join("exports").join(&name)).map_err(|_| ("disk", None))?;
                 made.push(name);
                 done.fetch_add(1, Relaxed);

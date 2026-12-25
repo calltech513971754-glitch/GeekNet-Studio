@@ -305,7 +305,7 @@ pub fn normalize(sides: &mut [Vec<f32>; 2], peak: f32) {
     }
 }
 
-pub fn write(sides: &[Vec<f32>; 2], rate: u32, format: &str, title: &str, target: &Path) -> Result<(), &'static str> {
+pub fn write(sides: &[Vec<f32>; 2], rate: u32, format: &str, title: &str, album: &str, target: &Path) -> Result<(), &'static str> {
     match format {
         "wav" => {
             let mut writer = Writer::create(target, 2, rate).map_err(|_| "disk")?;
@@ -340,7 +340,7 @@ pub fn write(sides: &[Vec<f32>; 2], rate: u32, format: &str, title: &str, target
                 })
                 .and_then(|builder| builder.build().ok())
                 .ok_or("internal")?;
-            let mut result = tag(title);
+            let mut result = tag(title, album);
             for (left, right) in sides[0].chunks(1 << 16).zip(sides[1].chunks(1 << 16)) {
                 result.reserve(mp3lame_encoder::max_required_buffer_size(left.len()));
                 encoder.encode_to_vec(DualPcm { left, right }, &mut result).map_err(|_| "internal")?;
@@ -353,12 +353,12 @@ pub fn write(sides: &[Vec<f32>; 2], rate: u32, format: &str, title: &str, target
     }
 }
 
-/// The title as ID3 2.4, which takes any language.
-fn tag(title: &str) -> Vec<u8> {
-    let size = title.len().min(400) + 1;
-    let title = &title.as_bytes()[..size - 1];
+/// The title and the album as ID3 2.4, which takes any language.
+fn tag(title: &str, album: &str) -> Vec<u8> {
     let seven = |value: usize| [(value >> 21) as u8 & 127, (value >> 14) as u8 & 127, (value >> 7) as u8 & 127, value as u8 & 127];
-    [&b"ID3\x04\0\0"[..], &seven(size + 10), b"TIT2", &seven(size), &[0, 0, 3], title].concat()
+    let line = |name: &[u8], text: &str| if text.is_empty() { vec![] } else { [name, &seven(text.len() + 1), &[0, 0, 3], text.as_bytes()].concat() };
+    let lines = [line(b"TIT2", title), line(b"TALB", album)].concat();
+    [&b"ID3\x04\0\0"[..], &seven(lines.len()), &lines].concat()
 }
 
 fn save(target: &Path, data: &[u8]) -> Result<(), &'static str> {
@@ -394,7 +394,7 @@ mod tests {
             };
             let master = Master { limit: true, ..Master::default() };
             let text = String::new;
-            Project { format: 1, name: "Song".into(), client: text(), notes: text(), stage: "idea".into(), created: 0, rate: 48000, tempo: 120.0, beats: 4, next: 100, tracks: vec![track(1), track(2)], master, plugs: vec![] }
+            Project { format: 1, name: "Song".into(), client: text(), album: text(), notes: text(), stage: "idea".into(), created: 0, rate: 48000, tempo: 120.0, beats: 4, next: 100, tracks: vec![track(1), track(2)], master, plugs: vec![] }
         }
 
         /// A plug-in in the project whose settings the shelf has as set1.plug and so on.
