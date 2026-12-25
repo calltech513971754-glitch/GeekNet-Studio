@@ -32,4 +32,6 @@ jobs:
         run: for _ in 1 2 3; do PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_cards.py -v || touch failed; done; [ ! -f failed ]
       - name: The rest of the Mac's own
         if: ${{ !cancelled() }}
-        run: cargo test --release --locked apple -- --test-threads=1 --nocapture; cargo test --release --locked card:: -- --test-threads=1
+        run: |
+          cargo test --release --locked apple -- --test-threads=1 --nocapture
+          cargo test --release --locked card:: -- --test-threads=1
