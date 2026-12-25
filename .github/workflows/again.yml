@@ -1,4 +1,4 @@
-# Only for a while: where Safari stands still after a password was sent, once it is sent.
+# Only for a while: what keeps Safari from standing still after a password was sent.
 name: Again
 on:
   push:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        how: [escape, quiet]
+        how: [icon, setting]
         which: [1, 2]
     runs-on: macos-26-intel
     timeout-minutes: 30
