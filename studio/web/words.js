@@ -255,6 +255,8 @@ const WORDS = {
   system_sent: ["העלאה לרשת", "الإرسال", "Upload"], system_received: ["קבלה מהרשת", "الاستقبال", "Download"],
   system_needed: ["השידור צריך {}", "البث يحتاج {}", "The broadcast needs {}"], system_not_live: ["אין שידור עכשיו", "لا بث الآن", "Not streaming now"],
   system_upload: ["איטי מדי לשידור", "بطيء جدًا للبث", "Too slow for the broadcast"],
+  system_fixes: ["תיקוני אבטחה של הווידאו", "إصلاحات أمان الفيديو", "Video security fixes"], system_fixes_missing: ["חסרים", "ناقصة", "Missing"],
+  system_fixes_help: ["הם מגיעים דרך Ubuntu Pro. במסוף של המחשב מריצים sudo pro attach, ואז sudo apt upgrade.", "تصل عبر Ubuntu Pro. في طرفية الحاسوب شغّلوا sudo pro attach ثم sudo apt upgrade.", "They come through Ubuntu Pro. In the computer's terminal run sudo pro attach, then sudo apt upgrade."],
   system_up: ["המחשב פועל", "الحاسوب يعمل منذ", "Computer running for"], system_studio_up: ["האולפן פועל {}", "الاستوديو يعمل منذ {}", "Studio running for {}"],
   minute_long: ["דקה", "دقيقة", "1 min"], minutes_long: ["{} דקות", "{} دقيقة", "{} min"], hours_long: ["{} שעות", "{} ساعة", "{} hours"], days_long: ["{} ימים", "{} يومًا", "{} days"],
   outages: ["נפילות ביממה האחרונה: {}", "انقطاعات في آخر 24 ساعة: {}", "Drops in the last 24 hours: {}"], outages_none: ["בלי נפילות ביממה האחרונה", "بلا انقطاعات في آخر 24 ساعة", "No drops in the last 24 hours"],
@@ -269,6 +271,7 @@ const WORDS = {
   restore_choose: ["בחירת קובץ גיבוי", "اختيار ملف نسخة", "Choose a backup file"], restore_question: ["להחליף את כל ההגדרות?", "استبدال كل الإعدادات؟", "Replace all settings?"],
   restore_help: ["ההגדרות שיש עכשיו יימחקו ויבואו במקומן אלה שבקובץ. משתמשים, הקלטות וקבצים שבמחשב יישארו.", "ستُحذف الإعدادات الحالية وتحل محلها إعدادات الملف. يبقى المستخدمون والتسجيلات والملفات.", "The settings here now are deleted, and those in the file take their place. Users, recordings and files on this computer stay."],
   restore_now: ["החלפת ההגדרות", "استبدال الإعدادات", "Replace settings"], restored: ["ההגדרות שוחזרו", "استُعيدت الإعدادات", "The settings were restored"],
+  restore_failed: ["השחזור נכשל, כנראה כי אין מקום בדיסק. ההגדרות הקודמות נשארו.", "فشلت الاستعادة، على الأرجح لعدم وجود مساحة على القرص. بقيت الإعدادات السابقة.", "The backup was not restored, probably because the disk is full. The settings are as they were."],
   not_a_backup: ["זה לא קובץ גיבוי תקין של האולפן", "هذا ليس ملف نسخة صالحًا للاستوديو", "This is not a valid backup file of the studio"],
   backup_wrong_password: ["הסיסמה לא מתאימה לקובץ הזה, או שהקובץ נפגם", "كلمة المرور لا تناسب هذا الملف أو أن الملف تالف", "The password does not fit this file, or the file is damaged"],
   clean_full: ["למחוק לבד הקלטות ישנות כשהדיסק מתמלא", "حذف التسجيلات القديمة تلقائيًا عند امتلاء القرص", "Delete old recordings by itself when the disk fills up"],
@@ -625,6 +628,15 @@ const WORDS = {
 const LANGUAGES = { he: "עברית", ar: "العربية", en: "English" };
 // Newest first. Each change: [Hebrew, Arabic, English]
 const NEWS = [
+  { version: "0.15.1", date: "2026-12-25", changes: [
+    ["תוקן: העלאה של לוגו או רקע גדולים כבר לא עוצרת את התמונה בשידור", "تم الإصلاح: رفع شعار أو خلفية كبيرة لم يعد يوقف صورة البث", "Fixed: uploading a large logo or background no longer holds up the picture on air"],
+    ["תוקן: שחזור מגיבוי שנכשל באמצע מחזיר את כל ההגדרות והתמונות הקודמות, והאולפן ממשיך לעבוד", "تم الإصلاح: استعادة نسخة احتياطية تفشل في المنتصف تعيد كل الإعدادات والصور السابقة، ويواصل الاستوديو العمل", "Fixed: when restoring a backup fails midway, all the earlier settings and images come back and the studio goes on"],
+    ["כמה העלאות של קבצים בבת אחת כבר לא יכולות למלא את הדיסק ולעצור הקלטה", "لم يعد بإمكان عدة عمليات رفع متزامنة أن تملأ القرص وتوقف التسجيل", "Several uploads at the same time can no longer fill the disk and stop a recording"],
+    ["בהתקנה חדשה, משתמשים אחרים במחשב האולפן לא רואים סיסמאות מצלמה ומפתחות שידור ברשימת התהליכים", "في تثبيت جديد، لا يرى المستخدمون الآخرون على حاسوب الاستوديو كلمات مرور الكاميرات ومفاتيح البث في قائمة العمليات", "On a new installation, other accounts on the studio's computer do not see camera passwords and stream keys in the list of processes"],
+    ["חיבור SSH לתיקון תקלות חוסם לשעה כתובת שמנחשת סיסמאות", "اتصال SSH لإصلاح الأعطال يحظر لمدة ساعة أي عنوان يخمّن كلمات المرور", "The SSH connection for repairs keeps out an address that guesses passwords, for an hour"],
+    ["מצב המחשב מראה אם חסרים תיקוני אבטחה של הווידאו, ואיך מקבלים אותם", "تُظهر حالة الحاسوب إن كانت إصلاحات أمان الفيديو ناقصة وكيفية الحصول عليها", "This computer shows whether video security fixes are missing, and how to get them"],
+    ["שמות משתמשים וכתובות מוסתרים גם בפרטים הטכניים וביומן, ומסגרות השדות ברורות יותר", "تُخفى أسماء المستخدمين والعناوين أيضًا في التفاصيل التقنية وفي السجل، وإطارات الحقول أوضح", "User names and addresses are hidden in the technical details and the log as well, and the edges of fields are clearer"],
+  ] },
   { version: "0.15.0", date: "2026-12-25", changes: [
     ["לשונית חדשה, תקלות: מדווחים על תקלה או מציעים שיפור, עם עד ארבע תמונות והסבר לכל תמונה, ורואים מה כבר נשלח", "تبويب جديد، الأعطال: الإبلاغ عن عطل أو اقتراح تحسين، مع ما يصل إلى أربع صور وشرح لكل صورة، ورؤية ما أُرسل", "A new tab, Faults: report a fault or suggest an improvement, with up to four pictures and an explanation for each, and see what was sent"],
   ] },

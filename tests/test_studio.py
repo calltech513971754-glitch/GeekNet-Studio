@@ -7,11 +7,13 @@ import asyncio
 import base64
 import contextlib
 import copy
+import errno
 import functools
 import hashlib
 import http.server
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -40,7 +42,7 @@ from aiortc import RTCPeerConnection, RTCSessionDescription
 from aiortc.mediastreams import AudioStreamTrack, VideoStreamTrack
 from PIL import Image
 
-from studio import VERSION, activity, alerts, backup, captions, channel, clips, delay, discover, guests, media, office, picture, schedule, sound, store, support
+from studio import VERSION, activity, alerts, backup, captions, channel, clips, delay, discover, engine, guests, media, office, picture, schedule, sound, store, support
 import network
 import repair
 import updater
@@ -309,6 +311,24 @@ class SecretsTest(unittest.TestCase):
             cleaned = media.redactor.clean(line)
             for secret in ("w0rd", "unknown"):
                 self.assertNotIn(secret, cleaned)
+
+    def test_the_lines_below_an_error_hide_them_too(self):
+        media.redactor.add("p@ss w0rd")
+        written = io.StringIO()
+        handler = logging.StreamHandler(written)
+        handler.addFilter(media.redactor)
+        logger = logging.Logger("here")
+        logger.addHandler(handler)
+        try:
+            raise ValueError("cannot open rtsp://admin:p%40ss%20w0rd@10.0.0.1/x")
+        except ValueError:
+            logger.exception("it stopped")
+        self.assertIn("ValueError: cannot open rtsp://admin:***@10.0.0.1/x", written.getvalue())
+        self.assertNotIn("w0rd", written.getvalue())
+
+    def test_a_report_does_not_name_people(self):
+        line = support.masked("wrong code for dana from 10.0.0.1, danaport stays", people=["dana"])
+        self.assertEqual(line, "wrong code for <user> from <ip>, danaport stays")
 
     def test_totp_matches_the_rfc(self):
         secret = base64.b32encode(b"12345678901234567890").decode()
@@ -1858,6 +1878,67 @@ class BackupTest(unittest.TestCase):
         self.assertNotEqual(after.pop("room"), before.pop("room"))
         self.assertEqual(after, before)
 
+    def test_a_restore_that_fails_changes_nothing(self):
+        def png(color):
+            image = io.BytesIO()
+            Image.new("RGB", (40, 40), color).save(image, "PNG")
+            return base64.b64encode(image.getvalue()).decode()
+        first, studio = self.studio(), self.studio()
+        first.command("logo", {"image": png("red")})
+        data = first.make_backup("a-good-password")
+        studio.command("source-save", {"name": "mine", "kind": "test"})
+        studio.command("logo", {"image": png("blue")})
+        before, logo = copy.deepcopy(studio.state), studio.channels["program"].image_path("logo").read_bytes()
+        full, real = OSError(errno.ENOSPC, "No space left on device"), store.write_private_bytes
+        def for_settings_only(path, data):
+            if path.name == "state.json":
+                raise full
+            real(path, data)
+        for failing in (mock.Mock(side_effect=full), for_settings_only):
+            with mock.patch.object(store, "write_private_bytes", failing), self.assertRaises(OSError):
+                studio.restore(data, "a-good-password")
+            self.assertEqual(studio.state, before)
+            self.assertEqual(studio.channels["program"].image_path("logo").read_bytes(), logo)
+            self.assertEqual(list(studio.workers), [before["sources"][0]["id"]])
+            self.assertIsNotNone(studio.snapshot(studio.channels["program"]))
+            self.assertEqual([path.name for path in studio.store.folder.glob("images*")], ["images"])
+            self.assertEqual(store.Store(studio.store.folder).state, before)
+        studio.restore(data, "a-good-password")
+        self.assertNotEqual(studio.channels["program"].image_path("logo").read_bytes(), logo)
+        self.assertEqual([path.name for path in studio.store.folder.glob("images*")], ["images"])
+
+    def test_images_come_back_after_a_power_cut_in_the_middle(self):
+        studio = self.studio()
+        (studio.store.images / "logo-program.png").write_bytes(b"mine")
+        studio.store.images.rename(studio.store.images_aside)
+        (studio.store.folder / "images-left").mkdir()
+        self.assertEqual((store.Store(studio.store.folder).images / "logo-program.png").read_bytes(), b"mine")
+        self.assertEqual([path.name for path in studio.store.folder.glob("images*")], ["images"])
+
+    def test_uploads_together_leave_room_for_recording(self):
+        studio = self.studio()
+        with mock.patch.object(studio, "_free_bytes", lambda: 3_000_000_000):
+            self.assertTrue(studio.expect(600_000_000))
+            self.assertFalse(studio.expect(600_000_000))
+            studio.arrived(600_000_000)
+            self.assertTrue(studio.expect(600_000_000))
+
+    def test_the_picture_does_not_wait_for_an_image(self):
+        studio, free = self.studio(), []
+        def cleaning(encoded):
+            thread = threading.Thread(target=lambda: free.append(studio.lock.acquire(timeout=1)) or (free[-1] and studio.lock.release()))
+            thread.start()
+            thread.join()
+            return real(encoded)
+        real, image = engine.clean_image, io.BytesIO()
+        Image.new("RGB", (40, 40)).save(image, "PNG")
+        with mock.patch.object(engine, "clean_image", cleaning):
+            for name in ("logo", "background", "green-image"):
+                studio.command(name, {"image": base64.b64encode(image.getvalue()).decode()})
+        self.assertEqual(free, [True] * 3)
+        with self.assertRaises(store.Refused):
+            studio.command("green-image", {"image": None})
+
     def test_what_is_refused(self):
         studio = self.studio()
         data, before = studio.make_backup("a-good-password"), copy.deepcopy(studio.state)
@@ -1879,7 +1960,8 @@ class BackupTest(unittest.TestCase):
                 studio.restore(backup.pack(studio.store, state, "a-good-password"), "a-good-password")
         for change in (lambda state: state["channels"][0].update(id="p1/../x"), lambda state: state["channels"][0]["library"].append({"id": "../users.json"}),
                        lambda state: state["video"].update(encoder="copy"), lambda state: state.update(channels=[]) or state.update(scenes=[{"id": "c1"}]),
-                       lambda state: state["channels"][0]["overlays"].update(lower=None)):
+                       lambda state: state["channels"][0]["overlays"].update(lower=None),
+                       lambda state: state["alerts"].update(language="xx"), lambda state: state["alerts"].update(seconds=1)):
             state = copy.deepcopy(before)
             change(state)
             refused("not_a_backup", backup.pack(studio.store, state, "a-good-password"))

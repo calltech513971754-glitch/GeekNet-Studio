@@ -1,6 +1,8 @@
 """How this computer is doing: load, memory, heat, disk and network, from /proc and /sys."""
 
 import os
+import platform
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -43,11 +45,22 @@ def _heat():
     return next((round(found[name]) for name in SENSORS if 0 < found.get(name, 0) < 130), None)
 
 
+def _video_fixes():
+    """Whether FFmpeg has Ubuntu's security fixes, which come only through Ubuntu Pro. FFmpeg opens
+    whatever cameras, uploads and web addresses send. None where nobody can tell."""
+    try:
+        found = subprocess.run(["dpkg-query", "-W", "-f", "${Version}", "ffmpeg"], capture_output=True, text=True, timeout=10, check=True).stdout
+        return "esm" in found if platform.freedesktop_os_release().get("ID") == "ubuntu" else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 class System:
     def __init__(self):
         self.lock = threading.Lock()
         self.before = (time.monotonic(), _cpu_ticks(), _network_bytes())
         self.found, self.until = {}, 0.0
+        self.video_fixes, self.video_until = None, 0.0
 
     def read(self):
         with self.lock:
@@ -58,7 +71,10 @@ class System:
             ticks, network = _cpu_ticks(), _network_bytes()
             self.before = (now, ticks, network)
             seconds = max(now - then, 0.001)
+            if now >= self.video_until:         # it changes only when somebody updates the computer
+                self.video_fixes, self.video_until = _video_fixes(), now + 600
             self.found = {
+                "video_fixes": self.video_fixes,
                 "cpu": round(100 * (1 - (ticks[1] - idle_then) / max(ticks[0] - all_then, 1))), "cores": os.cpu_count(),
                 "memory": _memory(), "heat": _heat(),
                 "sent": max(0, round((network[0] - sent_then) / seconds / 125)), "received": max(0, round((network[1] - received_then) / seconds / 125)),

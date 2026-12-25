@@ -34,6 +34,16 @@ KbdInteractiveAuthentication no
 Match Address 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fe80::/10,fc00::/7,127.0.0.0/8
     PasswordAuthentication yes
 """
+GUARD = Path("/etc/fail2ban/jail.d/geeknet-studio.conf")
+GUARD_TEXT = """# Written by geeknet-repair. An address that guesses passwords is kept out for an hour.
+[sshd]
+enabled = true
+backend = systemd
+banaction = nftables-allports
+maxretry = 6
+findtime = 10m
+bantime = 1h
+"""
 PROGRAM = "https://github.com/calltech513971754-glitch/GeekNet-Studio.git"
 HERE = Path(__file__).resolve().parent
 
@@ -69,9 +79,18 @@ def install():
     run("apt-get", "-q", "install", "-y", "--no-install-recommends", "claude-code", "git", "gh", stdout=subprocess.DEVNULL)
 
 
+def guard_ssh():
+    """MaxAuthTries limits one connection, and a program that guesses opens as many as it wants."""
+    run("apt-get", "-q", "install", "-y", "--no-install-recommends", "fail2ban", "python3-systemd", "nftables", stdout=subprocess.DEVNULL)
+    GUARD.write_text(GUARD_TEXT, encoding="ascii")
+    run("systemctl", "enable", "fail2ban", stderr=subprocess.DEVNULL)
+    run("systemctl", "restart", "fail2ban")
+
+
 def open_ssh():
     if not Path("/usr/sbin/sshd").exists():
         run("apt-get", "-q", "install", "-y", "--no-install-recommends", "openssh-server", stdout=subprocess.DEVNULL)
+    guard_ssh()         # before anybody can connect
     SSH.write_text(SSH_TEXT, encoding="ascii")
     SSH.chmod(0o600)
     Path("/run/sshd").mkdir(mode=0o755, exist_ok=True)
@@ -94,6 +113,7 @@ def setup():
 
 def turn_off():
     SSH.unlink(missing_ok=True)
+    GUARD.unlink(missing_ok=True)
     subprocess.run(["systemctl", "disable", "--now", "ssh.socket", "ssh.service"], check=False, stderr=subprocess.DEVNULL)
     subprocess.run(["apt-get", "-q", "remove", "-y", "claude-code"], check=False, stdout=subprocess.DEVNULL)
     for path in (SOURCE, KEY, UPDATES):
