@@ -2063,6 +2063,18 @@ class ScheduleTest(unittest.TestCase):
             finally:
                 studio.close()
 
+    def test_a_full_disk_does_not_stop_the_others_of_this_minute(self):
+        with tempfile.TemporaryDirectory() as folder:
+            studio, minute = Studio(folder), int(time.time() // 60)
+            local = time.localtime(minute * 60)
+            once = {"on": True, "days": [], "date": time.strftime("%Y-%m-%d", local), "time": time.strftime("%H:%M", local), "action": "record", "target": ""}
+            items = studio.state["channels"][0]["schedule"] = [{**once, "id": "t1"}, {**once, "id": "t2"}]
+            studio.minute, done = minute - 1, []
+            with mock.patch.object(studio, "command", lambda name, *_, **__: done.append(name)), \
+                    mock.patch.object(studio.store, "save", side_effect=OSError(28, "No space left on device")), self.assertLogs("studio", "ERROR"):
+                studio._keep_schedule(minute)
+            self.assertEqual((done, [item["on"] for item in items]), (["record", "record"], [False, False]))
+
 
 class DiscoverTest(unittest.TestCase):
     def test_cameras_answer_in_their_own_ways(self):

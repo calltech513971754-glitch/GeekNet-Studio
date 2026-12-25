@@ -336,10 +336,17 @@ class Studio:
                     log.exception("the schedule could not be kept")
                 self.event("schedule_failed", item["time"], channel)
                 self.alerts.add("schedule_failed", [(item["time"] + (f" ({self.said(channel)})" if self.said(channel) else ""), time.time())])
-            if item["date"]:        # it happens once
+            self._happened(item)
+
+    def _happened(self, item):
+        """What is set for one day happens once."""
+        if item["date"]:
+            try:
                 with self.lock:
                     item["on"] = False
                     self.store.save()
+            except OSError as error:        # the others of this minute still have their turn
+                log.error("the schedule could not be saved: %s", error)
 
     def _scheduled(self, channel, item):
         """The commands that a person would have used."""
