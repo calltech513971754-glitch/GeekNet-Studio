@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 env:
-  # The version of GeekNet Studio that goes on the disc: 0.15.0, of pull request 4.
-  STUDIO: d71089bb3de5e9c0a99c93caaf5bea2da23b096a
+  # The version of GeekNet Studio that goes on the disc: 0.15.1, of pull request 5.
+  STUDIO: afd0475f0d21408c6279db57940a0d5e51908248
 
 jobs:
   linux:
