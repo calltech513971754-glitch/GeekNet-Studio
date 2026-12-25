@@ -1,0 +1,142 @@
+diff --git a/recording-studio/Cargo.lock b/recording-studio/Cargo.lock
+index 1f09a62..99fb6fa 100644
+--- a/recording-studio/Cargo.lock
++++ b/recording-studio/Cargo.lock
+@@ -806,6 +806,7 @@ dependencies = [
+  "axum-server",
+  "block2",
+  "clap-sys",
++ "coremidi-sys",
+  "cpal",
+  "flacenc",
+  "futures-util",
+diff --git a/recording-studio/Cargo.toml b/recording-studio/Cargo.toml
+index e575e0b..f6f7bbe 100644
+--- a/recording-studio/Cargo.toml
++++ b/recording-studio/Cargo.toml
+@@ -41,6 +41,7 @@ alsa = "0.11"
+ [target.'cfg(target_os = "macos")'.dependencies]
+ audio_thread_priority = { version = "0.35", default-features = false }
+ block2 = "0.6"
++coremidi-sys = "3.2"
+ objc2 = "0.6"
+ objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AUComponent", "AudioComponent", "AudioUnitProperties", "AudioUnitUtilities", "bitflags", "block2", "objc2-core-audio-types", "objc2-core-foundation"] }
+ objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
+diff --git a/recording-studio/src/midi.rs b/recording-studio/src/midi.rs
+index 38f08a0..a14d0ed 100644
+--- a/recording-studio/src/midi.rs
++++ b/recording-studio/src/midi.rs
+@@ -83,18 +83,56 @@ fn mark(id: String) -> String {
+     card.map_or(id.clone(), |card| format!("{id} {}", card.ino()))
+ }
+ 
+-#[cfg(not(target_os = "linux"))]
++#[cfg(target_os = "macos")]
++use news::mark;
++
++#[cfg(windows)]
+ fn mark(id: String) -> String {
+     id
+ }
+ 
+-/// macOS tells a program what was plugged in and pulled out only while the thread that asked first listens to it.
++/// macOS tells a program what was plugged in and pulled out only while the thread that asked first listens to it. A device
++/// that is back has the number that it had before, so this counts how often every port came.
+ #[cfg(target_os = "macos")]
+-fn hear_news() {
++mod news {
+     use crate::foreign::mac::{CFRunLoopRunInMode, kCFRunLoopDefaultMode};
+-    const HANDLED: i32 = 4;
+-    // SAFETY: this thread does what is waiting for it already, and waits for nothing.
+-    let _ = (0..1000).find(|_| unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) } != HANDLED);
++    use coremidi_sys::*;
++    use objc2_core_foundation::CFString;
++    use std::collections::BTreeMap;
++    use std::ffi::c_void;
++    use std::ptr::{from_ref, null_mut};
++    use std::sync::{Mutex, Once};
++
++    static CAME: Mutex<BTreeMap<String, u32>> = Mutex::new(BTreeMap::new());
++
++    unsafe extern "C" fn told(news: *const MIDINotification, _: *mut c_void) {
++        let mut number = 0;
++        // SAFETY: Core MIDI hands over a whole message, of the kind that its number says.
++        let known = unsafe { (*news).messageID as u32 == kMIDIMsgObjectAdded as u32 && MIDIObjectGetIntegerProperty((*news.cast::<MIDIObjectAddRemoveNotification>()).child, kMIDIPropertyUniqueID, &mut number) == 0 };
++        if known && let Ok(mut came) = CAME.lock() {
++            *came.entry((number as u32).to_string()).or_default() += 1;
++        }
++    }
++
++    pub fn hear() {
++        const HANDLED: i32 = 4;
++        static ASKED: Once = Once::new();
++        ASKED.call_once(|| {
++            let (name, mut client) = (CFString::from_static_str("GeekNet Recording"), 0);
++            // SAFETY: it is there for as long as the program, and what it calls needs nothing else.
++            unsafe { MIDIClientCreate(from_ref(&*name).cast(), Some(told), null_mut(), &mut client) };
++        });
++        // SAFETY: this thread does what is waiting for it already, and waits for nothing.
++        let _ = (0..1000).find(|_| unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) } != HANDLED);
++    }
++
++    pub fn mark(id: String) -> String {
++        if std::env::var("GEEKNET_BEFORE").is_ok() {
++            return id;
++        }
++        let came = CAME.lock().ok().and_then(|came| came.get(&id).copied()).unwrap_or_default();
++        format!("{id} {came}")
++    }
+ }
+ 
+ impl Wires {
+@@ -146,7 +184,7 @@ impl Wires {
+         let port = |name: Option<String>, id: String| name.map(|name| Port { name: plain(&name), mark: mark(id) });
+         let list = |ports: Vec<Option<Port>>| -> Vec<Port> { ports.into_iter().flatten().filter(|port| !port.name.starts_with(NAME) && !port.name.starts_with("Midi Through")).collect() };
+         #[cfg(target_os = "macos")]
+-        hear_news();
++        news::hear();
+         // Without it, asking would only fill the journal of the computer.
+         let there = !cfg!(target_os = "linux") || std::path::Path::new("/dev/snd/seq").exists();
+         let ins = there.then(|| MidiInput::new(NAME).ok()).flatten();
+diff --git a/recording-studio/tests/test_midi.py b/recording-studio/tests/test_midi.py
+index 343174b..519ac0e 100644
+--- a/recording-studio/tests/test_midi.py
++++ b/recording-studio/tests/test_midi.py
+@@ -154,14 +154,17 @@ HEARS = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
+ 
+ 
+ class Virtual(Plug):
+-    """A device that every program on this Mac sees, as if its plug were in."""
++    """A device that every program on this Mac sees, as if its plug were in. When it is back it has its number of before, as a
++    real one."""
+ 
+-    def __init__(self, plugs, name):
++    def __init__(self, plugs, name, number):
+         super().__init__()
+         self.plugs, self.ticks, self.ears = plugs, [], HEARS(self.listen)      # Core MIDI calls it for as long as it is there
+         self.source, self.target = ctypes.c_uint32(), ctypes.c_uint32()
+         plugs.does("MIDISourceCreate", plugs.client, plugs.text(name), ctypes.byref(self.source))
+         plugs.does("MIDIDestinationCreate", plugs.client, plugs.text(name), self.ears, None, ctypes.byref(self.target))
++        for side, one in enumerate((self.source, self.target)):
++            plugs.does("MIDIObjectSetIntegerProperty", one, plugs.number, 8490 * number + side)
+ 
+     def listen(self, packets, *_):
+         place, now = packets + 4, time.monotonic()
+@@ -190,7 +193,7 @@ class CoreMidi:
+         self.midi, core = (ctypes.CDLL(f"/System/Library/Frameworks/{name}.framework/{name}") for name in ("CoreMIDI", "CoreFoundation"))
+         core.CFStringCreateWithCString.restype = ctypes.c_void_p
+         self.text = lambda words: ctypes.c_void_p(core.CFStringCreateWithCString(None, words.encode(), 0x08000100))
+-        self.client, self.there = ctypes.c_uint32(), []
++        self.client, self.there, self.number = ctypes.c_uint32(), [], ctypes.c_void_p.in_dll(self.midi, "kMIDIPropertyUniqueID")
+         self.does("MIDIClientCreate", self.text("the tests"), None, None, ctypes.byref(self.client))
+ 
+     def does(self, what, *more):
+@@ -201,7 +204,7 @@ class CoreMidi:
+         return self.NAMES if set(self.NAMES) <= set(inputs) else None
+ 
+     def put_in(self):
+-        self.there = [Virtual(self, name) for name in self.NAMES]
++        self.there = [Virtual(self, name, number) for number, name in enumerate(self.NAMES, 1)]
+         return self.there
+ 
+     def pull_out(self):

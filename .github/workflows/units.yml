@@ -1,0 +1,35 @@
+# Only for a while: a KORG whose cable was loose for a moment, at a Mac, where it has the same number when it is back.
+name: Units
+on:
+  push:
+    branches: [claude/project-thread-98ux75]
+    paths: [".github/workflows/units.yml", ".github/units/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  units:
+    if: contains(github.event.head_commit.message, '[units]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: recording-studio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo mdutil -a -i off || true
+      - run: git -C .. apply .github/units/bench.patch && git -C .. diff --stat
+      - run: rustup update stable --no-self-update
+      - run: cargo build --release --locked
+      - name: As it was
+        run: GEEKNET_BEFORE=1 PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_midi.py -v || true
+      - name: As it is now
+        if: ${{ !cancelled() }}
+        run: for _ in 1 2 3 4; do PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_midi.py -v || touch failed; done; [ ! -f failed ]
