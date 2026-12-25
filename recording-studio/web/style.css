@@ -84,8 +84,10 @@ svg.icon { width: 1.28rem; height: 1.28rem; flex: none; fill: none; stroke: curr
 [dir=rtl] svg.icon-leave { transform: scaleX(-1); }
 
 button, input, select, textarea { font: inherit; color: inherit; }
-/* A finger that stays on a button for a moment does not mark its words. */
-button { user-select: none; -webkit-user-select: none; display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 2.57rem; padding: 0 1rem; transition: background-color .12s, border-color .12s;
+/* A finger that stays on a button or beside the keys for a moment does not mark the words there. */
+button, h1, h2, h3, label, legend, summary, output { user-select: none; -webkit-user-select: none; }
+input, textarea { user-select: text; -webkit-user-select: text; }
+button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 2.57rem; padding: 0 1rem; transition: background-color .12s, border-color .12s;
   border: 1px solid var(--border); border-radius: 8px; background: var(--control); font-size: .93rem; font-weight: 600; cursor: pointer; }
 button svg.icon { width: 1.14rem; height: 1.14rem; }
 button:hover:not(:disabled) { background: var(--hover); }
@@ -214,9 +216,11 @@ input.bank { width: 5rem; }
 .song { flex: 1; display: grid; grid-template-columns: 17rem minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; min-height: 260px; overflow: hidden; }
 .song .corner, .song .ruler { border-bottom: 1px solid var(--border); background: var(--bar); height: 2.9rem; }
 .song .corner { display: flex; align-items: center; gap: 4px; padding-inline: 10px; border-inline-end: 1px solid var(--border); }
-.song .ruler { direction: ltr; position: relative; touch-action: none; cursor: pointer; }
-.song .ruler canvas { display: block; width: 100%; height: 100%; }
-.song .lanes { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; overflow-y: auto; align-content: start; position: relative; }
+/* The bar that scrolls the tracks takes its room from the ruler too, so that a second is at the same place in both. */
+.song .ruler, .song .lanes { overflow: hidden auto; scrollbar-gutter: stable; }
+.song .ruler { position: relative; touch-action: none; cursor: pointer; overflow-y: hidden; }
+.song .ruler canvas { display: block; width: 100%; height: 100%; direction: ltr; }
+.song .lanes { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-content: start; position: relative; }
 .lane-head { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 6px; align-content: center; height: 5.6rem; padding: 6px 10px; border-inline-end: 1px solid var(--border); border-bottom: 1px solid var(--hairline); background: var(--solid); cursor: default; }
 .lane-head.chosen { background: color-mix(in srgb, var(--text) 9%, var(--solid)); }
 .lane-head.chosen::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: 3px; background: var(--line); }
@@ -237,7 +241,7 @@ input.bank { width: 5rem; }
 .song .scroll { grid-column: 2; direction: ltr; padding-inline: 8px; }
 .song .scroll-corner { border-inline-end: 1px solid var(--border); }
 .song .scroll, .song .scroll-corner { border-top: 1px solid var(--hairline); background: var(--bar); height: 2rem; }
-.song .playhead { position: absolute; top: 0; width: 2px; margin-left: -1px; background: var(--program); pointer-events: none; z-index: 2; }
+.song .playhead { grid-column: 2; position: absolute; top: 0; width: 2px; background: var(--program); pointer-events: none; z-index: 2; }
 .meter { height: 7px; background: var(--field); border: 1px solid var(--border); border-radius: 4px; overflow: hidden; direction: ltr; }
 .meter i { display: block; height: 100%; background: linear-gradient(90deg, var(--preview) 0 72%, var(--warning) 72% 92%, var(--program) 92%); clip-path: inset(0 100% 0 0); }
 .meter + .meter { margin-top: 3px; }
@@ -407,7 +411,8 @@ details[open] > summary::after { transform: rotate(225deg) translate(-2px, -2px)
 .drop { display: grid; justify-items: center; gap: 10px; padding: 20px; border: 1.5px dashed var(--border); border-radius: 10px; text-align: center; }
 .drop.over { border-color: var(--line); background: var(--selected); }
 
-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 20px 22px; color: var(--ink); background: var(--solid); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 24px 64px rgb(0 0 0 / .42); }
+/* --above and --below: what the keyboard of a tablet leaves out of sight. */
+dialog { width: min(560px, calc(100vw - 32px)); inset-block: var(--above, 0px) var(--below, 0px); max-height: calc(100vh - 32px); max-height: calc(100dvh - var(--above, 0px) - var(--below, 0px) - 32px); padding: 20px 22px; color: var(--ink); background: var(--solid); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 24px 64px rgb(0 0 0 / .42); }
 dialog.wide { width: min(860px, calc(100vw - 32px)); }
 dialog::backdrop { background: rgb(0 0 0 / .6); }
 form { display: grid; gap: 14px; }
@@ -488,6 +493,8 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
   input[type=range], .song .scroll, .song .scroll-corner { min-height: 44px; } .mixer .fader input { min-height: 0; width: 44px; } }
 /* The song and the panel under it share the window: only the tracks move. */
 @media (min-width: 761px) and (min-height: 600px) { .on-song { height: 100vh; height: 100dvh; } .on-song > main { min-height: 0; } }
+/* On a low screen, such as a tablet that lies, the faders get more of it and the tracks less. */
+@media (min-height: 600px) and (max-height: 860px) { .desk:has(.mixer) { height: min(60vh, 100dvh - 18.5rem); max-height: none; } .song:has(+ .desk .mixer) { min-height: 10.5rem; } }
 @media (max-width: 1000px) {
   table.library :is(th, td):nth-child(n + 4):nth-child(-n + 11) { display: none; }
   table.library .brief { display: block; }
@@ -545,4 +552,7 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
   .facts > div { flex-basis: 45%; border-bottom: 1px solid var(--hairline); }
   #toast { inset-inline-end: 16px; bottom: 9rem; }
 }
+/* On a phone that lies the whole page moves, so what is under the tracks is as high as it needs to be. */
+@media (max-height: 599px) { .desk { max-height: none; overflow: visible; } .desk:has(.mixer) { height: 24rem; } }
+@media (max-height: 599px) and (min-width: 761px) { .desk:has(.tune) { height: 24rem; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

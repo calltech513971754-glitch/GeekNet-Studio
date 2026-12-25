@@ -36,6 +36,11 @@ final class Look: XCTestCase {
         return seen.frame
     }
 
+    /// A place on the screen, from its corner.
+    @MainActor func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+        safari.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(CGVector(dx: x, dy: y))
+    }
+
     @MainActor func size(_ thing: XCUIElement) -> CGFloat {
         guard let box = spot(thing) else { return 0 }
         return box.width * box.height
@@ -47,7 +52,7 @@ final class Look: XCTestCase {
         repeat {
             let found = exact ? inside(words) ?? one(words) : one(words)
             if found.waitForExistence(timeout: max(1, until.timeIntervalSinceNow)), let box = spot(found) {
-                let place = safari.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(CGVector(dx: box.midX, dy: box.midY))
+                let place = at(box.midX, box.midY)
                 if holds > 0 { place.press(forDuration: holds) } else { place.tap() }
                 say("pressed \(words) at \(box)")
                 return true
@@ -89,11 +94,12 @@ final class Look: XCTestCase {
 
         tap("קלידים", exact: true)
         sleep(3)
-        if let keys = inside("מקלדת") {
-            say("the keyboard \(keys.frame)")
-            keys.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.85)).press(forDuration: 2)
-            say("one key was held")
-            drag(keys, CGVector(dx: 0.2, dy: 0.85), CGVector(dx: 0.8, dy: 0.85))
+        // The keys have no name that an iPad would tell. They lie under their heading, over the whole width.
+        if let word = inside("מקלדת"), let box = spot(word) {
+            let low = box.maxY + 200
+            at(500, low).press(forDuration: 2)
+            say("one key was held, \(low) from the top")
+            at(150, low).press(forDuration: 0.1, thenDragTo: at(900, low))
             say("a finger went over the keys")
         }
         shot("02-keys-after")
@@ -124,23 +130,34 @@ final class Look: XCTestCase {
         sleep(2)
         shot("07-library")
 
-        tap("פרויקטים", exact: true)
-        sleep(2)
-        tap("פרויקט חדש", exact: true)
-        sleep(1)
-        tap("שם השיר", exact: true)
-        sleep(1)
-        safari.typeText("Layla")
-        shot("08-writes")
-        tap("ביטול", must: false, exact: true)
-
         XCUIDevice.shared.orientation = .portrait
         sleep(3)
         for (index, page) in ["השיר", "קלידים", "קורג", "הגדרות"].enumerated() {
             tap(page, exact: true)
             sleep(3)
-            shot("\(["09", "10", "11", "12"][index])-upright")
+            shot("\(["08", "09", "10", "11"][index])-upright")
         }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(3)
+
+        tap("פרויקטים", exact: true)
+        sleep(2)
+        tap("פרויקט חדש", exact: true)
+        sleep(2)
+        tap("שם השיר", exact: true)
+        sleep(2)
+        safari.typeText("Layla")
+        sleep(3)
+        shot("12-writes")
+        at(590, 350).press(forDuration: 0.1, thenDragTo: at(590, 190))
+        sleep(2)
+        shot("13-further-down")
+        for field in ["שם השיר", "אלבום", "יצירת הפרויקט"] {
+            if let thing = inside(field, within: 5), let box = spot(thing) { say("\(field) is at \(box)") }
+        }
+        safari.typeText("\n")
+        sleep(5)
+        shot("14-made")
         say("no connection is shown: \(one("אין קשר").exists)")
         XCUIDevice.shared.orientation = .landscapeLeft
         sleep(2)

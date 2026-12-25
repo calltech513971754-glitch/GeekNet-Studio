@@ -73,14 +73,18 @@ say("notes", admin.whole()["notes"])
 (FOLDER / "ready.json").write_text(json.dumps({"cookie": tablet.cookie}))
 say("ready")
 
-before, loud, said, strips, flags = None, 0.0, 0.0, None, None
+before, loud, said, strips, flags, song = None, 0.0, 0.0, None, None, None
 while not (FOLDER / "stop").exists():
     try:
-        now, strips_now = admin.state()["now"], [[track["name"], track["strip"]["volume"], track["strip"]["pan"]] for track in admin.project()["tracks"]]
+        now, project = admin.state()["now"], admin.project()
+        strips_now = [[track["name"], track["strip"]["volume"], track["strip"]["pan"]] for track in project["tracks"]]
     except OSError as error:
         say("no answer", error)
         time.sleep(1)
         continue
+    if song != project["name"]:
+        song = project["name"]
+        say("the song", song)
     if strips != strips_now:
         strips = strips_now
         say("volumes and sides", json.dumps(strips, ensure_ascii=False))

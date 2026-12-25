@@ -336,9 +336,9 @@ function movePlayhead() {
     }
   }
   if (!now.recording && rolled) { rolled = null; requestAnimationFrame(drawSong); }
-  const x = (inSeconds(position()) - view.from) * view.scale, box = songArea.lanes.getBoundingClientRect(), ruler = songArea.ruler.getBoundingClientRect();
+  const x = (inSeconds(position()) - view.from) * view.scale;
   songArea.line.hidden = x < 0 || x > width;
-  songArea.line.style.left = `${ruler.left - box.left + x}px`;
+  songArea.line.style.left = `${Math.min(Math.max(x - 1, 0), width - 2)}px`;       // never over the edge, or the tracks could be moved sideways
   songArea.line.style.height = `${songArea.lanes.scrollHeight}px`;
   moveTuneLine();
 }

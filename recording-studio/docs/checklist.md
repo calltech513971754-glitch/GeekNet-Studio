@@ -14,7 +14,7 @@ What the specification asks for, and how it stands on 25 December 2026, version 
 | Dark and light, Hebrew, Arabic, English, right to left | Works | Five color themes. Looked at in widths of 360, 768 and 1280 |
 | Recording state, time, tempo, free disk, sound card, latency, processor and memory | Works | The latency is the way from microphone to headphones, by the card's own clock |
 | Fixed tabs, no scrolling of the main page, size of text and buttons | Works | Three sizes |
-| Two screens, tablet | Needs a device | The mixer and the keys open in windows of their own. Not tried with a finger on a real tablet |
+| Two screens, tablet | Needs a device | The mixer and the keys open in windows of their own. A finger worked the studio on an iPad that a Mac computes; not tried on a real tablet |
 | Roles: administrator, sound engineer, singer, listener | Works | With two-step verification for everybody |
 
 ## 2. Projects and recording

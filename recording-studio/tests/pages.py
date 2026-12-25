@@ -57,6 +57,14 @@ FAULTS = """() => {
     const parts = [...row.children].map((one) => [one, one.getBoundingClientRect()]).filter(([, box]) => box.width && box.height);
     parts.forEach(([one, a], index) => { for (const [other, b] of parts.slice(index + 1)) if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2) found.push(`on each other: ${name(one)} and ${name(other)}`); });
   }
+  // A second is at the same place in the ruler, in every track and under the line that moves.
+  const ruler = document.querySelector(".ruler canvas")?.getBoundingClientRect(), lanes = document.querySelector(".lanes"), line = document.querySelector(".lanes .playhead:not([hidden])");
+  for (const lane of document.querySelectorAll(".lane canvas")) {
+    const box = lane.getBoundingClientRect(), off = [box.left - ruler.left, box.right - ruler.right].map(Math.round);
+    if (off.some(Boolean)) found.push(`a track beside its ruler: ${off}`);
+  }
+  if (lanes?.scrollWidth > lanes?.clientWidth) found.push(`the tracks move sideways by ${lanes.scrollWidth - lanes.clientWidth}`);
+  if (line && document.querySelector(".clock").textContent.startsWith("00:00.000") && document.querySelector(".song .scroll input").value === "0" && Math.abs(line.getBoundingClientRect().left - ruler.left) > 1) found.push(`the line beside its place: ${line.getBoundingClientRect().left - ruler.left}`);
   return [...new Set(found)].slice(0, 10);
 }"""
 # The own volumes of a card, as a Mac and as Linux have them. The test card has none.
@@ -144,6 +152,12 @@ class Browser:
     def hand(self, *actions):
         self.ask("POST", "/actions", actions=[{"type": "pointer", "id": "hand", "parameters": {"pointerType": "mouse"}, "actions": list(actions)}])
 
+    def size(self, width, height):
+        """The page itself gets this size, whatever the browser has around it."""
+        self.ask("POST", "/window/rect", x=0, y=25, width=width, height=height)
+        beside, above = self.run("() => [outerWidth - innerWidth, outerHeight - innerHeight]")
+        self.ask("POST", "/window/rect", x=0, y=25, width=width + beside, height=height + above)
+
     def shot(self, name):
         self.count += 1
         (self.folder / f"{self.count:02}-{name}.png").write_bytes(base64.b64decode(self.ask("GET", "/screenshot")))
@@ -229,6 +243,43 @@ class Person:
             browser.there("dialog[open]")
             self.look(f"{language}-dialog-{button}")
             browser.run("() => document.querySelectorAll('dialog').forEach((box) => box.close())")
+
+    def answers_on_a_tablet(self):
+        """The keyboard of a tablet covers the lower half of the page. All of a question can be reached above it."""
+        browser = self.browser
+        browser.size(1180, 735)
+        self.go("projects")
+        self.press("project_new")
+        browser.there("dialog[open] input")
+        hidden = browser.run("""() => {
+          const box = document.querySelector("dialog[open]"), before = box.getBoundingClientRect(), left = { height: 300, offsetTop: 40, scale: 1 }, hidden = [];
+          for (const one of [...box.querySelectorAll("input, select, button"), box]) {
+            one.focus();
+            stayInSight(left);
+            const place = one.getBoundingClientRect();
+            if (place.top < 40 || place.bottom > 340) hidden.push(`${one.name || one.textContent || one.title}: ${place.top} to ${place.bottom}`);
+          }
+          stayInSight({ height: innerHeight, offsetTop: 0, scale: 1 });
+          if (box.getBoundingClientRect().top !== before.top) hidden.push("it does not go back");
+          return hidden;
+        }""")
+        browser.run("() => document.querySelector('dialog').close()")
+        assert not hidden, f"under the keyboard of a tablet: {hidden}"
+
+    def shows_whole_faders(self):
+        """On a tablet and on a phone, upright and lying, a fader can be seen whole between the tabs and the row that plays."""
+        browser = self.browser
+        for size in ((390, 844), (844, 390), (1180, 735)):
+            browser.size(*size)
+            self.go("song")
+            self.press("tab_mixer")
+            tall, over, under, size = browser.run("""() => {
+              const place = (what) => document.querySelector(what).getBoundingClientRect();
+              document.querySelector(".mixer").scrollIntoView({ block: "end" });
+              const fader = place(".mixer .fader input");
+              return [fader.height, fader.top - place(".desk .tabs").bottom, place(".transport").top - fader.bottom, `${innerWidth} by ${innerHeight}`];
+            }""")
+            assert tall > 80 and over >= 0 and under >= 0, f"a fader of {tall} at {size}, {over} under the tabs and {under} above the row that plays"
 
     def plays_the_keys(self):
         browser = self.browser
@@ -327,7 +378,7 @@ def main(name, folder):
         for language, size in SIZES.items():
             steps.append((f"every page, {language}, {size[0]} wide", lambda language=language, size=size: person.every_page(language, *size)))
             steps.append((f"questions, {language}", lambda language=language: person.dialogs(language)))
-        steps += [("plays the keys", person.plays_the_keys), ("listens", person.listens), ("finds the KORG", person.finds_the_korg), ("stays on", person.stays_on)]
+        steps += [("shows whole faders", person.shows_whole_faders), ("answers on a tablet", person.answers_on_a_tablet), ("plays the keys", person.plays_the_keys), ("listens", person.listens), ("finds the KORG", person.finds_the_korg), ("stays on", person.stays_on)]
         for what, step in steps:
             began = time.monotonic()
             try:

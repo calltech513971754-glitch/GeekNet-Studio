@@ -180,6 +180,14 @@ function dialog(title, content, buttons = [], className = "") {
   return box;
 }
 
+/** The keyboard of a tablet lies over the lower half of the page. A question stays in the part that is left. */
+function stayInSight({ height, offsetTop, scale } = visualViewport) {
+  const all = document.documentElement.clientHeight, covered = scale < 1.02 && all - height > 120;
+  for (const [name, value] of [["--above", offsetTop], ["--below", all - height - offsetTop]]) document.documentElement.style.setProperty(name, `${covered ? Math.max(0, Math.round(value)) : 0}px`);
+  if (covered && document.activeElement?.closest("dialog")) document.activeElement.scrollIntoView({ block: "nearest" });
+}
+for (const event of ["resize", "scroll"]) window.visualViewport?.addEventListener(event, () => stayInSight());
+
 /** The button says again what will happen. */
 function confirmed(title, text, label, action) {
   const box = dialog(title, h("p", {}, text), [
