@@ -35,49 +35,47 @@ jobs:
           export PROGRAM="$(find "$RUNNER_TEMP/program" -name geeknet-recording -type f)"
           mkdir -p "$RUNNER_TEMP/first"
           python3 -u -B - <<'PYTHON'
-          import os, subprocess, sys, time
+          import os, re, subprocess, sys, threading, time
           from pathlib import Path
           sys.path.insert(0, "tests")
           import by_hand, pages
           from test_whole import Studio
           folder = Path(os.environ["RUNNER_TEMP"]) / "first"
           studio, hands = Studio(18605, faster=1), pages.ByHand("by-hand", folder)
-          def say(what, ask):
-              try:
-                  print(what, "|", ask(), flush=True)
-              except Exception as error:
-                  print(what, "| NOT:", str(error)[:300], flush=True)
+          sent = threading.Event()
+          def watch():
+              sent.wait()
+              for number in range(4):
+                  time.sleep(3)
+                  subprocess.run(["sample", "Safari", "1", "10", "-file", folder / f"{number}.txt"], capture_output=True)
+                  text = (folder / f"{number}.txt").read_text(errors="replace")
+                  lines = text[text.index("Call graph"):].split("\n")[1:70]
+                  print(f"--- {number}", time.strftime("%T"), *(re.sub(r"  +\[0x.*", "", line)[:170] for line in lines), sep="\n", flush=True)
+          threading.Thread(target=watch, daemon=True).start()
+          click = hands.click
+          hands.click = lambda selector: (click(selector), sent.set())
           try:
-              secret = pages.prepare(studio)
-              person = pages.Person(hands, studio, secret)
+              person = pages.Person(hands, studio, pages.prepare(studio))
               try:
                   person.comes_in()
-                  print("came in")
+                  print("came in", time.strftime("%T"))
               except AssertionError as error:
-                  print("did not come in:", error)
+                  print("did not come in:", error, time.strftime("%T"))
               subprocess.run(["screencapture", "-x", folder / "80-all.png"])
-              say("state", lambda: hands.run("() => [document.visibilityState, document.hasFocus(), document.activeElement?.name, !!document.querySelector('form [name=code]')]"))
-              say("frame", lambda: hands.run("() => new Promise((go) => { requestAnimationFrame(() => go('comes')); setTimeout(() => go('does not come'), 1500); })"))
-              say("in front", lambda: by_hand.script('tell application "System Events" to get name of every process whose frontmost is true'))
-              say("windows", lambda: by_hand.events("get name of every window"))
-              say("parts", lambda: by_hand.events("get {role, description} of every UI element of window 1"))
-              say("sheets", lambda: by_hand.events("get entire contents of every sheet of window 1"))
-              say("all", lambda: by_hand.events("get role of every UI element of every window"))
-              say("others", lambda: by_hand.script('tell application "System Events" to get name of every process whose visible is true'))
-              by_hand.script('tell application "System Events" to key code 53')
-              time.sleep(2)
-              subprocess.run(["screencapture", "-x", folder / "81-escape.png"])
-              say("frame after Escape", lambda: hands.run("() => new Promise((go) => { requestAnimationFrame(() => go('comes')); setTimeout(() => go('does not come'), 1500); })"))
+              time.sleep(5)
           finally:
               hands.end()
               studio.end()
           PYTHON
+          python3 -u -B tests/pages.py by-hand "$RUNNER_TEMP/plain"; echo "exit $?"
+          defaults write -g AppleShowScrollBars -string Always
+          python3 -u -B tests/pages.py by-hand "$RUNNER_TEMP/bars"; echo "exit $?"
           defaults read com.apple.Safari | grep -i "autofill\|password" | head -20
       - name: Pictures
         if: ${{ !cancelled() }}
         run: |
           cd "$RUNNER_TEMP"
-          screencapture -x plain/99-screen.png
+          mkdir -p plain; screencapture -x plain/99-screen.png
           for one in first/*.png plain/*-he-1440-song.png plain/*-en-800-score.png plain/*-he-390-song.png plain/99-screen.png bars/*-he-1440-song.png bars/*-en-800-song-2.png bars/*-ar-1024-played.png plain/*wrong.png bars/*wrong.png; do
             [ -f "$one" ] || continue
             sips -Z 1000 -s format jpeg -s formatOptions 50 "$one" --out picture.jpg > /dev/null
