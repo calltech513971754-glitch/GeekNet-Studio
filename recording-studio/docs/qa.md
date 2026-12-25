@@ -1,6 +1,6 @@
 # QA report
 
-As of 25 December 2026, version 0.6.1.
+As of 25 December 2026, version 0.6.2.
 
 **No real sound card, microphone, KORG, tablet or QNAP has been tried yet, and no person has opened the application on a Mac.** Everything below ran on computers of GitHub and on a developer's computer without sound. The sound cards were these three:
 
@@ -124,6 +124,7 @@ As of 25 December 2026, version 0.6.1.
 - On an iPad that lies, the faders of the mixer were cut off at their lower end. On a phone that lies there was hardly room for them or for the tuning, and the row that plays took two lines.
 - With more tracks than the screen holds, a browser with a scroll bar that takes room showed the tracks 10 points beside the ruler, in Hebrew and Arabic.
 - In the engine of Safari a long name of a track pushed all tracks 19 points beside the ruler, where the bar for scrolling takes room, as on a Mac with a mouse. GitHub's Macs have no mouse and never showed it. WebKitGTK did.
+- The pages to sign in and to set up a new studio moved down by 7 percent of their window, and nothing was there.
 - A finger that was held beside the keys marked the heading above them.
 - An exported file had the seconds since 1970 in its name. Now it has the date and the time, as the clock of the studio's computer shows them.
 - The left half of the keys was silent as long as no band played, on the screen and on a keyboard. Half a piano would have been missing from a recording. Now it sounds until the band begins.

@@ -202,7 +202,7 @@ class Instruments(unittest.TestCase):
     def choose(self, **more):
         self.client.do("keys", keys={**self.client.whole()["keys"], **more})
         time.sleep(0.2)     # the engine says how it is several times a second
-        self.client.until(lambda state: not state["now"]["loading"], 10, "the sounds")
+        self.client.until(lambda state: state["now"]["card"] and not state["now"]["loading"], 10, "the sounds")
 
     def recorded(self, inputs, play):
         """What the keys or the band give to a new song while play(live) goes on."""
@@ -211,7 +211,7 @@ class Instruments(unittest.TestCase):
         client.do("desk", desk={**client.whole()["desk"], "count_in": 0})
         client.do("add_track", name="קלידים")
         client.do("track", track=1, name="קלידים", inputs=inputs, armed=True, monitor=False)
-        client.until(lambda state: (state["whole"]["card"] or {}).get("rate") == RATE and not state["now"]["loading"], 10, "the card")
+        client.until(lambda state: state["now"]["card"] and (state["whole"]["card"] or {}).get("rate") == RATE and not state["now"]["loading"], 10, "the card")
         client.do("record", **{"from": 0})
         client.until(lambda state: state["now"].get("recording") and state["now"]["position"] > 0, 10, "recording")
         live = client.live()
