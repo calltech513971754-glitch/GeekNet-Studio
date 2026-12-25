@@ -4,8 +4,9 @@
 
 const assert = require("node:assert/strict"), fs = require("node:fs"), path = require("node:path"), test = require("node:test"), vm = require("node:vm");
 
-const element = { dataset: {}, style: { setProperty() {} }, classList: { toggle() {} } };
-const page = vm.createContext({ localStorage: { getItem: () => null, setItem() {} }, document: { documentElement: element, getElementById: () => element, addEventListener() {}, querySelectorAll: () => [] },
+const element = { dataset: {}, style: { setProperty() {} }, classList: { toggle() {} }, append() {}, remove() {}, setAttribute() {} };
+const page = vm.createContext({ localStorage: { getItem: () => null, setItem() {} }, document: { documentElement: element, body: element, getElementById: () => element, addEventListener() {}, querySelectorAll: () => [],
+    createElement: () => ({ ...element }), createRange: () => ({ setStart() {}, setEnd() {}, getBoundingClientRect: () => ({ left: 0 }) }) }, getComputedStyle: () => ({ writingMode: "vertical-lr" }), CanvasRenderingContext2D: class {},
   matchMedia: () => ({ addEventListener() {} }), addEventListener() {}, setInterval() {}, requestAnimationFrame() {} });
 for (const name of ["theme", "icons", "words", "app", "timeline", "keys", "tune"]) vm.runInContext(fs.readFileSync(path.join(__dirname, "../web", `${name}.js`), "utf8"), page, { filename: `${name}.js` });
 const { SCALES, degreesOf, nearestDegree, guessScale, arrange, changesIn, tunes, wishes, keep, open } = vm.runInContext(`({ SCALES, degreesOf, nearestDegree, guessScale, arrange, changesIn, tunes, wishes, keep,
