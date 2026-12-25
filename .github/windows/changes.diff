@@ -37,7 +37,7 @@ index 8cff593..69d38d0 100644
          Want::Outputs(_) => device.supported_output_configs().map_err(code)?.collect(),
      };
 diff --git a/recording-studio/src/engine.rs b/recording-studio/src/engine.rs
-index 36cb844..45e4907 100644
+index 36cb844..4d03a5f 100644
 --- a/recording-studio/src/engine.rs
 +++ b/recording-studio/src/engine.rs
 @@ -485,6 +485,7 @@ type Stamp = (u64, u64); // a frame and its time in nanoseconds
@@ -48,24 +48,8 @@ index 36cb844..45e4907 100644
      index: u64,
      next: u64,
      late: f64,  // frames since the clock jumped
-@@ -497,9 +498,23 @@ struct Clock {
- /// right when the card has really begun again.
- const WATCHED: u8 = 16;
+@@ -499,7 +500,7 @@ const WATCHED: u8 = 16;
  
-+/// Only for a while: how far the clocks of a card on Windows tremble.
-+pub static TREMBLES: [std::sync::Mutex<Vec<i64>>; 2] = [const { std::sync::Mutex::new(vec![]) }; 2];
-+
-+pub fn trembles() {
-+    for (place, what) in TREMBLES.iter().zip(["input", "output"]) {
-+        let mut all = std::mem::take(&mut *place.lock().unwrap());
-+        let calls = all.len();
-+        let odd: Vec<i64> = all.iter().copied().filter(|late| late.abs() > 100).collect();
-+        all.sort();
-+        let at = |part: f64| all.get((calls as f64 * part) as usize).copied().unwrap_or(0);
-+        eprintln!("{what}: {calls} calls, late from {} to {}, half of them from {} to {}, odd: {odd:?}", at(0.0), at(0.9999), at(0.25), at(0.75));
-+    }
-+}
-+
  impl Clock {
      fn new(rate: f64, gives: bool) -> Self {
 -        Self { rate, gives, index: 0, next: 0, late: 0.0, early: 0, jumped: 0, said: 0 }
@@ -73,17 +57,16 @@ index 36cb844..45e4907 100644
      }
  
      /// How many frames are missing before these. Below zero: nobody ever heard so many of those that the card was given
-@@ -507,7 +522,8 @@ impl Clock {
+@@ -507,7 +508,7 @@ impl Clock {
      fn missed(&mut self, time: u64, frames: usize, gap: bool) -> i64 {
          let late = if self.next > 0 { (time as f64 - self.next as f64) * self.rate / 1e9 } else { 0.0 };
          self.next = time + (frames as f64 * 1e9 / self.rate) as u64;
 -        self.said = if gap { WATCHED } else { self.said.saturating_sub(1) };
-+        TREMBLES[self.gives as usize].lock().unwrap().push(late as i64);
 +        self.said = if gap || self.quiet { WATCHED } else { self.said.saturating_sub(1) };
          let least = frames as f64 / 4.0;
          if late.abs() > least && late.abs() < self.rate * 10.0 {
              self.late = if self.jumped > 0 { self.late } else { 0.0 };
-@@ -643,6 +659,9 @@ impl Speak {
+@@ -643,6 +644,9 @@ impl Speak {
          self.waits = missed.min(0).unsigned_abs() as usize;
          let missed = missed.max(0) as usize;
          self.shared.skipped.fetch_add(missed as u64, Relaxed);
@@ -93,14 +76,6 @@ index 36cb844..45e4907 100644
          if missed > 0 && self.scene.playing {
              self.elapsed += missed as i64;
              self.scene.owed.iter_mut().for_each(|owed| *owed += missed);
-@@ -1864,6 +1883,7 @@ impl Engine {
-         self.tell(Tell::Stop);
-         let _ = self.spools.send(None);
-         self.until = None;
-+        trembles();
-         let mut ended = NOT_YET;
-         if self.recording.is_some() && error.is_none() && let Some(device) = &self.device {
-             let shared = device.shared.clone();
 diff --git a/recording-studio/src/main.rs b/recording-studio/src/main.rs
 index 18c8830..ce1b169 100644
 --- a/recording-studio/src/main.rs
@@ -396,13 +371,14 @@ index f21cc97..7482af8 100644
              with self.assertRaises(Refused) as refused:
 diff --git a/recording-studio/tests/windows.py b/recording-studio/tests/windows.py
 new file mode 100644
-index 0000000..401ec1b
+index 0000000..f8b2511
 --- /dev/null
 +++ b/recording-studio/tests/windows.py
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,110 @@
 +"""The program with the sound system of a real Windows, and with a sound card that is only software. What goes to its
 +loudspeaker is heard again, because Windows lets a program listen there: a cable without a cable. It shows whether a
-+recording lies where it was sung. To pull the card out, Windows is told to switch it off, which an administrator may do.
++recording lies where it was sung. A card of software cannot be pulled out while it plays, so the sound service of Windows
++is stopped, which takes every card away from every program.
 +
 +    python -B tests/windows.py PROGRAM"""
 +
@@ -417,16 +393,9 @@ index 0000000..401ec1b
 +from soundcard import choose, length, near, places, song
 +from test_whole import PASSWORD, RATE, Studio, codes
 +
-+CARD, SPEAKERS = (f"Get-PnpDevice -Class {kind} -FriendlyName '*Scream*' | Where-Object Status -ne 'Unknown'" for kind in ("MEDIA", "AudioEndpoint"))
-+# Windows does not always do the first of them while something plays.
-+WAYS = [(f"{CARD} | {{}}-PnpDevice -Confirm:$false -ErrorAction Stop", "Disable", "Enable"), (f"pnputil /{{}}-device ({CARD}).InstanceId; exit $LASTEXITCODE", "disable", "enable"),
-+        (f"{SPEAKERS} | {{}}-PnpDevice -Confirm:$false -ErrorAction Stop", "Disable", "Enable")]
-+
-+
 +def windows(command):
 +    done = subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True, timeout=60)
-+    print(f"  {command}: {done.returncode} {done.stdout.strip()} {done.stderr.strip()[:600]}", flush=True)
-+    return done.returncode == 0
++    assert done.returncode == 0, f"{command}: {done.stdout.strip()} {done.stderr.strip()[:600]}"
 +
 +
 +def measured(client):
@@ -474,13 +443,13 @@ index 0000000..401ec1b
 +    song(client, "pulled out", rate)
 +    client.do("record", **{"from": 0})
 +    place = client.until(lambda state: state["now"]["recording"] and state["now"].get("position", 0) > rate * 2 and state["now"]["position"], 20, "two seconds")
-+    way, _, again = next(way for way in WAYS if windows(way[0].format(way[1])))
++    windows("Stop-Service Audiosrv -Force -ErrorAction Stop")
 +    client.until(lambda state: not state["whole"]["card"] and "card_lost" in codes(client), 20, "the loss of the card")
 +    client.until(lambda state: client.project()["tracks"][1]["takes"], 20, "the take")
 +    kept, song_at = length(client), place / rate
 +    assert kept > song_at - 0.2, f"{kept:.2f} seconds were kept of {song_at:.2f}"
 +    client.until(lambda state: card not in [one["id"] for one in state["whole"]["cards"]], 20, "a list without it")
-+    assert windows(way.format(again))
++    windows("Start-Service Audiosrv -ErrorAction Stop")
 +    client.until(lambda state: state["whole"]["card"] and card in [one["id"] for one in state["whole"]["cards"]], 30, "the card again")
 +    client.do("play", **{"from": 0})
 +    client.until(lambda state: state["now"]["position"] > rate, 20, "music again")
