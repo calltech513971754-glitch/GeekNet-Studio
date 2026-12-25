@@ -209,8 +209,9 @@ impl Wires {
         }
         if let Ok(mut out) = self.out.lock() {
             if let Some(line) = out.as_mut() && (!known[1].contains(&line.port) || self.wish.korg_out.as_ref() != Some(&line.port.name)) {
-                if self.clock.load(Relaxed) {
-                    let _ = line.to.send(&[0xFC]); // it would wait for the next tick
+                if self.clock.load(Relaxed) && line.to.send(&[0xFC]).is_ok() {
+                    // It would wait for the next tick. A Mac now and then loses what was said last when the line is closed at once.
+                    std::thread::sleep(Duration::from_millis(50));
                 }
                 *out = None;
             }

@@ -161,9 +161,13 @@ jobs:
             --target main --prerelease --latest=false --title "GeekNet Recording Studio for Mac $(date -u +%d.%m.%Y)" \
             --notes "A preview. For Macs with Apple silicon or an Intel processor, macOS 13 and later. It is not signed with a paid Apple account, so macOS asks before it opens it the first time: System Settings, Privacy & Security. It has not been tried with a real sound card on a Mac yet. Built from $GITHUB_SHA of $GITHUB_REF_NAME."
       # Safari has questions of its own for a person, and a hand may miss them. That does not hold the application back.
+      # The service for icons falls on these Macs whenever it is started, and is started again later each time. Safari waits for
+      # it, as a whole and for minutes, when it asks whether to keep a password. Without that service it goes on at once.
       - name: Every page in Safari, by hand
         if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'macos-26-intel' }}
-        run: PROGRAM="$PWD/target/release/geeknet-recording" python3 -u -B tests/pages.py by-hand "$RUNNER_TEMP/safari"
+        run: |
+          launchctl bootout "gui/$(id -u)/com.apple.iconservices.iconservicesagent" || true
+          PROGRAM="$PWD/target/release/geeknet-recording" python3 -u -B tests/pages.py by-hand "$RUNNER_TEMP/safari"
 
   disc:
     if: contains(github.event.head_commit.message, '[disc]')

@@ -163,9 +163,8 @@ class Hands:
         return value
 
     def drawn(self):
-        """After a password was sent Safari makes its question whether to keep it, and waits for the icons in that. On GitHub's
-        Macs the service that has them, iconservicesagent, ends whenever it is started, and is started again later each time.
-        Until it answers, Safari as a whole draws no page and takes no letters: mostly for a minute or two."""
+        """After a password was sent Safari makes its question whether to keep it, and waits for the icons in that. Until it has
+        them, Safari as a whole draws no page and takes no letters. On GitHub's Macs that took minutes, as the workflow says."""
         for _ in range(80):
             if self.run("() => Promise.race([new Promise((go) => requestAnimationFrame(() => requestAnimationFrame(() => go(true)))), new Promise((go) => setTimeout(go, 1500))])"):
                 return
