@@ -147,7 +147,7 @@ const WORDS = {
   show_title: ["הצגת הכותרת", "إظهار العنوان", "Show title"],
   hide_title: ["הסרת הכותרת", "إزالة العنوان", "Remove title"],
   update_title: ["עדכון הטקסט", "تحديث النص", "Update text"],
-  shortcuts: ["קיצורים: 1–9 בוחר לתצוגה מקדימה, רווח CUT, Enter מבצע AUTO.", "اختصارات: 1–9 للمعاينة، المسافة CUT، وEnter لتنفيذ AUTO.", "Shortcuts: 1–9 selects the preview, Space cuts, Enter runs AUTO."],
+  shortcuts: ["קיצורים: 1–9 בוחר לתצוגה מקדימה, רווח CUT, Enter מבצע AUTO. על מצלמה שנבחרה ברשימה עם Tab, רווח ו-Enter מעלים אותה לתצוגה מקדימה.", "اختصارات: 1–9 للمعاينة، المسافة CUT، وEnter لتنفيذ AUTO. على كاميرا محددة في القائمة بمفتاح Tab، المسافة وEnter ينقلانها إلى المعاينة.", "Shortcuts: 1–9 selects the preview, Space cuts, Enter runs AUTO. On a camera reached with Tab in the list, Space and Enter select it for the preview."],
   add_source: ["הוספת מקור", "إضافة مصدر", "Add source"],
   edit_source: ["עריכת מקור", "تعديل المصدر", "Edit source"],
   no_sources: ["אין עדיין מקורות. מצלמות שיתווספו יופיעו כאן ובמסך ההפקה.", "لا توجد مصادر بعد. ستظهر الكاميرات المضافة هنا وفي شاشة الإنتاج.", "No sources yet. Cameras you add appear here and on the production screen."],
