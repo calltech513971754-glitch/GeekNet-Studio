@@ -1,4 +1,4 @@
-# Only for a while: whether Safari still stands still after a password when it is told not to keep any, and how long.
+# Only for a while: where Safari stands still after a password was sent.
 name: Again
 on:
   push:
@@ -11,17 +11,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {after: nothing, keeps: "true"}
-          - {after: nothing, keeps: "false"}
-          - {after: application, keeps: "false"}
+        how: [escape, quiet]
+        which: [1, 2]
     runs-on: macos-26-intel
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - run: sudo mdutil -a -i off || true
       - run: curl -fsSLO https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/download/mac-2026.12.25-75/GeekNet-Recording-Mac.zip && shasum -a 256 GeekNet-Recording-Mac.zip
-      - run: defaults write com.apple.Safari AutoFillPasswords -bool ${{ matrix.keeps }} && defaults read com.apple.Safari AutoFillPasswords
-      - run: python3 -u -B .github/look/again.py GeekNet-Recording-Mac.zip "$RUNNER_TEMP/again" ${{ matrix.after }}
+      - run: python3 -u -B .github/look/again.py GeekNet-Recording-Mac.zip "$RUNNER_TEMP/again" ${{ matrix.how }}
