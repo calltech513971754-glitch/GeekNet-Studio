@@ -179,9 +179,11 @@ class Hands:
         self.hand({"type": "pointerMove", "x": x, "y": y}, {"type": "pointerDown"}, {"type": "pointerUp"})
 
     def type(self, selector, text):
+        """The letters are on their way when macOS says that it is done, and would land in the next field."""
         self.there(selector)
-        self.run("(selector) => document.querySelector(selector).focus()", selector)
+        before = self.run("(selector) => { const one = document.querySelector(selector); one.focus(); return one.value.length; }", selector)
         events(f"keystroke {json.dumps(text)}")
+        self.until(lambda: self.run("(selector) => document.querySelector(selector).value.length", selector) >= before + len(text), f"{len(text)} letters in {selector}", 10)
 
     def keys(self, *keys):
         *held, key = keys

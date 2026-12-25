@@ -47,6 +47,9 @@ FAULTS = """() => {
   const all = (what) => places.flatMap((place) => [...place.querySelectorAll(what)]), side = document.scrollingElement.scrollWidth - innerWidth;
   const name = (one) => (one.textContent.trim() || one.ariaLabel || one.title || one.className || one.tagName).slice(0, 30);
   if (side > 0) found.push(`the page moves sideways by ${side}`);
+  const seen = document.scrollingElement, lowest = Math.max(...all("h1, h2, h3, p, li, td, label, input, select, button, img, svg, canvas").map((one) => one.getBoundingClientRect().bottom + scrollY));
+  // The row that plays lies on the end of its page, so only the pages before it can tell.
+  if (!document.querySelector(".transport") && seen.scrollHeight > seen.clientHeight + 1 && lowest <= seen.clientHeight) found.push(`the page moves down by ${seen.scrollHeight - seen.clientHeight}, and nothing is there`);
   for (const word of places.flatMap((place) => place.innerText.split(/\\s+/))) if (/^(undefined|null|NaN|\\[object)|^[a-z]+_[a-z_]+$|\\{\\w*\\}/.test(word)) found.push(`a word is missing: ${word}`);
   for (const one of all("button, a, label, h1, h2, h3, th, legend")) {
     const style = getComputedStyle(one);
@@ -239,6 +242,7 @@ class Person:
         browser.open(self.studio.client.address)
         browser.there("form [name=password]")
         browser.run(WATCH, LEVELS)
+        browser.size(*SIZES[0][1:])
         self.look("sign-in")
         browser.type("[name=name]", "dana")
         browser.type("[name=password]", PASSWORD)

@@ -512,7 +512,7 @@ form { display: grid; gap: 14px; }
 .seam { direction: ltr; height: 4.6rem; border: 1px solid var(--hairline); border-radius: 6px; overflow: hidden; }
 .seam canvas { display: block; width: 100%; height: 100%; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.sign-in { max-width: 440px; margin: 7vh auto; padding: 16px; width: 100%; }
+.sign-in { max-width: 440px; margin: 0 auto; padding: calc(7vh + 16px) 16px; width: 100%; }
 .sign-in .logo { display: block; width: 100%; height: auto; margin-bottom: 22px; }
 .sign-in form { padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
 .sign-in form img { display: block; width: 230px; max-width: 100%; image-rendering: pixelated; }
