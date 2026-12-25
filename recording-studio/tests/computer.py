@@ -43,6 +43,18 @@ def fall(program):
     _windows(program, "fall") if WINDOWS else os.kill(program, signal.SIGKILL)
 
 
+def zeros(path, size):
+    """A long file of nothing, which takes no time and no room on the disk."""
+    with open(path, "wb") as file:
+        if not WINDOWS:
+            file.truncate(size)
+    if WINDOWS:     # there every single one would be written, and the disk would be busy with them for a while
+        subprocess.run(["fsutil", "sparse", "setflag", str(path)], check=True, capture_output=True)
+        with open(path, "r+b") as file:
+            file.seek(size - 1)
+            file.write(b"\0")
+
+
 def everything(process):
     """The program and all that it started, its engine too."""
     return [process.pid, *children(process.pid)]

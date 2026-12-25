@@ -45,6 +45,11 @@ jobs:
           Get-PnpDevice -Class MEDIA, AudioEndpoint -ErrorAction SilentlyContinue | Format-Table Status, Problem, FriendlyName, InstanceId
       - run: rustup update stable --no-self-update && cargo build --release --locked && ls -l target/release/geeknet-recording.exe
       - run: echo "PROGRAM=$(cygpath -w "$PWD/target/release/geeknet-recording.exe")" >> "$GITHUB_ENV"
+      # It failed once, while the disk was busy with the zeros of a long file.
+      - name: Work that nobody waits for
+        if: ${{ !cancelled() }}
+        working-directory: recording-studio/tests
+        run: time python -B -m unittest test_whole.Keeping.test_work_that_nobody_waits_for_ends
       - name: The whole program
         if: ${{ !cancelled() }}
         timeout-minutes: 25

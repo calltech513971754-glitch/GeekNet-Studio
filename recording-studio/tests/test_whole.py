@@ -1399,8 +1399,7 @@ class Keeping(unittest.TestCase):
         id = self.client.do("create", name="שיר ארוך מאוד", client="", rate=RATE, tempo=100, beats=4)["id"]
         incoming = self.studio.data / "incoming"
         there = {path.name for path in incoming.iterdir()}
-        with open(self.studio.data / "projects" / id / "audio" / "long.wav", "wb") as long:
-            long.truncate(4 << 30)
+        computer.zeros(self.studio.data / "projects" / id / "audio" / "long.wav", 4 << 30)
         connection = self.client.connect()
         connection.request("POST", "/api/pack", json.dumps({"do": "make", "project": id, "password": PASSWORD}), {"Cookie": self.client.cookie, "Content-Type": "application/json"})
         self.assertGreater(self.client.until(lambda state: state["packing"], 10, "the beginning"), 0)
