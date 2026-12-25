@@ -128,6 +128,8 @@ KORG's files are kept as they came, each with its size and SHA-256. The program 
 
 Rhythms leave as standard MIDI files in the form that the manuals give for "Import SMF": format 0, bass on channel 9, drums on 10, percussion on 11, accompaniment on 12 to 16, and markers such as `v1cv1`. For models that take one part at a time every part is a file of its own.
 
+A style that is in the instrument comes the same way, by its own "Export SMF". The editor opens such a file, and any other MIDI file, as a list of parts: a name, a metre, a length and notes. The page changes the list and the engine's side turns it into a file again. What the page does not show, such as the bending of a tone, goes along with its part. Listening is computed whole, with the instruments of the studio, and played by the browser, so the sound card and a recording that runs are not touched. Saving adds a new file to the library and leaves the one it came from.
+
 Sounds, instruments and drum kits of one's own leave as WAV, as KMP with its KSF files, or as a SoundFont, with 16 bits and in the lengths and rates that the manual of the chosen model gives. They are written from the published descriptions of these formats.
 
 ## Releases

@@ -12,6 +12,7 @@ use crate::instruments::Instrument;
 use crate::korg::{self, Korg, Plan};
 use crate::library::{self, Library};
 use crate::sample::{self, Shape};
+use crate::score::{self, Score};
 use crate::studio::{self, Act, Shared, lock};
 use crate::users::{Next, Role, User, Users, same};
 use crate::wav::Marks;
@@ -43,6 +44,7 @@ type Reply = Result<Response, Failed>;
 const COOKIE: &str = "recording-session";
 const SAFE_COOKIE: &str = "__Host-recording-session"; // of this name a browser only takes one that came encrypted
 const MAX_BODY: usize = 256 << 10;
+const MAX_SCORE: usize = 8 << 20; // a rhythm with all its notes, as text
 const MAX_FILE: u64 = 4 << 30;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -104,7 +106,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/korg", get(korg_list).post(korg_do))
         .route("/api/korg/{id}", get(korg_set))
         .route("/api/korg/{id}/zip", get(korg_zip))
-        .route("/api/rhythm", post(rhythm))
+        .route("/api/rhythm", post(rhythm).layer(DefaultBodyLimit::max(MAX_SCORE)))
         .route("/api/import", post(import).layer(DefaultBodyLimit::disable()))
         .route("/api/library", get(library_list).post(library_do))
         .route("/api/library/{id}", get(library_file))
@@ -1369,19 +1371,59 @@ enum Rhythm {
     Write { style: Box<crate::band::Style>, parts: Option<String> },
     /// And from such a file, or any other with drums.
     Read { name: String, data: Vec<u8> },
+    /// All the notes of a MIDI file, part after part, to change them.
+    Open { data: Vec<u8> },
+    /// The same of a rhythm of the studio.
+    Notes { style: Box<crate::band::Style> },
+    /// The first part, as it sounds here. silent: a bit for every channel that is not heard.
+    Hear { score: Score, silent: u16 },
+    /// As a new file of the library. from: the file that it was made of.
+    Keep { score: Score, name: String, from: Option<String> },
+    /// As a file for a KORG. apart: every part in a file of its own, in a folder of this name.
+    Korg { score: Score, name: String, apart: bool },
 }
 
-async fn rhythm(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Reply {
+async fn rhythm(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body: Bytes) -> Reply {
     signed_in(&app, &headers, Role::Musician)?;
-    match read::<Rhythm>(&body)? {
-        Rhythm::Write { style, parts: None } if style.valid() => Ok(([(header::CONTENT_TYPE, "audio/midi")], crate::smf::from_style(&style)).into_response()),
-        Rhythm::Write { style, parts: Some(folder) } if style.valid() => {
-            let file = crate::smf::in_parts(&style, &formats::latin(&folder, 16)).map_err(|_| wrong("internal"))?;
-            Ok(([(header::CONTENT_TYPE, "application/zip")], file).into_response())
-        }
-        Rhythm::Write { .. } => Err(wrong("bad_request")),
-        Rhythm::Read { name, data } => reply(crate::smf::to_style(&data, &name).map_err(wrong)?),
-    }
+    let asked = read::<Rhythm>(&body)?;
+    let least = if matches!(asked, Rhythm::Keep { .. }) { Role::Engineer } else { Role::Musician };
+    let (user, from) = (signed_in(&app, &headers, least)?, address(&from));
+    let file = |kind: &'static str, data: Vec<u8>| ([(header::CONTENT_TYPE, kind)], data).into_response();
+    let written = move |score: Score, how: &dyn Fn(&Score) -> Result<Vec<u8>, &'static str>| if score.valid() { how(&score) } else { Err("bad_request") };
+    work(move || {
+        Ok(match asked {
+            Rhythm::Write { style, .. } | Rhythm::Notes { style } if !style.valid() => return Err("bad_request"),
+            Rhythm::Write { style, parts: None } => file("audio/midi", crate::smf::from_style(&style)),
+            Rhythm::Write { style, parts: Some(folder) } => file("application/zip", crate::smf::in_parts(&style, &formats::latin(&folder, 16)).map_err(|_| "internal")?),
+            Rhythm::Read { name, data } => axum::Json(crate::smf::to_style(&data, &name)?).into_response(),
+            Rhythm::Open { data } => axum::Json(score::open(&data)?).into_response(),
+            Rhythm::Notes { style } => axum::Json(score::open(&crate::smf::from_style(&style))?).into_response(),
+            Rhythm::Hear { score, silent } => file("audio/wav", written(score, &|score| {
+                let (sound, marks) = score::hear(&score.parts[0], score.division, score.tempo, silent, 48_000)?;
+                Ok(crate::wav::file(&sound.sides, sound.rate, 24, &marks))
+            })?),
+            Rhythm::Korg { score, name, apart } => {
+                let made = if apart { file("application/zip", written(score, &|score| score::in_parts(score, &formats::latin(&name, 16)))?) } else { file("audio/midi", written(score, &score::for_korg)?) };
+                app.activity.add(&user.name, &from, "downloaded", json!(format!("{name}.{}", if apart { "zip" } else { "mid" })));
+                made
+            }
+            Rhythm::Keep { score, name, from: source } => {
+                let tempo = score.tempo as f64;
+                let (data, came) = (written(score, &|score| Ok(score::write(score)))?, lock(&app.studio).incoming().join(disk::random(12)));
+                let result = std::fs::write(&came, data).map_err(|_| "disk_full").and_then(|_| {
+                    let mut library = sounds(&app);
+                    let source = source.and_then(|id| library.file(&id).ok()).map(|(_, item)| item);
+                    let item = Library::rhythm(&came, source.as_ref(), &name, tempo)?;
+                    library.add(&came, item)
+                });
+                let _ = std::fs::remove_file(&came);
+                let item = result?;
+                app.activity.add(&user.name, &from, "library_added", json!(item.about.name));
+                axum::Json(item).into_response()
+            }
+        })
+    })
+    .await
 }
 
 #[cfg(test)]

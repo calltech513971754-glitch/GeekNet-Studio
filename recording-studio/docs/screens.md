@@ -11,13 +11,17 @@ flowchart TD
   song --> panels["Panels: track, clip, takes, tuning, mixer, master"]
   panels --> plug[Knobs of one plug-in, under the song]
   projects --- keys[Keys: instruments, maqams, quarter tones, band, rhythm editor]
+  keys --> notes[Notes of a rhythm: parts, tracks, notes, strengths]
   projects --- library[Library: search, listen, add to the song, describe]
   library --> sample[Sound: start, end, loop, pitch]
   library --> instrument[Instrument or drum kit: which keys play which sound]
   sample --> forkorg[Prepare for a KORG, by model]
   instrument --> forkorg
+  library --> notes
+  notes --> forkorg
   projects <-- encrypted files --> elsewhere[(QNAP or external disk)]
   projects --- korg[KORG: connection, backups, building a SET, rhythms, models, official sources]
+  korg --> notes
   projects --- settings[Settings: sound card, MIDI, look, password, backup, users, activity]
   song -. second screen .-> mixer[Mixer in its own window]
   keys -. tablet .-> keyswindow[Keys in their own window]
@@ -40,7 +44,7 @@ flowchart TD
 └──────────────────────────────────────────────────────────┴────────┘
 ```
 
-**Tuning** draws the voice over the lines of the maqam: every note that was sung is a bar, and it is dragged up, down or sideways. **A sound** shows its wave with handles for the start, the end and the loop. **An instrument** shows the keys and over them the sounds, each with two edges to drag. **A plug-in** shows what it reports, in the groups that it names: sliders, switches and lists. Its own window, with its own drawings, is not shown.
+**Tuning** draws the voice over the lines of the maqam: every note that was sung is a bar, and it is dragged up, down or sideways. **A sound** shows its wave with handles for the start, the end and the loop. **An instrument** shows the keys and over them the sounds, each with two edges to drag. **The notes of a rhythm** stand on lines, a line for each key or drum, with the tracks at their side, the parts above and the strengths below: a press adds a note or removes it, and dragging moves it. **A plug-in** shows what it reports, in the groups that it names: sliders, switches and lists. Its own window, with its own drawings, is not shown.
 
 On a phone the rail becomes a row on top, and the panels stand one below the other. A singer sees no tools for editing, but may set what is in the headphones; a listener only listens.
 
@@ -59,3 +63,14 @@ On a phone the rail becomes a row on top, and the panels stand one below the oth
 | + − | larger, smaller |
 
 On the page of the keys, the letters A to L play notes.
+
+| Key | On the page of the notes of a rhythm |
+| --- | --- |
+| Space | listen to the part, and stop |
+| B | pen, or choosing |
+| ← → ↑ ↓ | the note before or after, and a tone up or down. With Alt a note moves in time, with Shift it gets longer or shorter, or goes an octave up or down |
+| Enter, Delete | a new note, no note |
+| Q | snap to the grid |
+| Ctrl A, C, X, V, D | choose all, copy, cut, paste, once more |
+| Ctrl S | save as a new rhythm |
+| Alt, held while dragging | without the grid |

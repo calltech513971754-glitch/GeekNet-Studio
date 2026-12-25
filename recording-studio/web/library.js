@@ -32,6 +32,7 @@ function libraryPage() {
   const filter = (name, list) => choice(t(`library_${name}`), [["", t(`library_all_${name}`)], ...list.map((value) => [value, t(`${{ category: "category", kind: "kind", maqam: "scale" }[name]}_${value}`)])], librarySearch[name], (value) => { librarySearch = { ...librarySearch, [name]: value }; refresh(); });
   return [pageHead(t("page_library"), may && button(t("library_add"), () => file.click(), "main", { symbol: "upload" }), file), tabs,
     h("div", { className: "page-body", ondragover: (event) => { if (may) event.preventDefault(); }, ondrop: (event) => { event.preventDefault(); if (may && event.dataTransfer.files.length) keepFiles([...event.dataTransfer.files]); } },
+      part("div", "", () => isUnsaved() && score.title, () => isUnsaved() && h("div", { className: "card aside" }, h("p", {}, t("score_open_still", score.title)), button(t("score_back"), () => show("score"), "", { symbol: "music" }))),
       part("div", "columns", () => Boolean(library), () => library && [
         h("input", { type: "search", placeholder: t("library_search"), "aria-label": t("library_search"), value: librarySearch.text, oninput: (event) => { librarySearch = { ...librarySearch, text: event.target.value }; refresh(); } }),
         filter("category", library.categories.filter(Boolean)), filter("kind", library.kinds), filter("maqam", library.maqams.filter(Boolean))]),
@@ -75,7 +76,7 @@ function libraryRow(item, may) {
     h("td", {}, wordOr("license", about.license), about.source && h("span", { className: "muted" }, h("bdi", {}, about.source))), h("td", { className: "size" }, size(item.size)), h("td", {}, date(item.added)),
     h("td", {}, h("div", { className: "row-actions" },
       sound && whole.current && small("plus", t("library_use", about.name), () => useItem(item), "small", { disabled: recording }),
-      ["mid", "midi"].includes(item.kind) && small("drum", t("library_rhythm"), () => openRhythm(item), "small"),
+      ["mid", "midi"].includes(item.kind) && [small("drum", t("library_rhythm"), () => openRhythm(item), "small"), small("music", t("score_open", about.name), () => openNotes(item), "small")],
       h("a", { className: "button small only", href: `/api/library/${item.id}`, download: item.file, title: t("download"), "aria-label": `${t("download")}: ${about.name}` }, icon("download")),
       may && sound && small("studio", t("sample_open", about.name), () => openSample(item), "small"),
       may && small("edit", t("library_edit"), () => editItem(item), "small quiet"),

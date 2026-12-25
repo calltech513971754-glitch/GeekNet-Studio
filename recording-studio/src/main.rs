@@ -38,6 +38,7 @@ mod rack;
 #[path = "norack.rs"]
 mod rack;
 mod sample;
+mod score;
 mod server;
 mod share;
 mod shelf;

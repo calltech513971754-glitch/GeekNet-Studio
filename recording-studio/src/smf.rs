@@ -29,6 +29,10 @@ pub struct Midi {
     pub tempo: Option<f32>,
     pub meter: Option<(u8, u8)>, // so many beats, of which there are so many in a whole note
     pub sounds: [Option<u8>; 16], // the first program of every channel
+    pub meters: Vec<(u32, (u8, u8))>, // all of them, with their places
+    pub tempi: Vec<(u32, f32)>,
+    pub rest: Vec<(u32, Vec<u8>)>, // what channels are told besides notes, as it is in the file
+    pub end: u32,
 }
 
 // ---------------------------------------------------------------- reading
@@ -90,14 +94,21 @@ fn parse(data: &[u8]) -> Option<Midi> {
     }
     midi.notes.sort_by_key(|note| (note.at, note.channel, note.key));
     midi.markers.sort_by_key(|(at, _)| *at);
+    midi.meters.sort_by_key(|(at, _)| *at);
+    midi.tempi.sort_by_key(|(at, _)| *at);
+    midi.rest.sort_by_key(|(at, _)| *at);
     Some(midi)
 }
+
+/// So much is read of a file, and not more: a style of a KORG has far less.
+const MOST: usize = 200_000;
 
 fn track(mut data: Bytes, midi: &mut Midi) -> Option<()> {
     let (mut now, mut status) = (0u32, 0u8);
     let mut open: Vec<(u8, u8, u32, u8)> = vec![];
     while !data.0.is_empty() {
         now = now.checked_add(data.varying()?)?;
+        midi.end = midi.end.max(now);
         if data.0.first()? & 0x80 != 0 {
             status = data.byte()?;
         }
@@ -118,8 +129,10 @@ fn track(mut data: Bytes, midi: &mut Midi) -> Option<()> {
                     if starts {
                         open.push((channel, one, now, two));
                     }
+                } else {
+                    midi.rest.push((now, if matches!(status & 0xF0, 0xC0 | 0xD0) { vec![status, one] } else { vec![status, one, two] }));
                 }
-                if midi.notes.len() > 200_000 {
+                if midi.notes.len() > MOST || midi.rest.len() > MOST {
                     return None;
                 }
             }
@@ -129,8 +142,15 @@ fn track(mut data: Bytes, midi: &mut Midi) -> Option<()> {
                 let text = data.take(size)?;
                 match (kind, text) {
                     (0x06, text) if midi.markers.len() < 1000 => midi.markers.push((now, String::from_utf8_lossy(text).trim().chars().take(40).collect())),
-                    (0x51, [a, b, c]) if midi.tempo.is_none() => midi.tempo = Some(60e6 / u32::from_be_bytes([0, *a, *b, *c]).max(1) as f32),
-                    (0x58, [beats, power, ..]) if midi.meter.is_none() && *power < 6 => midi.meter = Some((*beats, 1 << power)),
+                    (0x51, [a, b, c]) if midi.tempi.len() < 10_000 => {
+                        let tempo = 60e6 / u32::from_be_bytes([0, *a, *b, *c]).max(1) as f32;
+                        midi.tempi.push((now, tempo));
+                        midi.tempo.get_or_insert(tempo);
+                    }
+                    (0x58, [beats, power, ..]) if *power < 6 && midi.meters.len() < 1000 => {
+                        midi.meters.push((now, (*beats, 1 << power)));
+                        midi.meter.get_or_insert((*beats, 1 << power));
+                    }
                     (0x2F, _) => return Some(()),
                     _ => {}
                 }
@@ -150,27 +170,27 @@ fn track(mut data: Bytes, midi: &mut Midi) -> Option<()> {
 // ---------------------------------------------------------------- writing
 
 #[derive(Default)]
-struct Track(Vec<(u32, u8, Vec<u8>)>); // when, what comes first at the same time, and the message
+pub struct Track(Vec<(u32, u8, Vec<u8>)>); // when, what comes first at the same time, and the message
 
 impl Track {
-    fn add(&mut self, at: u32, first: u8, bytes: &[u8]) {
+    pub fn add(&mut self, at: u32, first: u8, bytes: &[u8]) {
         self.0.push((at, first, bytes.to_vec()));
     }
 
-    fn meta(&mut self, at: u32, first: u8, kind: u8, data: &[u8]) {
+    pub fn meta(&mut self, at: u32, first: u8, kind: u8, data: &[u8]) {
         let mut bytes = vec![0xFF, kind];
         varying(data.len() as u32, &mut bytes);
         bytes.extend(data);
         self.0.push((at, first, bytes));
     }
 
-    fn note(&mut self, note: Note) {
+    pub fn note(&mut self, note: Note) {
         self.add(note.at, 3, &[0x90 | (note.channel - 1), note.key, note.strength]);
         self.add(note.at + note.length.max(1), 0, &[0x80 | (note.channel - 1), note.key, 64]);
     }
 
-    /// The whole file, with one track.
-    fn file(mut self, end: u32) -> Vec<u8> {
+    /// The whole file, with one track. division: how many of its steps a quarter note has.
+    pub fn file(mut self, end: u32, division: u16) -> Vec<u8> {
         self.0.sort_by_key(|(at, first, _)| (*at, *first));
         let (mut body, mut now) = (vec![], 0);
         for (at, _, bytes) in &self.0 {
@@ -181,7 +201,7 @@ impl Track {
         varying(end.saturating_sub(now), &mut body);
         body.extend([0xFF, 0x2F, 0]);
         let mut file = b"MThd\0\0\0\x06\0\0\0\x01".to_vec();
-        file.extend((DIVISION as u16).to_be_bytes());
+        file.extend(division.to_be_bytes());
         file.extend(b"MTrk");
         file.extend((body.len() as u32).to_be_bytes());
         file.extend(body);
@@ -198,7 +218,7 @@ fn varying(number: u32, into: &mut Vec<u8>) {
     into.push((number & 0x7F) as u8);
 }
 
-fn tempo_bytes(tempo: f64) -> [u8; 3] {
+pub fn tempo_bytes(tempo: f64) -> [u8; 3] {
     let bytes = ((60e6 / tempo.clamp(10.0, 500.0)).round() as u32).to_be_bytes();
     [bytes[1], bytes[2], bytes[3]]
 }
@@ -327,7 +347,7 @@ fn write(style: &Style, parts: &[(&str, Part)]) -> Vec<u8> {
             [72, 76, 79].iter().for_each(|key| track.note(note(0, 13, *key, 60, count)));
         }
     }
-    track.file(bar * parts.len() as u32)
+    track.file(bar * parts.len() as u32, DIVISION as u16)
 }
 
 /// A rhythm from a file: one with the markers of a KORG, or any other, of which the first bars are taken.

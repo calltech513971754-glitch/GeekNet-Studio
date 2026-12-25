@@ -545,7 +545,7 @@ function tunePressed(event) {
   const track = chosenTrack(), how = wishes.get(track?.id), { canvas } = tunePanel;
   if (event.button || tuneBusy || !how) return;
   const note = noteUnder(event), more = event.shiftKey || event.ctrlKey || event.metaKey, before = more ? picked : [], box = canvas.getBoundingClientRect(), [low, high] = spanOf(track), perPixel = (high - low) / box.height;
-  canvas.focus({ preventScroll: true });
+  canvas.focus({ preventScroll: true, focusVisible: false });
   if (note && more) picked = picked.includes(note) ? picked.filter((other) => other !== note) : [...picked, note];
   else if (!note || !picked.includes(note)) picked = note ? [note] : before;
   const starts = picked.map((other) => [other, other.shift, other.moved]), from = view.from, show = () => { refresh(); drawTune(); };

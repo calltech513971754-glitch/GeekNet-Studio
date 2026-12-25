@@ -461,7 +461,7 @@ function samplePressed(event) {
   if (event.button || !shaped?.sound) return;
   const name = gripUnder(event), { from, scale } = sampleView(), place = name && gripPlaces()[name];
   if (name) shaped.grip = name;
-  samplePage.canvas.focus({ preventScroll: true });
+  samplePage.canvas.focus({ preventScroll: true, focusVisible: false });
   held(event, (moved) => {
     const across = (moved.clientX - event.clientX) / scale;
     if (name) return moveGrip(name, place + across, `${name}${event.timeStamp}`);

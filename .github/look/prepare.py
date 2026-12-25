@@ -14,6 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parents[2] / "recording-studio/tests"))
 from client import Client
+from test_whole import style_file
 
 PROGRAM, FOLDER = sys.argv[1], Path(sys.argv[2])
 PASSWORD, RATE = "a password for tests", 48_000
@@ -52,6 +53,9 @@ admin.post("users", {"do": "add", "name": "tablet", "password": PASSWORD, "role"
 tablet = Client(f"https://{sys.argv[3]}:8490").sign_in("tablet", PASSWORD)
 admin.upload("library-file", tone(6, 220, 330), name="עוד, לה 3.wav")
 admin.upload("library-file", tone(3, 440), name="Kanun 440 take with a rather long name.wav")
+drums = [(beat * 384 + 192 * (key == 42), 10, key, 100, 90) for key, beats in ((36, (0, 2)), (38, (1, 3)), (42, (0, 1, 2, 3))) for beat in beats]
+style = style_file([("i1cv1", 1, drums), ("v1cv1", 1, [*drums, (0, 9, 36, 100, 700), (768, 9, 43, 90, 700), (0, 12, 60, 80, 300), (0, 12, 64, 80, 300)]), ("e1cv1", 1, drums)])
+admin.upload("library-file", style, name="ערב חאפלה.mid")
 admin.do("create", name="ליל אהבה", client="להקת הגליל", rate=RATE, tempo=90, beats=4)
 admin.do("desk", desk={**admin.whole()["desk"], "count_in": 0, "click": False})
 for name, inputs in (("סמיר, קול ראשי", [0]), ("עוד", [100, 101]), ("להקה עם שם ארוך במיוחד", [102, 103])):
@@ -73,7 +77,7 @@ say("notes", admin.whole()["notes"])
 (FOLDER / "ready.json").write_text(json.dumps({"cookie": tablet.cookie}))
 say("ready")
 
-before, loud, said, strips, flags, song = None, 0.0, 0.0, None, None, None
+before, loud, said, strips, flags, song, known = None, 0.0, 0.0, None, None, None, {item["id"] for item in admin.get("library")["items"]}
 while not (FOLDER / "stop").exists():
     try:
         now, project = admin.state()["now"], admin.project()
@@ -85,6 +89,11 @@ while not (FOLDER / "stop").exists():
     if song != project["name"]:
         song = project["name"]
         say("the song", song)
+    for item in admin.get("library")["items"]:
+        if item["id"] not in known:
+            known.add(item["id"])
+            parts = admin.post("rhythm", {"do": "open", "data": list(admin.get(f"library/{item['id']}"))})["parts"]
+            say("a new rhythm in the library:", item["about"]["name"], [(part["name"], sorted(note[:4] for note in part["notes"] if note[1] == 10)) for part in parts])
     if strips != strips_now:
         strips = strips_now
         say("volumes and sides", json.dumps(strips, ensure_ascii=False))

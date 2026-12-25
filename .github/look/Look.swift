@@ -132,6 +132,31 @@ final class Look: XCTestCase {
         sleep(2)
         shot("07-library")
 
+        // A finger writes into a rhythm, moves a note and saves it as a new one.
+        tap("עריכת התווים של", within: 20)
+        sleep(4)
+        shot("07b-notes")
+        let picture = one("התווים של הערוץ")
+        if picture.waitForExistence(timeout: 10), let box = spot(picture) {
+            say("the notes are at \(box)")
+            let wide = box.width - 132, line = box.minY + 22 + 2.5 * 30
+            at(box.minX + wide * 0.27, line).tap()
+            sleep(2)
+            shot("07c-a-note-more")
+            at(box.minX + wide * 0.53, line).press(forDuration: 0.1, thenDragTo: at(box.minX + wide * 0.78, line))
+            sleep(2)
+            shot("07d-a-note-moved")
+        } else {
+            say("NOT THERE: the notes")
+        }
+        tap("האזנה לחלק", exact: true)
+        sleep(2)
+        shot("07e-heard")
+        tap("עצירה", exact: true)
+        tap("שמירה כמקצב חדש", exact: true)
+        sleep(3)
+        shot("07f-saved")
+
         XCUIDevice.shared.orientation = .portrait
         sleep(3)
         for (index, page) in ["השיר", "קלידים", "קורג", "הגדרות"].enumerated() {

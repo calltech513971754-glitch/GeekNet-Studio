@@ -71,6 +71,16 @@ pub struct Item {
     pub about: About,
 }
 
+impl Item {
+    /// Something that was made here has the name that people gave it, and its file has it too.
+    fn called(mut self, about: About, ending: &str) -> Answer<Self> {
+        about.valid()?;
+        self.file = about.name.chars().map(|letter| if "/\\:*?\"<>|".contains(letter) || letter.is_control() { ' ' } else { letter }).chain(ending.chars()).collect();
+        self.about = about;
+        Ok(self)
+    }
+}
+
 pub struct Library {
     folder: PathBuf,
     items: Vec<Item>,
@@ -302,13 +312,17 @@ impl Library {
 
     /// What was made of a sound here, with what is known about the sound that it was made of. speed: how much faster it is.
     pub fn made(received: &Path, from: &Item, name: &str, speed: f64) -> Answer<Item> {
-        let mut item = Library::look(received, "x.wav")?;
-        let kind = if ["sample", "loop", "backing"].contains(&from.about.kind.as_str()) { item.about.kind } else { from.about.kind.clone() };
+        let item = Library::look(received, "x.wav")?;
+        let kind = if ["sample", "loop", "backing"].contains(&from.about.kind.as_str()) { &item.about.kind } else { &from.about.kind }.clone();
         let tempo = from.about.tempo.map(|tempo| (tempo * speed * 100.0).round() / 100.0).filter(|tempo| (20.0..=400.0).contains(tempo));
-        item.about = About { name: name.trim().into(), kind, tempo, ..from.about.clone() };
-        item.about.valid()?;
-        item.file = item.about.name.chars().map(|letter| if "/\\:*?\"<>|".contains(letter) || letter.is_control() { ' ' } else { letter }).chain(".wav".chars()).collect();
-        Ok(item)
+        item.called(About { name: name.trim().into(), kind, tempo, ..from.about.clone() }, ".wav")
+    }
+
+    /// A rhythm whose notes were changed here, with what is known about the file that it was made of.
+    pub fn rhythm(received: &Path, from: Option<&Item>, name: &str, tempo: f64) -> Answer<Item> {
+        let known = from.map(|from| from.about.clone()).unwrap_or_default();
+        let tempo = Some((tempo * 100.0).round() / 100.0).filter(|tempo| (20.0..=400.0).contains(tempo));
+        Library::look(received, "x.mid")?.called(About { name: name.trim().into(), kind: "midi".into(), tempo, ..known }, ".mid")
     }
 
     /// The name, with a number when another sound has it already.

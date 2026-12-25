@@ -1,6 +1,6 @@
 # Security
 
-As of 25 December 2026, version 0.4.3. What was tried here was tried by programs and by the author, not by somebody independent.
+As of 25 December 2026, version 0.5.0. What was tried here was tried by programs and by the author, not by somebody independent.
 
 ## Who could want what
 
@@ -28,13 +28,13 @@ A studio's computer stands in a network with other people's computers and phones
 | Pages of other sites | The Origin has to be the studio's own, also for the WebSocket. A page that a browser refuses the socket speaks with requests, and only the session that opened its line can send them. Only JSON and raw files are accepted, which a form cannot send |
 | Names that lead here (DNS rebinding) | Only the computer's own addresses and names are answered |
 | Scripts and frames | A content policy allows only what the studio itself sends. Nothing is loaded from elsewhere |
-| Too much | Requests are at most 256 KB, files 4 GB and a whole project 256 GB, and 500 MB of the disk stay free. What was uploaded and not used is removed after two hours |
+| Too much | Requests are at most 256 KB, the notes of a rhythm 8 MB, files 4 GB and a whole project 256 GB, and 500 MB of the disk stay free. What was uploaded and not used is removed after two hours |
 
 ## Files from outside
 
 - A path inside a set or a ZIP can only lead into the set. Links and encrypted entries are refused.
 - A ZIP that says it is small and is not, or that grows too much, is refused; what it says about its size is not believed.
-- Sound files are read by a library written in Rust. A damaged one is refused.
+- Sound files are read by a library written in Rust. A damaged one is refused. So is a MIDI file that is damaged, or that has more than 200 parts or 200,000 events.
 - KORG's files are kept and compared, never run or interpreted.
 - The settings of a plug-in inside the file of a project come from whoever made that file. They are given to that plug-in alone, in a process apart from the engine, and only when somebody opens that song. They are at most 32 MB.
 - The library takes only the kinds of files that it knows, and gives them back as downloads or as sound, never as a page.
@@ -85,7 +85,7 @@ It holds no recordings, no sounds or styles of KORG, no names of clients and no 
 
 ## What was tried
 
-85 tests run against the whole program, among them: every address without signing in, and with each role; sessions and codes that were guessed, reused or old; a page of another site, another host name and a form; paths with `..` in many spellings; ZIP files with links, wrong sizes and paths; bodies that are too large. All of them were refused, with an answer that does not tell more than it should.
+More than 80 tests run against the whole program, among them: every address without signing in, and with each role; sessions and codes that were guessed, reused or old; a page of another site, another host name and a form; paths with `..` in many spellings; ZIP files with links, wrong sizes and paths; bodies that are too large. All of them were refused, with an answer that does not tell more than it should.
 
 ## Known limits
 

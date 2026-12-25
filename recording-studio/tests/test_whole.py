@@ -133,6 +133,28 @@ def left_side(data):
         return [int.from_bytes(frames[at:at + 3], "little", signed=True) / 8388608 for at in range(0, len(frames), step)], file.getframerate()
 
 
+def style_file(parts, tempo=96, division=384):
+    """A MIDI file as a KORG writes a style, but made up here. Every part: its name, so many bars, and its notes as
+    (where it begins, channel, key, strength, how long)."""
+    def number(value):
+        data = [value & 127]
+        while value := value >> 7:
+            data.insert(0, value & 127 | 128)
+        return bytes(data)
+    events, start = [(0, b"\xff\x51\x03" + round(6e7 / tempo).to_bytes(3, "big"))], 0
+    for name, bars, notes in parts:
+        events += [(start, b"\xff\x06" + number(len(name)) + name.encode()), (start, b"\xff\x58\x04\x04\x02\x18\x08")]
+        for channel in sorted({note[1] - 1 for note in notes}):
+            events += [(start, bytes(data)) for data in ((0xB0 | channel, 0, 121), (0xB0 | channel, 32, 3), (0xC0 | channel, 24), (0xB0 | channel, 11, 100))]
+        for at, channel, key, strength, long in notes:
+            events += [(start + at, bytes((0x90 | channel - 1, key, strength))), (start + at + long, bytes((0x80 | channel - 1, key, 64)))]
+        start += bars * 4 * division
+    track, now = b"", 0
+    for at, data in sorted(events + [(start, b"\xff\x2f\x00")], key=lambda event: event[0]):
+        track, now = track + number(at - now) + data, at
+    return b"MThd" + bytes((0, 0, 0, 6, 0, 0, 0, 1)) + division.to_bytes(2, "big") + b"MTrk" + len(track).to_bytes(4, "big") + track
+
+
 def codes(client):
     """What the studio said, since a test began that is patient."""
     return [note["code"] for note in client.whole()["notes"] if note["number"] > getattr(client, "heard", 0)]
@@ -873,11 +895,13 @@ class Strangers(unittest.TestCase):
             line.close()
 
     def test_what_every_role_may_do(self):
-        track = self.client.project()["tracks"][0]
+        track, style = self.client.project()["tracks"][0], self.client.get("korg")["styles"][0]
+        score = self.client.post("rhythm", {"do": "notes", "style": style})
         may = {     # the least that is needed
             "preview": [("GET", "state", None), ("GET", "projects", None), ("GET", "exports", None), ("GET", "korg", None)],
             "musician": [("GET", "library", None), ("GET", "instruments", None), ("POST", "do", {"do": "stop"}), ("POST", "do", {"do": "pause"}), ("POST", "do", {"do": "play", "from": 0}), ("POST", "do", {"do": "desk", "desk": self.client.whole()["desk"]}), ("POST", "do", {"do": "keys", "keys": self.client.whole()["keys"]}),
-                         ("POST", "do", {"do": "cue", "track": track["id"], "level": None}), ("POST", "do", {"do": "phones_volume", "volume": 0}), ("POST", "korg", {"do": "name", "name": "x"})],
+                         ("POST", "do", {"do": "cue", "track": track["id"], "level": None}), ("POST", "do", {"do": "phones_volume", "volume": 0}), ("POST", "korg", {"do": "name", "name": "x"}),
+                         ("POST", "rhythm", {"do": "notes", "style": style}), ("POST", "rhythm", {"do": "hear", "score": score, "silent": 0}), ("POST", "rhythm", {"do": "korg", "score": score, "name": "x", "apart": False})],
             "engineer": [("POST", "do", {"do": "strip", "track": track["id"], "strip": track["strip"]}), ("POST", "do", {"do": "add_track", "name": "חדש"}), ("POST", "do", {"do": "undo"}), ("POST", "do", {"do": "keep", "name": "x"}), ("POST", "korg", {"do": "begin"}),
                          ("POST", "do", {"do": "phones", "phones": self.client.whole()["phones"]})],
             "admin": [("GET", "users", None), ("GET", "activity", None), ("POST", "do", {"do": "card", "input": "test", "output": "test", "buffer": 256})],
@@ -889,6 +913,8 @@ class Strangers(unittest.TestCase):
                     status, _, data = person.send(method, f"/api/{path}", json.dumps(body) if body else None, {"Content-Type": "application/json"})
                     allowed = order.index(role) >= order.index(least)
                     self.assertEqual(status, 200 if allowed else 403, (role, path, body, data[:100]))
+        for role, status in (("musician", 403), ("engineer", 200)):
+            self.assertEqual(self.people[role].send("POST", "/api/rhythm", json.dumps({"do": "keep", "score": score, "name": "x", "from": None}), {"Content-Type": "application/json"})[0], status, role)
         for body in ({"do": "discard", "id": self.song}, {"do": "card", "input": None, "output": "test", "buffer": 256}):
             self.assertEqual(self.people["engineer"].send("POST", "/api/do", json.dumps(body), {"Content-Type": "application/json"})[0], 403)
         for path in (f"voice?track={track['id']}&take=1", "sample/0123456789ab", "instruments/0123456789ab", "instruments/0123456789ab/file?as=kmp&name=x"):
@@ -1232,6 +1258,56 @@ class Korg(unittest.TestCase):
         self.assertEqual(self.client.post("korg", {"do": "name", "name": "Karsilama 9/8"}), {"name": "Karsilama 9-8"})
         with self.assertRaises(Refused):
             self.client.post("rhythm", {"do": "read", "name": "x", "data": [1, 2, 3]})
+
+    def test_a_rhythm_of_a_korg_is_changed_note_by_note(self):
+        def ask(what, **more):
+            return self.client.post("rhythm", {"do": what, **more})
+
+        drums, bass = [[step * 192, 10, 36 if step % 4 == 0 else 42, 100, 90] for step in range(8)], [[0, 9, 36, 90, 700], [768, 9, 43, 90, 768]]
+        came = style_file([("v1cv1", 1, drums + bass), ("v1cv2", 1, drums), ("e1cv1", 2, drums)])
+        item = self.client.upload("library-file", came, name="Mizrahi.mid")
+        self.client.post("library", {"do": "edit", "id": item["id"], "about": {**item["about"], "category": "oriental", "maqam": "hijaz", "model": "pa4x"}})
+        score = ask("open", data=list(came))
+        self.assertEqual((score["division"], score["tempo"], [(part["name"], part["meter"], part["long"]) for part in score["parts"]]), (384, 96, [("v1cv1", [4, 4], 1536), ("v1cv2", [4, 4], 1536), ("e1cv1", [4, 4], 3072)]))
+        self.assertEqual(sorted(score["parts"][0]["notes"]), sorted(drums + bass))
+
+        # The first variation becomes the third one and gets another note, and the ending slows down.
+        first, _, ending = score["parts"]
+        first["notes"].append([96, 11, 54, 80, 96])
+        first["name"], ending["tempi"] = "v3cv1", [[1536, 48]]
+        kept = ask("keep", score=score, name="Mizrahi שלי", **{"from": item["id"]})
+        self.assertEqual(kept["about"], {**item["about"], "name": "Mizrahi שלי", "tempo": 96, "category": "oriental", "maqam": "hijaz", "model": "pa4x"})
+        def notes(score):
+            return [{**part, "notes": sorted(part["notes"])} for part in score["parts"]]
+        self.assertEqual(notes(ask("open", data=list(self.client.get(f"library/{kept['id']}")))), notes(score))
+        self.assertEqual(self.client.get(f"library/{item['id']}"), came, "the file that it came from stays")
+
+        # A KORG gets the parts in the order of a style, and every note is over before its part.
+        back = ask("open", data=list(ask("korg", score=score, name="Mizrahi", apart=False)))
+        self.assertEqual([(part["name"], part["tempi"]) for part in back["parts"]], [("v1cv2", []), ("v3cv1", []), ("e1cv1", [[1536, 48]])])
+        self.assertTrue(all(at + long < part["long"] for part in back["parts"] for at, _, _, _, long in part["notes"]))
+        with zipfile.ZipFile(io.BytesIO(ask("korg", score=score, name="../Mizrahi", apart=True))) as parts:
+            self.assertEqual(sorted(parts.namelist()), ["Mizrahi/e1cv1.mid", "Mizrahi/v1cv2.mid", "Mizrahi/v3cv1.mid"])
+        rows = [(row["what"], row["more"]) for row in self.client.get("activity")["activity"]]
+        self.assertTrue({("library_added", "Mizrahi שלי"), ("downloaded", "Mizrahi.mid"), ("downloaded", "../Mizrahi.zip")} <= set(rows), rows[:8])
+
+        # The ending is heard twice: four quarter notes with 96 and four with 48 each time.
+        alone = {**score, "parts": [ending]}
+        with wave.open(io.BytesIO(ask("hear", score=alone, silent=0))) as heard:
+            self.assertEqual((heard.getframerate(), heard.getnframes()), (48000, 2 * round((4 * 60 / 96 + 4 * 60 / 48) * 48000)))
+            self.assertTrue(any(heard.readframes(48000)))
+        with wave.open(io.BytesIO(ask("hear", score=alone, silent=1 << 9))) as heard:
+            self.assertFalse(any(heard.readframes(heard.getnframes())), "a silent track is heard")
+
+        part = {"name": "v1cv1", "meter": [4, 4], "long": 1536, "notes": drums, "rest": [], "tempi": []}
+        def one(**more):
+            return {**score, "parts": [{**part, **more}]}
+        for code, what, more in (("not_midi", "open", {"data": [1, 2, 3]}), ("no_notes", "open", {"data": list(style_file([("v1cv1", 1, [])]))}), ("part_long", "hear", {"score": one(long=384 * 400), "silent": 0}), ("no_place", "korg", {"score": one(name="best of"), "name": "x", "apart": False}),
+                                 ("bad_request", "hear", {"score": {**score, "parts": []}, "silent": 0}), ("bad_request", "keep", {"score": one(notes=[[1536, 10, 36, 100, 1]]), "name": "x", "from": None}), ("bad_request", "keep", {"score": one(rest=[[0, [0xF0, 1, 2]]]), "name": "x", "from": None}),
+                                 ("bad_request", "korg", {"score": one(tempi=[[0, 0]]), "name": "x", "apart": True}), ("bad_text", "keep", {"score": one(), "name": "", "from": None}), ("bad_request", "keep", {"score": one(more=1), "name": "x", "from": None})):
+            with self.assertRaises(Refused) as refused:
+                ask(what, **more)
+            self.assertEqual(refused.exception.code, code, (what, str(more)[:200]))
 
 
 class Keeping(unittest.TestCase):

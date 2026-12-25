@@ -83,12 +83,17 @@ async function keepFile(path, name, body) {
 
 let toastTimer;
 function toast(message) {
-  const box = document.getElementById("toast"), row = document.querySelector(".transport")?.getBoundingClientRect();
-  box.textContent = message;
-  box.style.bottom = row?.height ? `${document.documentElement.clientHeight - row.top + 12}px` : "";     // over the row that plays, which can have two lines
+  document.getElementById("toast").textContent = message;
+  placeToast();
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { box.textContent = ""; }, 6000);
+  toastTimer = setTimeout(() => { document.getElementById("toast").textContent = ""; }, 6000);
 }
+/** Over the row that plays, which can have two lines and is not on every page. */
+function placeToast() {
+  const row = document.querySelector(".transport")?.getBoundingClientRect();
+  document.getElementById("toast").style.bottom = row?.height ? `${document.documentElement.clientHeight - row.top + 12}px` : "";
+}
+addEventListener("resize", placeToast);
 
 /** Puts a text where "paste" finds it, and tells whether that worked. Some browsers only know the older way. */
 async function copied(text) {
@@ -476,11 +481,12 @@ function follow(element, move) {
   return element;
 }
 
-const PAGES = { projects: projectsPage, song: () => songPage(), keys: () => keysPage(), library: () => libraryPage(), sample: () => samplePage(), instrument: () => instrumentPage(), korg: () => korgPage(), settings: settingsPage, guide: () => guidePage() };
+const PAGES = { projects: projectsPage, song: () => songPage(), keys: () => keysPage(), library: () => libraryPage(), sample: () => samplePage(), score: () => scorePage(), instrument: () => instrumentPage(), korg: () => korgPage(), settings: settingsPage, guide: () => guidePage() };
 
 function show(name) {
   if (name !== "library") hush();
   if (name !== "sample") hushSample();
+  if (name !== "score") hushScore();
   if (down.size) quiet();
   page = name;
   history.replaceState(null, "", `#${name}`);
@@ -495,10 +501,12 @@ function draw() {
   if (page === "mixer") return app.replaceChildren(h("main", { className: "mixer-page" }, mixerWindow())), refresh();
   app.replaceChildren(h("div", { className: `studio on-${page}` }, rail(), h("main", {}, notices(), PAGES[page]()), transport()));
   refresh();
+  placeToast();
 }
 
 function rail() {
-  const item = (name, symbol) => h("button", { type: "button", className: "item", onclick: () => show(name), "aria-current": page === name || ["sample", "instrument"].includes(page) && name === "library" ? "page" : null }, icon(symbol), t(`page_${name}`));
+  const under = { sample: "library", instrument: "library", score: score?.home ?? "library" }[page] ?? page;
+  const item = (name, symbol) => h("button", { type: "button", className: "item", onclick: () => show(name), "aria-current": name === under ? "page" : null }, icon(symbol), t(`page_${name}`));
   return h("nav", { className: "rail", "aria-label": t("main_menu") },
     h("a", { className: "home", href: "#projects", onclick: (event) => { event.preventDefault(); show("projects"); } }, h("img", { src: "/icon.png", alt: "GeekNet Recording Studio" })),
     item("projects", "projects"), item("song", "studio"), item("keys", "keys"), is("musician") && item("library", "library"), item("korg", "korg"), h("span", { className: "space" }),
@@ -849,8 +857,8 @@ const aboutSettings = () => [h("h2", {}, t("settings_about")), h("div", { classN
 const guidePage = () => [pageHead(t("page_guide")), h("div", { className: "page-body" }, h("div", { className: "guide" },
   GUIDE.map(({ title, steps, text }) => h("section", { className: "part" }, h("h2", {}, title[Object.keys(LANGUAGES).indexOf(language)]),
     text && h("p", {}, text[Object.keys(LANGUAGES).indexOf(language)]), steps && h("ol", {}, steps[Object.keys(LANGUAGES).indexOf(language)].map((line) => h("li", {}, line))))),
-  h("section", { className: "part" }, h("h2", {}, t("shortcuts")), h("table", { className: "data" }, h("tbody", {}, SHORTCUTS.map(([keys, words]) =>
-    h("tr", {}, h("td", {}, h("kbd", {}, keys)), h("td", {}, t(words)))))))))];
+  [["shortcuts", SHORTCUTS], ["shortcuts_score", SCORE_KEYS]].map(([title, list]) => h("section", { className: "part" }, h("h2", {}, t(title)), h("table", { className: "data" }, h("tbody", {}, list.map(([keys, words]) =>
+    h("tr", {}, h("td", {}, h("kbd", {}, keys)), h("td", {}, t(words))))))))))];
 
 /** A level, in decibels on the screen: from -60 to 0. */
 const share = (level) => level <= 0.001 ? 0 : Math.min(1, 1 + 20 * Math.log10(level) / 60);

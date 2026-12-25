@@ -272,19 +272,34 @@ const meterOf = ({ beats, steps, tempo }) => steps === 2 && beats > 4 ? `${beats
 const rhythmKinds = (rhythms) => ({ parts: ["parts"], program: ["parts"] })[rhythms] ?? ["whole", "parts"];
 let rhythmKind = null;           // what was chosen, where there is a choice
 
+/** How the chosen model takes a rhythm: the fields to choose it, whether the parts are apart, and the steps at the instrument.
+    back: it goes into the rhythm that it came from. That is possible where "Import SMF" is. */
+function rhythmWay(back = false) {
+  const model = korgModel(), rhythms = korg.models.find(({ id }) => id === model)?.rhythms ?? "unknown", kinds = rhythmKinds(rhythms), kind = kinds.includes(rhythmKind) ? rhythmKind : kinds[0];
+  const steps = kind === "whole" ? kind : model === "pa5x" ? model : rhythms === "program" ? rhythms : "parts";
+  const returns = steps !== "program", also = back && returns ? "_back" : "";
+  return { apart: kind === "parts", returns,
+    fields: h("div", { className: "columns" }, modelField(model, () => refresh()),
+      kinds.length > 1 && field(t("korg_file_kind"), choice(t("korg_file_kind"), kinds.map((kind) => [kind, t(`rhythm_as_${kind}`)]), kind, (kind) => { rhythmKind = kind; refresh(); }), t(`rhythm_as_${kind}_help`))),
+    steps: [h("h3", {}, t("korg_import_title")), h("ol", {}, t(`rhythm_steps_${steps}${also}`).split("\n").map((line) => h("li", {}, line))),
+      h("p", { className: "muted" }, steps === "pa5x" || steps === "program" ? t(`rhythm_source_${steps}`) : rhythms === "unknown" ? t("rhythm_source_unknown") : t(`rhythm_source${also}`, modelName(model)))] };
+}
+
 function korgRhythms() {
+  const file = h("input", { type: "file", accept: ".mid,.midi", hidden: true, onchange: async () => {
+    const [chosen] = file.files;
+    file.value = "";
+    if (chosen) openScore(chosen.name.replace(/\.midi?$/i, ""), { do: "open", data: [...new Uint8Array(await chosen.arrayBuffer())] });
+  } });
   return [h("h2", {}, t("korg_styles")), h("p", {}, t("korg_styles_help")),
     part("div", "part", () => [korgStyles.length, whole.styles, korg?.models, rhythmKind, localStorage.getItem("korg-model"), me.role], () => {
       if (!korg) return h("p", { className: "empty" }, t("loading"));
-      const model = korgModel(), rhythms = korg.models.find(({ id }) => id === model)?.rhythms ?? "unknown", kinds = rhythmKinds(rhythms), kind = kinds.includes(rhythmKind) ? rhythmKind : kinds[0];
-      const steps = kind === "whole" ? kind : model === "pa5x" ? model : rhythms === "program" ? rhythms : "parts";
-      return [h("div", { className: "columns" }, modelField(model, () => refresh()),
-          kinds.length > 1 && field(t("korg_file_kind"), choice(t("korg_file_kind"), kinds.map((kind) => [kind, t(`rhythm_as_${kind}`)]), kind, (kind) => { rhythmKind = kind; refresh(); }), t(`rhythm_as_${kind}_help`))),
-        h("ul", { className: "list" }, allStyles().map((style) => h("li", {}, h("div", { className: "what" }, h("b", {}, h("bdi", {}, styleName(style))), h("span", { className: "muted" }, ltr(meterOf(style)))),
-          is("musician") && button(t("rhythm_korg"), () => saveRhythm(style, kind === "parts"), "small", { symbol: "download" })))),
-        h("h3", {}, t("korg_import_title")), h("ol", {}, t(`rhythm_steps_${steps}`).split("\n").map((line) => h("li", {}, line))),
-        h("p", { className: "muted" }, steps === "pa5x" || steps === "program" ? t(`rhythm_source_${steps}`) : rhythms === "unknown" ? t("rhythm_source_unknown") : t("rhythm_source", modelName(model)))];
-    })];
+      const { apart, fields, steps } = rhythmWay();
+      return [fields, h("ul", { className: "list" }, allStyles().map((style) => h("li", {}, h("div", { className: "what" }, h("b", {}, h("bdi", {}, styleName(style))), h("span", { className: "muted" }, ltr(meterOf(style)))),
+        is("musician") && button(t("rhythm_korg"), () => saveRhythm(style, apart), "small", { symbol: "download" })))), steps];
+    }),
+    is("musician") && h("div", { className: "card" }, h("h3", {}, t("score_from_korg")), h("p", {}, t("score_from_korg_help")), h("ol", {}, t("score_from_korg_steps").split("\n").map((line) => h("li", {}, line))),
+      h("div", { className: "actions" }, button(t("score_open_file"), () => file.click(), "main", { symbol: "upload" }), file), h("p", { className: "muted" }, t("score_from_korg_source")))];
 }
 
 const korgModels = () => [h("h2", {}, t("korg_models")), h("p", {}, t("korg_models_help")),

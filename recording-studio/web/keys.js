@@ -254,6 +254,7 @@ function rhythmPart() {
           }));
         }, "main", { symbol: "save" }),
         button(t("rhythm_korg"), () => saveRhythm({ ...style, tempo: whole.keys.tempo }), "", { symbol: "download" }), button(t("rhythm_open"), () => file.click(), "", { symbol: "upload" }),
+        button(t("score_edit"), () => openScore(styleName(style), { do: "notes", style: { ...style, tempo: whole.keys.tempo } }), "", { symbol: "music" }),
         own && whole.styles.some((other) => other.id === style.id) && button(t("rhythm_remove"), () => confirmed(t("rhythm_remove_question", styleName(style)), t("rhythm_remove_help"), t("rhythm_remove"), async () => { await act("remove_style", { id: style.id }); if (korgStyles[0]) setKeys({ style: korgStyles[0], tempo: korgStyles[0].tempo }); }), "danger"))];
   }), file);
   return element;

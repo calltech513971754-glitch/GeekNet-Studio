@@ -43,6 +43,23 @@ A rhythm of the studio leaves as a MIDI file for "Import SMF". The studio asks f
 
 All of them read format 0 with the same channels: bass on 9, drums on 10, percussion on 11, accompaniment on 12 to 16. A part in which nothing plays is left out of the ZIP. Names of files are written in the letters that a KORG shows.
 
+## Rhythms that a KORG has already
+
+They leave it by "Export SMF", in the menu that has "Import SMF". With SHIFT held while Execute is touched, the whole style goes into one file, with a marker at every part ([Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=316)). Without SHIFT it is only the Chord Variation that is chosen ([Pa800](https://www.manualslib.com/manual/523477/Korg-Pa800.html?page=141)). The studio opens this file in its parts, a person changes their order, notes, strengths and sounds, and it goes back by the way of the table above. The studio adds no music of its own to it.
+
+| The manuals say | The studio |
+| --- | --- |
+| A marker is the name of a part, in small letters: `i`, `v`, `f` or `e` with a number, and `cv` with a number. A Variation has six Chord Variations, everything else has two. The metre stands at every marker ([Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=313), [Pa600](https://www.manualslib.com/manual/688476/Korg-Pa600.html?page=69)) | offers these places, writes them this way, and does not let two parts have the same one |
+| Where a part begins, the file names the sound of each track with CC 0, CC 32 and Program Change, and its level with CC 11 ([Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=313)) | shows the three numbers and the level, and writes a volume (CC 7) of another file as CC 11 |
+| "Initialize" deletes settings of the style, such as Key/Chord and the sounds. It is for a new style. For a file that came from a style that is being changed it stays empty ([Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=312), [Pa600](https://www.manualslib.com/manual/688476/Korg-Pa600.html?page=68), [Pa800](https://www.manualslib.com/manual/523477/Korg-Pa800.html?page=140)) | asks where the rhythm goes, and has other steps for one that goes back |
+| Of several Chord Variations of one part, only the first one is loaded with "Initialize" ([Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=311), [Pa600](https://www.manualslib.com/manual/688476/Korg-Pa600.html?page=68), [Pa800](https://www.manualslib.com/manual/523477/Korg-Pa800.html?page=139)) | says so where a model takes one part at a time |
+| A note beyond the last bar makes the part one bar longer ([Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=310)) | ends every note a moment before the part ends |
+| Changes of the tempo inside a part are read. The tempo of the style and the volumes of its tracks are set on the instrument ([Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=309)) | keeps the changes, as in an ending that slows down, and the last step says to set the tempo |
+| Only some controllers are read ([Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=306), [Pa300](https://www.manualslib.com/manual/828914/Korg-Pa300.html?page=201)) | keeps what the file has, and says which of them a KORG passes over |
+| A Chord Variation has at most 32 bars ([Pa3X Le](https://www.manualslib.com/manual/855081/Korg-Pa3xle.html?page=143)) | warns when a part is longer |
+
+The manuals name nothing in this file for the chord that a part was written in (Key/Chord), for the table that chooses between Chord Variations, or for the way a track follows the chord. These settings stay in the instrument, and are changed there.
+
 ## On its cable
 
 Over USB a Pa may show a computer two names, and its manuals say what each is for: KEYBOARD is what the instrument sends, its keys and its controllers, and SOUND is where its sounds are played from outside ([Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=896), [Pa600](https://www.manualslib.com/manual/688476/Korg-Pa600.html?page=319), [Pa3X Le](https://www.manualslib.com/manual/855081/Korg-Pa3xle.html?page=450)). The studio says so, and when it finds a Pa it offers to connect both directions with one button. On Linux one name can be both.

@@ -937,7 +937,16 @@ impl Band {
         voice
     }
 
-    fn hit(&mut self, drum: usize, strength: f32) {
+    /// For a rhythm that is written in notes: one of them begins, until the same key ends.
+    pub fn sing(&mut self, sound: usize, key: u8, strength: f32) {
+        self.voice(true, sound, key, 0.0, strength);
+    }
+
+    pub fn end(&mut self, key: u8) {
+        self.voices.iter_mut().filter(|voice| voice.on && voice.band && voice.held && voice.key == key).for_each(Voice::let_go);
+    }
+
+    pub fn hit(&mut self, drum: usize, strength: f32) {
         if self.kit.as_ref().is_some_and(|kit| self.sampler.strike(kit, drum, strength)) {
             return;
         }

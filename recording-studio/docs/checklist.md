@@ -1,6 +1,6 @@
 # Master checklist
 
-What the specification asks for, and how it stands on 25 December 2026, version 0.4.3.
+What the specification asks for, and how it stands on 25 December 2026, version 0.5.0.
 
 - **Works**: built, and a test did it from end to end. Where the test ran is in [qa.md](qa.md).
 - **Needs a device**: built, and tested as far as a computer without that device can. It is not called finished before it was tried on the real one.
@@ -67,10 +67,11 @@ What the specification asks for, and how it stands on 25 December 2026, version 
 | --- | --- | --- |
 | On-screen keys with quarter tones, 14 instruments, 13 maqams | Works | Asked for besides the specification |
 | 14 rhythms with a band that follows the chords, and an editor for one's own | Works | Asked for besides the specification |
+| Editor for the styles that a KORG has: the order and the notes of Intro, Variation, Fill, Break and Ending | Needs a device | It opens the file that "Export SMF" writes, by its parts, and any other MIDI file. Notes, strengths, sounds, levels, metre, bars, and new parts as a copy of another one. It adds no music by itself. The file goes back with the steps of the manual. Tried with files made for tests in KORG's form, not with one that came from a KORG |
 | Rhythm to MIDI and back, in KORG's form for Import SMF | Needs a device | It comes back here as it was. As a whole, or part by part for the models that take no more, each with the steps of its manual. No KORG has loaded one yet |
 | SET manager: keep, compare, build from chosen banks | Needs a device | With files made for tests. No real SET has been here yet |
 | KST of the Pa5X | In part | Kept and unpacked as a backup. Building one is left to KORG's own tool |
-| Library of sounds and styles with search, number, style, tempo, maqam, model, size and licence | Works | Sound, MIDI and KORG files up to 4 GB. A number is never given twice. A sound goes into the open song, a MIDI file becomes a rhythm |
+| Library of sounds and styles with search, number, style, tempo, maqam, model, size and licence | Works | Sound, MIDI and KORG files up to 4 GB. A number is never given twice. A sound goes into the open song, a MIDI file becomes a rhythm or opens in its notes |
 | Listening to files | Works | On the device that shows the page |
 | Editing samples: start and end, loop points, fades, normalizing, pitch | Works | The studio finds the pitch and a place where the loop is not heard. The original stays |
 | Instruments and drum kits of one's own from the library | Works | Asked for besides the specification. With the maqams and quarter tones, and the band plays the kit |

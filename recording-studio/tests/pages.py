@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from client import Client, one_time_code
-from test_whole import PASSWORD, RATE, Studio, sound
+from test_whole import PASSWORD, RATE, Studio, sound, style_file
 
 # The program that steers it, its port, and what it is told. Two of them can work at the same time.
 DRIVERS = {
@@ -29,6 +29,9 @@ DRIVERS = {
     "firefox": (["geckodriver", "--port", "{}"], 18593, {"moz:firefoxOptions": {"args": ["-headless"]}}),
 }
 SIZES = {"he": (1440, 900), "ar": (1024, 768), "en": (800, 1000)}       # a language for each, or it takes for ever
+# A rhythm of two parts, as a KORG writes it. The first one has two chord variations.
+DRUMS = [(step * 192, 10, 36 if step % 4 == 0 else 38 if step % 4 == 2 else 42, 110 if step % 4 == 0 else 80, 90) for step in range(8)]
+STYLE = style_file([("v1cv1", 1, [*DRUMS, (0, 9, 36, 100, 700), (768, 9, 43, 90, 700), (0, 12, 60, 80, 300), (0, 12, 64, 80, 300), (768, 12, 67, 80, 300)]), ("v1cv2", 1, DRUMS), ("e1cv1", 2, [*DRUMS, (0, 9, 36, 100, 1500)])])
 TABS = "main .sections button, main .desk .tabs button, main .page-tabs button"
 
 # What a person would call broken. Whatever may be moved sideways on purpose is left out.
@@ -157,6 +160,11 @@ class Browser:
     def hand(self, *actions):
         self.ask("POST", "/actions", actions=[{"type": "pointer", "id": "hand", "parameters": {"pointerType": "mouse"}, "actions": list(actions)}])
 
+    def keys(self, *keys):
+        """One after the other, and all of them are held until the last one."""
+        values = [{"Control": "\ue009", "Shift": "\ue008"}.get(key, key) for key in keys]
+        self.ask("POST", "/actions", actions=[{"type": "key", "id": "keys", "actions": [{"type": "keyDown", "value": value} for value in values] + [{"type": "keyUp", "value": value} for value in reversed(values)]}])
+
     def size(self, width, height):
         """The page itself gets this size, whatever the browser has around it."""
         self.ask("POST", "/window/rect", x=0, y=25, width=width, height=height)
@@ -237,6 +245,11 @@ class Person:
             if page == "settings":
                 browser.run("() => [...document.querySelectorAll('main h3')].find((one) => one.textContent === t('own_levels')).scrollIntoView()")
                 self.look(f"{language}-levels")
+            if page == "library":
+                self.press("score_open", "ערב חאפלה")
+                browser.there(".score .notes canvas")
+                self.look(f"{language}-score")
+                self.go(page)
             for tab in range(1, browser.run("(tabs) => document.querySelectorAll(tabs).length", TABS)):
                 browser.run("(tabs, tab) => { document.querySelectorAll(tabs)[tab].click(); }", TABS, tab)
                 self.look(f"{language}-{page}-{tab}")
@@ -302,10 +315,11 @@ class Person:
         """Browsers let a page be heard only after a hand has pressed something."""
         browser = self.browser
         self.go("library")
-        browser.click("table.library tbody button")
+        sound = "table.library tbody tr:has(.icon-play)"
+        browser.click(f"{sound} button")
         browser.until(lambda: browser.run("() => { if (window.heard?.error) throw window.heard.error.message; return window.heard?.currentTime > 0.3 && !window.heard.paused; }"), "a file of the library that is heard", 15)
         browser.shot("listens")
-        name = browser.run("() => document.querySelector('table.library tbody .name bdi').textContent")
+        name = browser.run("(row) => document.querySelector(`${row} .name bdi`).textContent", "table.library tbody tr:has(.icon-stop)")
         self.press("library_stop", name)
         assert browser.run("() => window.heard.paused"), "it is still heard"
         self.press("sample_open", name)
@@ -342,7 +356,7 @@ class Person:
         browser.there("main .part ol")
         for model, steps in (("pa500", "parts"), ("pa5x", "pa5x"), ("pa80", "program"), ("havian30", "whole"), ("pa1000", "whole")):
             browser.run("(model) => { const box = document.querySelector('main .part select'); box.value = model; box.dispatchEvent(new Event('change')); }", model)
-            browser.until(lambda: browser.run("(steps) => [...document.querySelectorAll('main .part ol li')].map((line) => line.textContent).join('\\n') === t(`rhythm_steps_${steps}`)", steps), f"the steps for the {model}", 5)
+            browser.until(lambda: browser.run("(steps) => [...document.querySelector('main .part ol').children].map((line) => line.textContent).join('\\n') === t(`rhythm_steps_${steps}`)", steps), f"the steps for the {model}", 5)
             asked = browser.run("() => performance.getEntriesByType('resource').filter(({ name }) => name.endsWith('/api/rhythm')).length")
             self.press("rhythm_korg")
             browser.until(lambda: browser.run("() => performance.getEntriesByType('resource').filter(({ name }) => name.endsWith('/api/rhythm')).length") > asked, f"a rhythm for the {model}", 10)
@@ -350,6 +364,67 @@ class Person:
             said = browser.run("() => document.getElementById('toast').textContent")
             assert not said, f"{model}: {said}"
             self.look(f"rhythm-{model}")
+
+    def edits_a_rhythm(self):
+        """A rhythm that came from a KORG: a hand adds a note, it is heard, it gets another part, and it goes back or into the library."""
+        browser, client = self.browser, self.studio.client
+        browser.size(1280, 1000)
+        self.go("korg")
+        self.press("korg_styles")
+        browser.there("main .card input[type=file]")
+        browser.run("""(data) => {
+          const box = new DataTransfer(), file = document.querySelector("main .card input[type=file]");
+          box.items.add(new File([Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0))], "Hafla Pop.MID", { type: "audio/midi" }));
+          file.files = box.files;
+          file.dispatchEvent(new Event("change"));
+        }""", base64.b64encode(STYLE).decode())
+        browser.there(".on-score .notes canvas")
+        time.sleep(0.4)
+        said = lambda what: browser.run("(what) => [...document.querySelectorAll(what)].map((one) => one.textContent)", what)
+        drums = lambda: int(said(".score-track .name .numbers")[0])
+        assert drums() == 8 and len(said(".score-parts button[aria-pressed]")) == 4, said(".score-parts button")
+        # The place in the picture where the bass drum has nothing: a little after the second beat.
+        x, y = browser.run("""() => {
+          const { left, top, scale, tall, down, rows } = scoreArea(), box = document.querySelector(".score .notes canvas").getBoundingClientRect(), row = [...rows].indexOf(36);
+          return [Math.round(box.left + left + 500 * scale), Math.round(box.top + top + (row + 0.5) * tall - down)];
+        }""")
+        click = [{"type": "pointerMove", "duration": 0, "x": x, "y": y}, {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}]
+        browser.hand(*click)
+        browser.until(lambda: drums() == 9, "a note of the pen", 5)
+        self.look("score-pen")
+        browser.keys("Control", "z")
+        browser.until(lambda: drums() == 8, "the note taken back", 5)
+        browser.keys("Control", "Shift", "z")
+        browser.until(lambda: drums() == 9, "the note once more", 5)
+        browser.keys("Control", "a")
+        browser.until(lambda: said(".score .said b") == [browser.run("() => t('score_count', 9)")], "all the notes chosen", 5)
+        self.press("score_listen")
+        place = lambda: browser.run("() => document.querySelector('.score .playhead:not([hidden])')?.style.left")
+        first = browser.until(place, "a part that is heard", 15)
+        browser.until(lambda: place() not in (first, None), "a line that goes along", 5)
+        self.look("score-heard")
+        self.press("sample_stop")
+        self.press("score_part_new")
+        browser.there("dialog[open] select")
+        self.look("score-part-new")
+        self.press("score_part_add")
+        browser.until(lambda: len(said(".score-parts .sounds:first-child button[aria-pressed]")) == 3, "another part", 5)
+        self.press("korg_file_open")
+        browser.there("dialog[open] ol")
+        browser.run("() => { const box = document.querySelector('dialog[open] select'); box.value = 'pa4x'; box.dispatchEvent(new Event('change')); }")
+        browser.until(lambda: "\n".join(said("dialog[open] ol li")) == browser.run("() => t('rhythm_steps_whole_back')"), "the steps back into the rhythm that it came from", 5)
+        self.press("rhythm_korg")
+        self.look("score-for-korg")
+        browser.run("() => document.querySelector('dialog').close()")
+        self.go("library")
+        self.press("score_back")
+        browser.there(".on-score .notes canvas")
+        self.press("score_save")
+        kept = browser.until(lambda: next((item for item in client.get("library")["items"] if item["about"]["name"] == "Hafla Pop"), None), "the rhythm in the library", 10)
+        parts = client.post("rhythm", {"do": "open", "data": list(client.get(f"library/{kept['id']}"))})["parts"]
+        assert [(part["name"], sum(note[1] == 10 for note in part["notes"])) for part in parts] == [("v1cv1", 9), ("v1cv2", 8), ("e1cv1", 8), ("v2cv1", 9)], parts
+        browser.size(390, 844)
+        self.look("score-phone")
 
     def stays_on(self):
         """The screen of a tablet does not go out in the middle of a song, also where somebody else began it."""
@@ -433,6 +508,7 @@ def prepare(studio):
     secret = Client(admin.address).sign_in("dana", PASSWORD).secret
     admin.upload("library-file", sound(4, tone=0.3), name="עוד, לה 3.wav")
     admin.upload("library-file", sound(3, tone=0.2), name="Kanun A4 with a name that is rather long.wav")
+    admin.upload("library-file", STYLE, name="ערב חאפלה.mid")
     admin.do("create", name="מה שנשאר מהקיץ האחרון, גרסה עם תזמורת", client="רנא", album="شمس وقمر", rate=RATE, tempo=74, beats=3)
     admin.do("create", name="ליל אהבה", client="להקת הגליל", album="ערב ראשון בגליל", rate=RATE, tempo=90, beats=4)
     admin.do("desk", desk={**admin.whole()["desk"], "count_in": 0, "click": False})
@@ -464,7 +540,7 @@ def main(name, folder):
         for language, size in SIZES.items():
             steps.append((f"every page, {language}, {size[0]} wide", lambda language=language, size=size: person.every_page(language, *size)))
             steps.append((f"questions, {language}", lambda language=language: person.dialogs(language)))
-        steps += [("shows whole faders", person.shows_whole_faders), ("answers on a tablet", person.answers_on_a_tablet), ("plays the keys", person.plays_the_keys), ("listens", person.listens), ("finds the KORG", person.finds_the_korg), ("brings a rhythm", person.brings_a_rhythm), ("stays on", person.stays_on), ("begins", person.begins)]
+        steps += [("shows whole faders", person.shows_whole_faders), ("answers on a tablet", person.answers_on_a_tablet), ("plays the keys", person.plays_the_keys), ("listens", person.listens), ("finds the KORG", person.finds_the_korg), ("brings a rhythm", person.brings_a_rhythm), ("edits a rhythm", person.edits_a_rhythm), ("stays on", person.stays_on), ("begins", person.begins)]
         for what, step in steps:
             began = time.monotonic()
             try:
