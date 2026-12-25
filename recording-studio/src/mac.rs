@@ -188,6 +188,7 @@ struct Face {
 }
 
 struct Inside {
+    icon: Option<Retained<NSImage>>,
     front: Arc<Front>,
     folder: PathBuf,
     ended: Arc<Mutex<Option<Result<(), String>>>>,
@@ -196,7 +197,7 @@ struct Inside {
     face: OnceCell<Face>,
     shown: RefCell<Option<Door>>,
     looks: Cell<u32>,
-    hears: Cell<Option<bool>>,
+    hears: Cell<Option<Option<bool>>>, // as it was told last
 }
 
 define_class!(
@@ -307,12 +308,6 @@ fn open(door: &Door) {
     visit(&page);
 }
 
-/// The picture comes out of the program. macOS can take minutes to give the one that it keeps for this application, and
-/// the window would wait for it.
-fn icon() -> Option<Retained<NSImage>> {
-    NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(include_bytes!("../web/icon.png")))
-}
-
 fn visit(address: &str) {
     if let Some(address) = NSURL::URLWithString(&NSString::from_str(address)) {
         NSWorkspace::sharedWorkspace().openURL(&address);
@@ -338,8 +333,6 @@ impl Host {
         #[allow(deprecated)] // the new way is only there since macOS 14
         NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
         let alert = NSAlert::new(mtm);
-        // SAFETY: it takes any picture.
-        unsafe { alert.setIcon(icon().as_deref()) };
         alert.setMessageText(&NSString::from_str(what));
         alert.setInformativeText(&NSString::from_str(more));
         for button in buttons {
@@ -373,11 +366,11 @@ impl Host {
     fn listen(&self) {
         let (inside, now) = (self.ivars(), hears());
         let (Some(studio), Some(face)) = (inside.front.studio.get(), inside.face.get()) else { return };
-        if now.is_none() || inside.hears.replace(now) == now {
+        if inside.hears.replace(Some(now)) == Some(now) {
             return;
         }
         let deaf = now == Some(false);
-        if deaf { lock(studio).note("microphones_blocked", serde_json::Value::Null) } else { lock(studio).card_again() }
+        lock(studio).hears(now);
         face.deaf.setHidden(!deaf);
         face.allow.setHidden(!deaf);
         self.fit(face);
@@ -463,6 +456,7 @@ impl Host {
         if rtl {
             all.setUserInterfaceLayoutDirection(NSUserInterfaceLayoutDirection::RightToLeft);
             others.setUserInterfaceLayoutDirection(NSUserInterfaceLayoutDirection::RightToLeft);
+            others.setImagePosition(NSCellImagePosition::ImageRight); // the box itself
         }
         let mut last: Option<Retained<NSView>> = None;
         let mut add = |view: &NSView, room: f64| {
@@ -472,8 +466,8 @@ impl Host {
             all.addArrangedSubview(view);
             last = Some(view.into());
         };
-        if let Some(icon) = icon() {
-            let icon = NSImageView::imageViewWithImage(&icon, mtm);
+        if let Some(icon) = &self.ivars().icon {
+            let icon = NSImageView::imageViewWithImage(icon, mtm);
             for side in [icon.widthAnchor(), icon.heightAnchor()] {
                 side.constraintEqualToConstant(64.0).setActive(true);
             }
@@ -553,12 +547,20 @@ pub fn application(folder: PathBuf) -> Result<(), Box<dyn Error>> {
     let (front, ended) = (Arc::new(Front::default()), Arc::new(Mutex::new(None)));
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    // The picture comes out of the program, also where macOS shows it in a question. To get the one that macOS keeps of
+    // every application can take minutes, and nothing here would move until then.
+    let icon = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(include_bytes!("../web/icon.png")));
+    if let Some(icon) = &icon {
+        // SAFETY: the name is a part of every macOS that this runs on.
+        icon.setName(Some(unsafe { NSImageNameApplicationIcon }));
+    }
     let (words, rtl) = words();
     let may = hears();
     if may.is_none() {
         ask_to_hear();
     }
     let host = Host::new(mtm, Inside {
+        icon,
         front: front.clone(),
         folder: folder.clone(),
         ended: ended.clone(),
@@ -567,7 +569,7 @@ pub fn application(folder: PathBuf) -> Result<(), Box<dyn Error>> {
         face: OnceCell::new(),
         shown: RefCell::new(None),
         looks: Cell::new(0),
-        hears: Cell::new(may.filter(|yes| *yes)), // so that a block from before is said again
+        hears: Cell::new((may == Some(true)).then_some(may)), // so that a block from before is said again
     });
     app.setDelegate(Some(ProtocolObject::from_ref(&*host)));
     app.setMainMenu(Some(&host.menu()));

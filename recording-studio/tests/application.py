@@ -4,7 +4,8 @@ takes the screen, the browser and the folder "GeekNet Recording" at home, so it 
     python3 -B tests/application.py GeekNet-Recording-Mac.zip FOLDER
 
 FOLDER gets the pictures. System Events reads the windows and presses the buttons, so whoever runs this needs the
-permission for Accessibility. Nothing here is in a hurry, because those computers can be very slow."""
+permission for Accessibility, and Full Disk Access for the list of who may use the microphones. Nothing here is in a
+hurry, because those computers can be very slow."""
 
 import base64
 import http.client
@@ -23,6 +24,7 @@ from client import Client, Refused
 
 NAME = "studio.geeknet.recording"
 DATA = Path.home() / "GeekNet Recording"
+ANSWERS = Path.home() / "Library/Application Support/com.apple.TCC/TCC.db"      # to the questions of macOS
 HERE, SAFE = "http://localhost:8490", "https://localhost:8490"
 CODE = r"[A-Z0-9]{4}-[A-Z0-9]{4}"
 PASSWORD = "a password for tests"
@@ -205,31 +207,40 @@ def first(application):
     until(lambda: code not in texts(), "a window without the code")
 
 
+def answer(yes):
+    """Writes down what somebody would have answered to macOS about the microphones. Its question seldom comes onto the
+    screen of GitHub's Macs, where the service that draws the pictures of applications hangs."""
+    columns = "service, client, client_type, auth_value, auth_reason, auth_version, flags"
+    done = run("sqlite3", ANSWERS, f"insert or replace into access ({columns}) values ('kTCCServiceMicrophone', '{NAME}', 0, {2 if yes else 0}, 2, 1, 0)")
+    assert done.returncode == 0, done.stderr
+
+
+def blocked():
+    return [text for text in texts() if "blocks the microphones" in text]
+
+
+def notes(application):
+    return [note["code"] for note in application.client.whole()["notes"] if note["code"].startswith("microphones")]
+
+
 def microphones(application):
-    """macOS asks about them. After a no the studio says why it hears nothing, and after a yes it opens the card again."""
-    ask = lambda: sorted(buttons(QUESTIONS), key=lambda button: not button.title.startswith("Don"))      # "Don't Allow" is the first
-    blocked = lambda: [text for text in texts() if "blocks the microphones" in text]
-    until(ask, "the question of macOS")
-    application.picture("microphone")
-    print(*look(QUESTIONS), sep="\n")
-    press(ask()[0])
-    until(lambda: blocked() or not ask(), "an answer")
-    time.sleep(3)
-    assert blocked(), texts()
-    application.picture("blocked", window=True)
-    assert "microphones_blocked" in [note["code"] for note in application.client.whole()["notes"]]
+    """After a no the studio says why it hears nothing, and after a yes it opens the card."""
+    client = application.client
+    client.until(lambda state: state["now"].get("card"), 60, "an open card")
+    assert not blocked() and not notes(application), notes(application)
     quit_it()
     application.gone()
-    run("tccutil", "reset", "Microphone", NAME)
+    answer(False)
     application.open()
-    until(ask, "the question of macOS again")
-    press(ask()[-1])
-    until(lambda: not ask() and HERE in texts(), "a window after a yes")
-    time.sleep(3)
-    assert not blocked(), texts()
     application.enter()
-    application.client.until(lambda state: state["now"].get("card"), 60, "an open card")
-    assert "microphones_blocked" not in [note["code"] for note in application.client.whole()["notes"]]
+    until(blocked, "that they are blocked")
+    assert notes(application) == ["microphones_blocked"], notes(application)
+    assert [button.title for button in buttons()][0] == "Open settings", buttons()
+    application.picture("blocked", window=True)
+    answer(True)        # as in System Settings, while it runs
+    until(lambda: not blocked(), "that they are not")
+    assert not notes(application), notes(application)
+    client.until(lambda state: state["now"].get("card"), 60, "the card again")
 
 
 def network(application):
@@ -317,6 +328,27 @@ def twice(application):
     application.gone()
 
 
+def asked(application):
+    """As long as nobody answers macOS the card stays closed, and the studio says what it waits for."""
+    run("tccutil", "reset", "Microphone", NAME)
+    application.open()
+    application.enter()
+    until(lambda: notes(application) == ["microphones_asked"], "that macOS asks")
+    question = lambda: sorted(buttons(QUESTIONS), key=lambda button: button.title.startswith("Don"))        # "Don't Allow" is the last
+    try:
+        until(question, "the question", 60)
+    except AssertionError:
+        print("    the question itself does not come onto this screen")
+        quit_it()
+    else:
+        application.picture("microphones")
+        press(question()[0])
+        until(lambda: not notes(application), "a studio that knows of the yes")
+        application.client.until(lambda state: state["now"].get("card"), 60, "an open card")
+        quit_it()
+    application.gone()
+
+
 def languages(application):
     """The window speaks the language of the Mac."""
     for language, words in (("he", "קוד ההגדרה"), ("ar", "رمز الإعداد")):
@@ -338,7 +370,8 @@ def main():
     assert not DATA.exists(), f"{DATA} belongs to somebody"
     folder.mkdir(parents=True)
     application, failed = Application(archive, folder), []
-    for part in (first, microphones, network, window, recording, twice, languages):
+    answer(True)
+    for part in (first, microphones, network, window, recording, twice, asked, languages):
         print(part.__name__, flush=True)
         try:
             part(application)

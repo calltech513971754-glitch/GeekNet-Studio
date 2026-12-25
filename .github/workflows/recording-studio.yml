@@ -46,6 +46,22 @@ jobs:
           name: newer
           path: recording-studio/newer/geeknet-recording
 
+  # The kind of processor that a Mac with an M chip has, in a computer with Linux: GitHub's own Macs with one seldom come.
+  arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: recording-studio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config samba samba-vfs-modules smbclient && rustup update stable --no-self-update
+      - run: cargo test --release --locked
+      - name: The whole program, as people and strangers use it
+        run: cargo build --release --locked && PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests
+
   computer:
     needs: linux
     runs-on: ubuntu-24.04

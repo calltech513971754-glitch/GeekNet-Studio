@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   window:
-    if: contains(github.event.head_commit.message, '[window]') && !contains(github.event.head_commit.message, '[look]')
+    if: contains(github.event.head_commit.message, '[window]')
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +34,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: sudo mdutil -a -i off || true
       - run: rustup update stable --no-self-update
       - name: What an earlier run has built
         continue-on-error: true
@@ -60,51 +61,7 @@ jobs:
           compression-level: 0
           retention-days: 2
       - run: sh mac/bundle.sh GeekNet-Recording-Mac.zip
-      - name: How long it takes to open
-        continue-on-error: true
-        run: |
-          cat > /tmp/opening.py <<'END'
-          import subprocess, sys, time
-          from pathlib import Path
-          sys.path.insert(0, "tests")
-          import application as a
-          app = a.Application(Path("GeekNet-Recording-Mac.zip").resolve(), Path("/tmp/opening"))
-          print(a.run("sh", "-c", "uptime; ps -Ao pcpu,comm -r | head -12").stdout)
-          icon = subprocess.Popen(["osascript", "-l", "JavaScript", "-e", """
-              ObjC.import("AppKit"); const began = Date.now(); $.NSWorkspace.sharedWorkspace.iconForFile("/System/Applications/Calculator.app");
-              "ICON of macOS for another program: " + (Date.now() - began) / 1000 + " s" """])
-          for turn in range(3):
-              began = time.monotonic()
-              app.open()
-              seen, sampled = {"open": time.monotonic() - began}, 0
-              while time.monotonic() - began < 90 and "address" not in seen:
-                  parts, pids = [], app.running()
-                  now = time.monotonic() - began
-                  try:
-                      parts = a.look()
-                  except (OSError, subprocess.TimeoutExpired) as error:
-                      seen.setdefault("no look", str(error)[-90:])
-                  for name, there in (("process", pids), ("health", a.health()), ("window", parts), ("address", any(part.value == a.HERE for part in parts))):
-                      if there:
-                          seen.setdefault(name, round(time.monotonic() - began, 1))
-                  if now > 10 * (sampled + 1) ** 2 and pids:
-                      sampled += 1
-                      for pid in pids[:2]:
-                          print(a.run("ps", "-o", "pid,stat,etime,time,args", "-p", pid).stdout)
-                          print("\n".join(a.run("sudo", "sample", pid, "1").stdout.split("\n")[:130]))
-                  time.sleep(0.3)
-              print("OPENED", turn, seen, time.strftime("%T"), "the icon still waits" if icon.poll() is None else "", flush=True)
-              a.quit_it()
-              end = time.monotonic() + 30
-              while app.running() and time.monotonic() < end:
-                  time.sleep(0.3)
-              print("ENDED", round(time.monotonic() - end + 30, 1), app.running(), flush=True)
-              [a.run("kill", "-9", one) for one in app.running()]
-          print(a.run("sh", "-c", "uptime; ps -Ao pcpu,comm -r | head -12").stdout)
-          print(a.run("sh", "-c", 'sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "select service, client, auth_value from access"').stdout)
-          import shutil; shutil.rmtree(a.DATA, ignore_errors=True)
-          END
-          python3 -u -B /tmp/opening.py
+      - run: csrutil status; uptime
       - name: The application, as a person opens it
         run: python3 -u -B tests/application.py GeekNet-Recording-Mac.zip "$RUNNER_TEMP/window"
       - name: What macOS says about the microphones
@@ -132,98 +89,3 @@ jobs:
           rm -rf "$HOME/GeekNet Recording"
           open "$RUNNER_TEMP/window/GeekNet Recording.app"; sleep 45; shot dark
           open "$RUNNER_TEMP/window/GeekNet Recording.app"; sleep 5; shot dark-window
-
-  look:
-    if: contains(github.event.head_commit.message, '[look]')
-    runs-on: macos-26-intel
-    timeout-minutes: 40
-    defaults:
-      run:
-        working-directory: recording-studio
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - name: Spotlight off
-        run: sudo mdutil -a -i off || true
-      - name: What an earlier run has built
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=built-macos-26-intel&per_page=1" --jq '.artifacts[0].workflow_run.id // empty')
-          gh run download "$run" -R "$GITHUB_REPOSITORY" -n built-macos-26-intel -D "$RUNNER_TEMP/built"
-          tar -C / -xzf "$RUNNER_TEMP/built/built.tar.gz" && rm -r "$RUNNER_TEMP/built"
-          mkdir -p target/release && cp target/debug/geeknet-recording target/release/
-          sh mac/bundle.sh new.zip
-      - name: Pictures of applications
-        run: |
-          cat > /tmp/icon.js <<'END'
-          ObjC.import("AppKit")
-          function run(argv) {
-            const began = Date.now(), lines = [], say = what => lines.push(what + " " + (Date.now() - began) / 1000 + " s")
-            const icon = $.NSWorkspace.sharedWorkspace.iconForFile(argv[0]); say("asked")
-            const data = icon.TIFFRepresentation; say("drawn, " + data.length + " bytes,")
-            return "ICON " + argv[0] + ": " + lines.join(", ")
-          }
-          END
-          for kind in new old none; do mkdir /tmp/$kind && ditto -x -k new.zip /tmp/$kind; done
-          git show HEAD~1:recording-studio/web/icon.png > /tmp/old.png
-          mkdir /tmp/icon.iconset
-          for size in 16 32 128 256; do
-            sips -z $size $size /tmp/old.png --out "/tmp/icon.iconset/icon_${size}x${size}.png" >/dev/null
-            sips -z $((size * 2)) $((size * 2)) /tmp/old.png --out "/tmp/icon.iconset/icon_${size}x${size}@2x.png" >/dev/null
-          done
-          iconutil -c icns /tmp/icon.iconset -o "/tmp/old/GeekNet Recording.app/Contents/Resources/icon.icns"
-          rm "/tmp/none/GeekNet Recording.app/Contents/Resources/icon.icns"
-          plutil -remove CFBundleIconFile "/tmp/none/GeekNet Recording.app/Contents/Info.plist"
-          for kind in old none; do codesign --force --sign - --identifier "studio.geeknet.$kind" "/tmp/$kind/GeekNet Recording.app"; done
-          uptime
-          ask() {
-            [ -e "$1" ] || return 0
-            date -u +%T
-            perl -e 'alarm shift; exec @ARGV' 60 osascript -l JavaScript /tmp/icon.js "$1" & asked=$!
-            sleep 6
-            if kill -0 $asked 2>/dev/null; then
-              echo "STILL WAITS after 6 s: $1"; ps -Ao pid,pcpu,etime,time,comm | grep -i "iconserv" | grep -v grep
-              for one in $(pgrep -f iconservices); do sudo sample "$one" 1 2>/dev/null | sed -n '/Call graph/,/Total number/p' | head -70 | cut -c1-190; done
-            fi
-            wait $asked || echo "GAVE UP: $1"
-          }
-          ask /System/Applications/Calculator.app
-          ls /Applications
-          ask "/Applications/Google Chrome.app"
-          ask "/Applications/Firefox.app"
-          ask "/Applications/Microsoft Edge.app"
-          for kind in old new none old new; do ask "/tmp/$kind/GeekNet Recording.app"; done
-          uptime
-      - name: Who shows the question, and what a card waits for
-        if: ${{ !cancelled() }}
-        run: |
-          cat > /tmp/windows.js <<'END'
-          ObjC.import("CoreGraphics"); ObjC.import("Foundation")
-          const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)))
-          list.map(one => ["WINDOW", one.kCGWindowOwnerName, one.kCGWindowOwnerPID, one.kCGWindowName, one.kCGWindowLayer, JSON.stringify(one.kCGWindowBounds)].join(" | ")).join("\n")
-          END
-          shot() {
-            screencapture -x -t jpg "$RUNNER_TEMP/$1.jpg" && sips -Z 1100 -s formatOptions 55 "$RUNNER_TEMP/$1.jpg" >/dev/null
-            echo "$1.jpg, a JPEG in base64: $(base64 -i "$RUNNER_TEMP/$1.jpg")"
-          }
-          stacks() { for one in $(pgrep -f "/tmp/new/GeekNet"); do ps -o pid,etime,args -p "$one"; sudo sample "$one" 1 2>/dev/null | sed -n '/Call graph/,/Total number/p' | cut -c1-200 | head -${1:-260}; done; }
-          open "/tmp/new/GeekNet Recording.app"; sleep 12
-          osascript -l JavaScript /tmp/windows.js; shot asked
-          ps -Ao pid,etime,comm | grep -i "usernot\|tccd\|iconserv\|geeknet" | grep -v grep
-          stacks
-          sleep 45; osascript -l JavaScript /tmp/windows.js; shot asked-later
-          log show --style compact --last 3m --predicate 'process == "UserNotificationCenter" OR process CONTAINS "iconservices" OR (subsystem == "com.apple.TCC" AND eventMessage CONTAINS "PROMPT")' | cut -c1-300 | tail -60
-          for one in $(pgrep -f "/tmp/new/GeekNet"); do kill "$one"; done; sleep 6; pgrep -fl "/tmp/new/GeekNet" || true
-      - name: The second one
-        if: ${{ !cancelled() }}
-        run: |
-          "/tmp/new/GeekNet Recording.app/Contents/MacOS/geeknet-recording" run > /tmp/run.txt 2>&1 & sleep 4
-          open "/tmp/new/GeekNet Recording.app"; sleep 15
-          osascript -l JavaScript /tmp/windows.js
-          for one in $(pgrep -f "/tmp/new/GeekNet"); do ps -o pid,etime,args -p "$one"; sudo sample "$one" 1 2>/dev/null | sed -n '/Call graph/,/Total number/p' | cut -c1-200 | head -120; done
-          screencapture -x -t jpg "$RUNNER_TEMP/second.jpg" && sips -Z 1100 -s formatOptions 55 "$RUNNER_TEMP/second.jpg" >/dev/null
-          echo "second.jpg, a JPEG in base64: $(base64 -i "$RUNNER_TEMP/second.jpg")"
-          for one in $(pgrep -f "/tmp/new/GeekNet"); do kill "$one"; done; sleep 3

@@ -819,12 +819,20 @@ impl Studio {
         self.song();
     }
 
-    /// The system lets the studio hear the inputs from now on.
+    /// What macOS answers about the microphones: None as long as nobody has answered its question. A card that was opened
+    /// before a yes hears nothing, so it is opened again.
     #[cfg(target_os = "macos")]
-    pub fn card_again(&mut self) {
-        if !self.busy() && self.now["playing"] != true {
-            self.card = Value::Null;
-            self.open_card();
+    pub fn hears(&mut self, may: Option<bool>) {
+        self.notes.retain(|note| note["code"] != "microphones_asked" && note["code"] != "microphones_blocked");
+        self.version += 1;
+        match may {
+            Some(false) => self.note("microphones_blocked", Value::Null),
+            None => self.note("microphones_asked", Value::Null), // for somebody at another computer
+            Some(true) if !self.busy() && self.now["playing"] != true => {
+                self.card = Value::Null;
+                self.open_card();
+            }
+            _ => {}
         }
     }
 
