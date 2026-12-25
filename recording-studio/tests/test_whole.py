@@ -632,6 +632,8 @@ class Trouble(unittest.TestCase):
         phones = {"output": 2, "volume": -3, "only_click": True, "talk": 5, "talk_volume": 2}
         self.client.do("phones", phones=phones)
         self.client.until(lambda state: (state["whole"]["card"] or {}).get("outputs") == 4, 10, "the outputs of the headphones")
+        desk = {"around": None, "looped": False, "punch": False, "click": True, "click_volume": -20, "count_in": 0}
+        self.client.do("desk", desk={**desk, "around": [0, 10 * RATE]})
         self.begin(3)
         self.studio.pull_the_plug()
         self.studio.start()
@@ -640,7 +642,7 @@ class Trouble(unittest.TestCase):
         client.secret = self.client.secret
         client.sign_in("admin", PASSWORD)
         self.assertTrue(client.get("projects")["projects"][0]["unfinished"])
-        self.assertEqual(client.whole()["phones"], phones)
+        self.assertEqual((client.whole()["phones"], client.whole()["desk"]), (phones, desk))      # the marked part is gone with the song
         client.do("open", id=self.song)
         project = client.project()
         self.assertEqual((project["notes"], codes(client)), ("לפני הפסקת החשמל", ["recovered"]))

@@ -60,6 +60,7 @@ pub struct Settings {
     pub wires: midi::Wish,
     pub styles: Vec<Style>, // rhythms that people made
     pub plug_presets: Vec<PlugPreset>,
+    pub desk: Desk, // only what is kept of it
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -80,7 +81,7 @@ pub struct PlugPreset {
 }
 
 /// How the desk is set. Not part of a project, and not undone.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Desk {
     pub around: Option<(i64, i64)>,
     pub looped: bool,
@@ -93,6 +94,13 @@ pub struct Desk {
 impl Default for Desk {
     fn default() -> Self {
         Desk { around: None, looped: false, punch: false, click: false, click_volume: -12.0, count_in: 1 }
+    }
+}
+
+impl Desk {
+    /// What stays for the next song and the next day: the metronome and the count. A marked part belongs to one song.
+    fn kept(&self) -> Desk {
+        Desk { click: self.click, click_volume: self.click_volume, count_in: self.count_in, ..Desk::default() }
     }
 }
 
@@ -479,11 +487,12 @@ impl Studio {
             private_folder(&folder.join(part))?;
         }
         sweep(&folder.join("incoming"), Duration::ZERO);
+        let settings = read_or_aside(&folder.join("settings.json")).unwrap_or_else(|| Settings { buffer: 256, ..Settings::default() });
         Ok(Studio {
             folder: folder.to_path_buf(),
-            settings: read_or_aside(&folder.join("settings.json")).unwrap_or_else(|| Settings { buffer: 256, ..Settings::default() }),
             current: None,
-            desk: Desk::default(),
+            desk: settings.desk.clone(),
+            settings,
             version: 1,
             engine: None,
             child: None,
@@ -1470,6 +1479,9 @@ impl Studio {
                     return Err("bad_request");
                 }
                 self.desk = desk;
+                if self.settings.desk != self.desk.kept() {
+                    (self.settings.desk, self.unsaved) = (self.desk.kept(), true); // its volume is a slider
+                }
                 self.tell(&Ask::Click { on: self.desk.click, volume: self.desk.click_volume });
                 self.version += 1;
             }
@@ -1613,7 +1625,7 @@ impl Studio {
         tidy(&folder, &project);
         private_folder(&folder.join(PLUGS)).map_err(|_| "disk")?; // one that was made before has none
         self.current = Some(Current { id: id.into(), folder, project, undo: vec![], redo: vec![], last: None, dirty: false, paused: None });
-        self.desk = Desk { click: self.desk.click, click_volume: self.desk.click_volume, count_in: self.desk.count_in, ..Desk::default() };
+        self.desk = self.desk.kept();
         self.version += 1;
         self.recover();
         let known = |id: &Option<String>| id.as_ref().and_then(|id| self.cards.iter().find(|card| card.id == *id)).is_none_or(|card| card.rates.contains(&rate));
