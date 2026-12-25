@@ -624,6 +624,8 @@ class Studio:
                 channel = self.channel_for(allowed, wanted)
                 if not channel or wanted not in (None, channel.id):
                     raise Refused("no_channel")
+                if name == "guest" and allowed is not None:
+                    self._require_own_guest(request, allowed)
             nothing = ("", {})
             before = self._view(channel, name, request) if request.get("id") or not name.endswith("-save") else nothing
             result = handler(self, request) if channel is None else handler(self, channel, request)
@@ -1128,6 +1130,15 @@ class Studio:
             raise Refused("bad_request")
         sources.remove(source)
         sources.insert(place - 1, source)
+
+    def _require_own_guest(self, request, allowed):
+        """Whoever is in belongs to the channel that let them in. Admitting somebody else, ending the
+        call and a new link would all put them out."""
+        source = self.find("sources", request.get("id"))
+        worker = source and self.workers[source["id"]]
+        guest = worker.guest if isinstance(worker, guests.Guest) else None
+        if guest and guest["channel"] not in allowed and request.get("action") != "refuse":
+            raise Refused("not_allowed")
 
     def _guest(self, channel, request):
         """A producer lets in or refuses whoever opened the link, ends the call, or replaces the link."""

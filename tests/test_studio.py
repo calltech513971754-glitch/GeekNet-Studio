@@ -1578,6 +1578,32 @@ class StudioTest(unittest.TestCase):
             self.command("preview", {"id": self.ids()[1]})
             self.command("source-remove", {"id": source["id"]})
 
+    def test_a_guest_belongs_to_the_channel_that_let_them_in(self):
+        other = self.add_channel("Other")
+        self.command("source-save", {"name": "Guest", "kind": "guest"})
+        source = self.studio.state["sources"][-1]
+        self.addCleanup(lambda: self.command("source-remove", {"id": source["id"]}))
+        worker, said, room = self.studio.workers[source["id"]], [], source["room"]
+        worker.close()          # nothing but this test speaks to it
+        def send(action, *allowed):
+            self.studio.command("guest", {"id": source["id"], "action": action, "guest": "b", "channel": allowed[0]}, "operator", "someone", "", list(allowed))
+        with mock.patch.object(worker, "say", lambda **words: said.append(words)):
+            worker.guest = {"id": "a", "name": "Dana", "channel": "program", "since": 1}
+            worker.waiting["b"] = "Noa"
+            for action in ("end", "new-link", "admit"):
+                with self.assertRaises(store.Refused) as refused:
+                    send(action, other.id)
+                self.assertEqual(refused.exception.code, "not_allowed")
+            self.assertEqual((said, source["room"], worker.guest["name"]), ([], room, "Dana"))
+            send("refuse", other.id)        # somebody who only waits belongs to nobody yet
+            send("end", "program")
+            send("end", other.id, "program")
+            self.studio.command("guest", {"id": source["id"], "action": "end"})
+            self.assertEqual(said, [{"refuse": "b"}] + [{"hang_up": True}] * 3)
+            worker.guest = None
+            send("new-link", other.id)
+            self.assertNotEqual(source["room"], room)
+
     def test_the_makers_see_that_the_studio_is_there_and_nothing_more(self):
         folder, desk = Path(tempfile.mkdtemp()), self.studio.office
         self.addCleanup(shutil.rmtree, folder)
