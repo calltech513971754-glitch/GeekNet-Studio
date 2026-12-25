@@ -60,6 +60,24 @@ ssh: {emit_keys_to_console: false}
 no_ssh_fingerprints: true
 END
 
+# The service that asks for the address, once, keeps the login off the screen while it asks. systemd leaves the login out at
+# every later start too, and with it the addresses and the setup codes above it. This one brings them back.
+cat > /etc/systemd/system/geeknet-screen.service <<'END'
+[Unit]
+Description=The screen of this computer shows where the studios open
+ConditionPathExists=/var/lib/geeknet-studio-update/network-chosen
+After=geeknet-studio.service geeknet-recording.service
+
+[Service]
+Type=oneshot
+ExecStartPre=-/usr/bin/timeout 30 /bin/sh -c 'until ip -4 -br address show up scope global | grep -q .; do sleep 1; done; for text in /etc/issue.d/geeknet-*.issue; do until [ -s "$$text" ]; do sleep 1; done; done'
+ExecStart=/usr/bin/systemctl --no-block start getty@tty1.service
+
+[Install]
+WantedBy=multi-user.target
+END
+systemctl enable geeknet-screen.service
+
 # A studio on a laptop works on with its lid closed, and no key of a keyboard sends it to sleep.
 mkdir -p /etc/systemd/logind.conf.d
 cat > /etc/systemd/logind.conf.d/80-geeknet-studio.conf <<'END'

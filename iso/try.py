@@ -333,6 +333,10 @@ def main():
         recording_studio(folder, computer, patience)
         time.sleep(10 * patience)
         computer.show("after-the-power-cut")
+        screen = over_ssh(folder, f"echo '{PASSWORD}' | sudo -S -p '' cat /dev/vcs1").stdout
+        if not all(text in screen for text in ("GeekNet Studio", ":9000", "GeekNet Recording Studio", ":8490", "login:")):
+            print(screen)
+            computer.give_up("after a restart the screen does not show where the studios open")
     # Whoever guesses the password is kept out, so this is the last thing that is tried.
     for _ in range(4):
         over_ssh(folder, "true", "a-wrong-password")
