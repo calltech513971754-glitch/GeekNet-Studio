@@ -157,15 +157,15 @@ class Hands:
             between.number += 1
             number = between.number
             between.work = {"number": number, "what": what, "given": given}
-            assert between.news.wait_for(lambda: number in between.done, 60), f"no answer from the page, which asked {time.monotonic() - between.asked:.0f} seconds ago: {what[:80]}"
+            assert between.news.wait_for(lambda: number in between.done, 180), f"no answer from the page, which asked {time.monotonic() - between.asked:.0f} seconds ago: {what[:80]}"
             value, *error = between.done.pop(number)
         assert not error, error[0]
         return value
 
     def drawn(self):
-        """After a password was sent Safari asks something of its own. It draws no page then and takes no letters for it, until
-        it is told no."""
-        for _ in range(20):
+        """After a password was sent Safari stands still, as a whole: it draws no page and takes no letters. On GitHub's Macs,
+        where nothing is on the screen that it could wait for, that takes up to a minute, and longer on one that is busy."""
+        for _ in range(80):
             if self.run("() => Promise.race([new Promise((go) => requestAnimationFrame(() => requestAnimationFrame(() => go(true)))), new Promise((go) => setTimeout(go, 1500))])"):
                 return
             events(f"key code {ESCAPE}")
