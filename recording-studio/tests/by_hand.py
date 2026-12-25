@@ -107,7 +107,9 @@ class Passes(socketserver.BaseRequestHandler):
                 kind, answer = "text/javascript", ASKS
             elif path.endswith("done"):
                 said = json.loads(body)
-                server.done[said["number"]], server.work = said["done"], None
+                server.done[said["number"]] = said["done"]
+                if server.work and server.work["number"] == said["number"]:     # it may say the last one twice
+                    server.work = None
                 server.news.notify_all()
             else:       # what the page has last says whether this came to it. One that is loaded anew has nothing yet.
                 server.asked = time.monotonic()
