@@ -1,0 +1,183 @@
+diff --git a/recording-studio/src/card.rs b/recording-studio/src/card.rs
+index e7ac11f..cd52584 100644
+--- a/recording-studio/src/card.rs
++++ b/recording-studio/src/card.rs
+@@ -364,6 +364,8 @@ fn give<T: SizedSample + FromSample<f32> + Send + 'static>(device: &cpal::Device
+ 
+ // ---------------------------------------------------------------- the test card
+ 
++pub static LAGS: std::sync::Mutex<Vec<(u64, f64)>> = std::sync::Mutex::new(vec![]);
++
+ /// How late the test card's headphones and microphones are, in frames.
+ pub const TEST_OUT: u64 = 700;
+ pub const TEST_IN: u64 = 300;
+@@ -386,7 +388,16 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
+         let mut air = std::collections::VecDeque::from(vec![[0f32; 2]; (TEST_OUT + TEST_IN) as usize]);
+         let outs = outputs as usize;
+         let (mut out, mut taken, mut frame) = (vec![0f32; size * outs], vec![0f32; size * inputs as usize], 0u64);
++        let way = std::env::var("BENCH_WAY").unwrap_or_default();
++        if way.contains('p') {
++            crate::foreign::come_first(rate as u32);
++        }
++        let piece = Duration::from_secs_f64(size as f64 / rate as f64 / faster);
+         while !stop.load(Relaxed) && !faults.lost.load(Relaxed) {
++            let lag = began.elapsed().saturating_sub(Duration::from_secs_f64(frame as f64 / rate as f64 / faster));
++            if lag > piece / 3 {
++                LAGS.lock().unwrap().push((frame, lag.as_secs_f64() * 1000.0));
++            }
+             let time = |frame: u64| base + (frame as u128 * 1_000_000_000 / rate as u128) as u64;
+             faults.alive.fetch_add(1, Relaxed);
+             #[cfg(test)]
+@@ -419,7 +430,9 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
+             }
+             frame += size as u64;
+             let due = Duration::from_secs_f64(frame as f64 / rate as f64 / faster);
+-            if let Some(wait) = due.checked_sub(began.elapsed()) {
++            let wait = due.saturating_sub(began.elapsed());
++            let wait = if way.contains('b') { wait.max(piece / 2) } else { wait };
++            if !wait.is_zero() {
+                 std::thread::sleep(wait);
+             }
+         }
+diff --git a/recording-studio/src/chain.rs b/recording-studio/src/chain.rs
+index 397c1ea..7c8503a 100644
+--- a/recording-studio/src/chain.rs
++++ b/recording-studio/src/chain.rs
+@@ -2,6 +2,7 @@
+ //!
+ //! Everything that a plug-in could do wrong happens here. When it falls, this process is gone, and the engine goes on.
+ 
++use std::sync::atomic::Ordering::Relaxed;
+ use crate::disk::{hex, write};
+ use crate::dsp::Delay;
+ use crate::foreign::{Block, Desk, Library, MOST, Made, Place, Sound, Trouble};
+@@ -79,6 +80,8 @@ fn work(wire: &Wire, mut wake: File, chain: &Mutex<Chain>, rate: u32, offline: b
+             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+             _ => leave(), // the other side is gone
+         }
++        let (woke, board) = (crate::card::now(), wire.board());
++        board.lag.fetch_max(woke.saturating_sub(board.gave.load(Relaxed)), Relaxed);
+         let sent = wire.sent();
+         if sent - done > RING as u64 * 3 / 4 {
+             done = sent; // it stood still for too long, and what waited is old
+@@ -87,20 +90,25 @@ fn work(wire: &Wire, mut wake: File, chain: &Mutex<Chain>, rate: u32, offline: b
+             let (began, mut block) = (Instant::now(), [[0.0; MOST]; 2]);
+             let (frames, at) = wire.get(done, sent, &mut block, &mut mark);
+             {
++                let asks = crate::card::now();
+                 let mut chain = lock(chain);
++                board.locked.fetch_max(crate::card::now() - asks, Relaxed);
+                 let place = Place { at, tempo: chain.tempo, beats: chain.beats };
+                 for (index, link) in chain.links.iter_mut().enumerate() {
+                     wire.set_works(index + 1);
+                     link.run(&mut block, frames, place);
+                     if offline && link.bad {
+-                        // Who listens hears the sound without it. An export has to know, and ends with this.
+-                        return wire.put(done, &mut [[f32::NAN; MOST]; 2], frames);
++                        // Who listens hears the sound without it. An export has to know, and ends with this. The one that is
++                        // at fault stays written on the wire, because nobody works here any more.
++                        wire.put(done, &mut [[f32::NAN; MOST]; 2], frames);
++                        leave();
+                     }
+                 }
+                 wire.set_works(0);
+             }
+             wire.put(done, &mut block, frames);
+             done += frames as u64;
++            board.took.fetch_max(crate::card::now() - woke, Relaxed);
+             wire.spend(began.elapsed().as_secs_f32() / (frames as f32 / rate as f32));
+         }
+     }
+diff --git a/recording-studio/src/engine.rs b/recording-studio/src/engine.rs
+index 95bfedc..e3c54e6 100644
+--- a/recording-studio/src/engine.rs
++++ b/recording-studio/src/engine.rs
+@@ -2973,8 +2973,14 @@ mod tests {
+                 bench.until("recorded", 3.0);
+                 let (voice, heard) = (whole(&bench.path("voice.wav")), whole(&bench.path("heard.wav")));
+                 let way = (after * 48.0).round() as usize;
+-                let wrong = (20000..40000).find(|index| (heard[*index] - voice[index - way] * 0.5).abs() >= 1e-5);
+-                assert!(wrong.is_none() || bench.late(), "{wrong:?}");
++                let bad: Vec<usize> = (way..heard.len().min(voice.len())).filter(|index| (heard[*index] - voice[index - way] * 0.5).abs() >= 1e-5).collect();
++                let blocks: std::collections::BTreeSet<usize> = bad.iter().map(|index| index / 512).collect();
++                let wrong = bad.iter().copied().find(|index| (20000..40000).contains(index));
++                let lags = std::mem::take(&mut *card::LAGS.lock().unwrap());
++                let lates = std::mem::take(&mut *crate::rack::LATES.lock().unwrap());
++                let late = bench.late();
++                println!("BENCH round {round} pace {pace:.3} wrong {wrong:?} samples {} blocks {blocks:?} late {late} latency {after} | {} | card late (frame, ms) {:?} | late blocks (key, sent) {:?}", bad.len(), bench.engine.racks.waits(), lags.iter().take(40).map(|(frame, ms)| (*frame, (ms * 10.0).round() / 10.0)).collect::<Vec<_>>(), lates.iter().take(60).collect::<Vec<_>>());
++                assert!(wrong.is_none() || late, "{wrong:?}");
+                 wrong.is_none()
+             });
+         }
+diff --git a/recording-studio/src/rack.rs b/recording-studio/src/rack.rs
+index 03f4bd5..bf971cb 100644
+--- a/recording-studio/src/rack.rs
++++ b/recording-studio/src/rack.rs
+@@ -90,6 +90,8 @@ impl Drop for Rack {
+ /// Between the sound with the plug-ins and the one without them, the edge is bent straight over so many frames.
+ const BEND: usize = 128;
+ 
++pub static LATES: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(vec![]);
++
+ /// The way of a track through its plug-ins. Nothing here waits.
+ pub struct Patch {
+     pub key: u64, // of the process
+@@ -142,6 +144,7 @@ impl Patch {
+             self.wire.take(wanted as u64, &mut wet, frames);
+         } else if due {
+             self.late.fetch_add(1, Relaxed);
++            LATES.lock().unwrap().push((self.key, self.sent));
+         }
+         // A sound that is no sound any more is not given to anybody's ears.
+         let good = there && !past && wet.iter().all(|side| side[..frames].iter().all(|sample| sample.abs() < 1000.0));
+@@ -168,6 +171,7 @@ impl Patch {
+ 
+     /// Says that there is something to do, once for each call of the card.
+     pub fn wake(&self) {
++        self.wire.board().gave.store(crate::card::now(), Relaxed);
+         let _ = (&*self.wake).write(&[1]); // when it is full, the other side has enough to wake up for
+     }
+ }
+@@ -399,6 +403,11 @@ impl Racks {
+         Some(Box::new(Patch { key: held.key, wire: rack.wire.clone(), wake: rack.wake.clone(), late: rack.late.clone(), behind, dry: Delay::new(behind + delay), sent, first: sent + delay as u64, next: None, marked: false, last: [0.0; 2], bent: 0, wet: false }))
+     }
+ 
++    pub fn waits(&self) -> String {
++        let of = |held: &Held| { let board = held.rack.wire.board(); [&board.lag, &board.locked, &board.took].map(|place| format!("{:.1}", place.load(Relaxed) as f64 / 1e6)).join(" ") };
++        self.held.iter().map(|held| format!("key {} woken/locked/took at most ms: {}", held.key, of(held))).collect::<Vec<_>>().join("; ")
++    }
++
+     /// How they are, for the pages.
+     pub fn now(&self) -> Vec<Value> {
+         let held = self.held.iter().filter(|held| held.unused.is_none() && held.ready.is_some());
+diff --git a/recording-studio/src/wire.rs b/recording-studio/src/wire.rs
+index e7b0883..8983b86 100644
+--- a/recording-studio/src/wire.rs
++++ b/recording-studio/src/wire.rs
+@@ -28,12 +28,16 @@ const MARKS: usize = 256;
+ const NOWHERE: i64 = i64::MIN;
+ 
+ #[repr(C)]
+-struct Board {
++pub struct Board {
+     sent: AtomicU64, // frames that were given, from the beginning
+     done: AtomicU64, // and that came back
+     works: AtomicU32, // which plug-in works right now, counted from one. 0: none
+     spent: AtomicU32, // the largest part of the time that they needed, as the bits of a number
+     marked: AtomicU64,
++    pub gave: AtomicU64,
++    pub lag: AtomicU64,
++    pub took: AtomicU64,
++    pub locked: AtomicU64,
+     marks: [[AtomicI64; 2]; MARKS], // from this frame on the song is at this place, and goes on from there
+     given: UnsafeCell<[[f32; RING]; 2]>,
+     back: UnsafeCell<[[f32; RING]; 2]>,
+@@ -93,7 +97,7 @@ impl Wire {
+         }
+     }
+ 
+-    fn board(&self) -> &Board {
++    pub fn board(&self) -> &Board {
+         unsafe { &*self.board }
+     }
+ 
