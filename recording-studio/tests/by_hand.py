@@ -163,7 +163,7 @@ class Hands:
                 return
             events(f"key code {ESCAPE}")
             time.sleep(1)
-        raise AssertionError("Safari draws nothing")
+        raise AssertionError(f"Safari draws nothing, and for it the page is {self.run('() => document.visibilityState')}")
 
     def allow(self):
         """Safari asks before the first file that a page gives it, and Return is its yes. Then the file is there."""

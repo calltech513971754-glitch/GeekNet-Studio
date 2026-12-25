@@ -1,5 +1,6 @@
 # Only for a while: every page in the real Safari on macos-26-intel, where it opens no window for its driver, but does for a
-# person. https://github.com/actions/runner-images/issues/15262
+# person. https://github.com/actions/runner-images/issues/15262 It goes twice through them: as macOS comes, and with bars for
+# scrolling that are always there, like on a Mac with a mouse.
 name: Preview
 on:
   push:
