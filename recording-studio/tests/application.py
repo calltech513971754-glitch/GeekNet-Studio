@@ -237,10 +237,13 @@ def microphones(application):
     assert notes(application) == ["microphones_blocked"], notes(application)
     assert [button.title for button in buttons()][0] == "Open settings", buttons()
     application.picture("blocked", window=True)
-    answer(True)        # as in System Settings, while it runs
-    until(lambda: not blocked(), "that they are not")
-    assert not notes(application), notes(application)
-    client.until(lambda state: state["now"].get("card"), 60, "the card again")
+    quit_it()
+    application.gone()
+    answer(True)
+    application.open()
+    application.enter()
+    client.until(lambda state: state["now"].get("card"), 60, "an open card again")
+    assert not blocked() and not notes(application), notes(application)
 
 
 def network(application):
@@ -285,7 +288,7 @@ def recording(application):
     client.do("track", track=client.project()["tracks"][0]["id"], name="Voice", inputs=[0], armed=True, monitor=False)
     card = next(card["id"] for card in client.whole()["cards"] if card["id"] == "test")
     client.do("card", input=card, output=card, buffer=512)
-    client.until(lambda state: state["now"].get("card"), 60, "the test card")
+    client.until(lambda state: (state["whole"]["card"] or {}).get("output") == card, 60, "the test card")
     client.do("record", **{"from": 0})
     client.until(lambda state: state["now"].get("recording") and state["now"]["position"] > RATE, 60, "a recording")
     question = lambda: [button for button in buttons() if button.title.startswith("Stop")]

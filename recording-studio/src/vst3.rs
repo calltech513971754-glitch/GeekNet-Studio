@@ -453,7 +453,7 @@ impl Library {
         let Ok(code) = <[u8; 16]>::try_from(bytes) else { return trouble("plug_not_there") };
         let host = ComWrapper::new(Host);
         let context = host.to_com_ptr::<IHostApplication>().and_then(|host| host.cast::<FUnknown>()).ok_or(("plug_not_started", String::new()))?;
-        let Some(component) = self.create::<IComponent>(&code.map(|byte| byte as i8)) else { return trouble("plug_not_there") };
+        let Some(component) = self.create::<IComponent>(&code.map(|byte| byte as std::ffi::c_char)) else { return trouble("plug_not_there") };
         // SAFETY: everything is called in the order that VST3 lays down, and what it gets lives as long as the process.
         unsafe {
             if !fine(component.initialize(context.as_ptr())) {

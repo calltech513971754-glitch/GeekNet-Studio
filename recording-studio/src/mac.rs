@@ -54,7 +54,7 @@ const HEBREW: Words = Words {
     others: "לפתוח אותו גם למחשבים ולטאבלטים אחרים ברשת",
     there: "מטאבלט או ממחשב אחר:",
     stays: "סגירת החלון לא עוצרת את האולפן. עוצרים אותו ביציאה מהיישום.",
-    deaf: "macOS חוסם את המיקרופונים, ולכן האולפן מקליט שקט. מפעילים את GeekNet Recording ברשימה שבהגדרות של macOS.",
+    deaf: "macOS חוסם את המיקרופונים, ולכן האולפן מקליט שקט. מפעילים את GeekNet Recording ברשימה שבהגדרות של macOS, יוצאים מהיישום ופותחים אותו שוב.",
     allow: "פתיחת ההגדרות",
     records: "האולפן מקליט עכשיו",
     records_more: "יציאה עוצרת את ההקלטה. מה שהוקלט עד עכשיו נשמר.",
@@ -82,7 +82,7 @@ const ARABIC: Words = Words {
     others: "فتحه أيضًا للحواسيب والأجهزة اللوحية الأخرى في الشبكة",
     there: "من جهاز لوحي أو حاسوب آخر:",
     stays: "إغلاق النافذة لا يوقف الاستوديو. يتوقف عند إنهاء التطبيق.",
-    deaf: "يحجب macOS الميكروفونات، ولذلك يسجل الاستوديو صمتًا. فعّلوا GeekNet Recording في القائمة التي في إعدادات macOS.",
+    deaf: "يحجب macOS الميكروفونات، ولذلك يسجل الاستوديو صمتًا. فعّلوا GeekNet Recording في القائمة التي في إعدادات macOS، ثم أنهوا التطبيق وافتحوه من جديد.",
     allow: "فتح الإعدادات",
     records: "الاستوديو يسجل الآن",
     records_more: "الخروج يوقف التسجيل. ما سُجل حتى الآن محفوظ.",
@@ -110,7 +110,7 @@ const ENGLISH: Words = Words {
     others: "Let other computers and tablets on this network open it",
     there: "From a tablet or another computer:",
     stays: "Closing this window does not stop the studio. Quitting the application does.",
-    deaf: "macOS blocks the microphones, so the studio records silence. Turn on GeekNet Recording in the list in the settings of macOS.",
+    deaf: "macOS blocks the microphones, so the studio records silence. Turn on GeekNet Recording in the list in the settings of macOS, then quit it and open it again.",
     allow: "Open settings",
     records: "The studio is recording",
     records_more: "Quitting stops the recording. What was recorded until now is kept.",
@@ -361,8 +361,8 @@ impl Host {
         true
     }
 
-    /// The microphones can be allowed or blocked at any time. A card that was opened before is only heard when it is
-    /// opened again.
+    /// What somebody answers to the question of macOS is seen here. After a change in its settings macOS wants an
+    /// application to be opened again.
     fn listen(&self) {
         let (inside, now) = (self.ivars(), hears());
         let (Some(studio), Some(face)) = (inside.front.studio.get(), inside.face.get()) else { return };
