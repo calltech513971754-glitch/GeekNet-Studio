@@ -497,7 +497,9 @@ fn look_after(studio: &studio::Shared, folder: &Path) {
                 "free": if size > 0 { json!(free) } else { json!(null) },
                 "size": size,
             });
-            lock(&studio).tend(computer, if size > 0 { free } else { u64::MAX });
+            let still = lock(&studio).still(); // macOS may take its time for the answer, so nobody waits for it but this thread
+            let held = still && !card::asks();
+            lock(&studio).tend(computer, if size > 0 { free } else { u64::MAX }, held);
             std::thread::sleep(Duration::from_secs(1));
         }
     });

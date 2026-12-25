@@ -36,6 +36,9 @@ pub type Answer<T> = Result<T, &'static str>;
 
 const UNDO: usize = 200;
 const LEAST_DISK: u64 = 500 << 20;
+/// After so many seconds without a word the engine hardly comes back by itself. Each time it gets twice as long, in case the
+/// computer is only slow.
+const LONG: u64 = 15;
 /// How the files of takes with moved notes begin.
 const TUNED: &str = "tune-";
 /// The folder with the settings of plug-ins, in each project and for the presets.
@@ -726,8 +729,13 @@ impl Studio {
         }
     }
 
-    /// An engine that says nothing for so long stands still, mostly in the driver of a sound card. It is ended, and the thread
-    /// that listens to it starts another one, which opens the card that is chosen by then.
+    /// Whether the driver of a card holds the engine up, or macOS, until somebody has answered about the microphones.
+    pub fn still(&self) -> bool {
+        !self.busy() && self.spoke.elapsed() > Duration::from_secs(LONG << self.hangs.min(4))
+    }
+
+    /// An engine that says nothing for so many seconds is ended. The thread that listens to it starts another one, which opens
+    /// the card that is chosen by then.
     fn rouse(&mut self, patience: u64) -> bool {
         let Some(child) = self.child.as_mut().filter(|_| self.spoke.elapsed() > Duration::from_secs(patience)) else { return false };
         let _ = child.kill();
@@ -1763,7 +1771,7 @@ impl Studio {
     }
 
     /// Called every second or so, by a thread of its own.
-    pub fn tend(&mut self, computer: Value, free: u64) {
+    pub fn tend(&mut self, computer: Value, free: u64, held: bool) {
         (self.computer, self.free) = (computer, free);
         if self.works() {
             self.used = Instant::now();
@@ -1772,7 +1780,7 @@ impl Studio {
             self.tell(&Ask::Stop);
             self.note("disk_full", Value::Null);
         }
-        if !self.busy() && !card::asks() && self.rouse(15) {
+        if held && self.rouse(3) {
             (self.hangs, self.roused) = (self.hangs + 1, true);
             if self.hangs == 1 {
                 self.note("card_still", Value::Null);
