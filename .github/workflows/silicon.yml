@@ -1,0 +1,48 @@
+# Only for a while: whether one of the Macs with Apple silicon comes, and what the studio does on it.
+name: Silicon
+on:
+  push:
+    branches: [claude/project-thread-98ux75]
+    paths: [".github/workflows/silicon.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    defaults:
+      run:
+        working-directory: recording-studio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo mdutil -a -i off || true
+      - run: uname -m; sw_vers; sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize; system_profiler SPAudioDataType
+      - run: rustup update stable --no-self-update && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build
+        id: build
+        run: |
+          cargo build --release --locked --keep-going --target x86_64-apple-darwin --target aarch64-apple-darwin
+          mkdir -p target/release
+          lipo -create target/*-apple-darwin/release/geeknet-recording -output target/release/geeknet-recording
+          lipo -info target/release/geeknet-recording
+          sh mac/bundle.sh GeekNet-Recording-Mac.zip
+      - run: cargo test --release --locked --target "$(rustc -vV | sed -n 's/^host. //p')" -- --test-threads=2
+      - name: The whole program, as people and strangers use it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests
+      - name: Every page in Safari
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: sudo safaridriver --enable && PROGRAM="$PWD/target/release/geeknet-recording" python3 -u -B tests/pages.py safari "$RUNNER_TEMP/safari"
+      - name: The application, as a person opens it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 -u -B tests/application.py GeekNet-Recording-Mac.zip "$RUNNER_TEMP/window"
