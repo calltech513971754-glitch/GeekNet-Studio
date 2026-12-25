@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        how: [icon, setting]
+        how: [kick, kill]
         which: [1, 2]
     runs-on: macos-26-intel
     timeout-minutes: 30

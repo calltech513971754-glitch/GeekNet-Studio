@@ -1,8 +1,9 @@
 """Where Safari stands still after a password was sent, and for how long. Only for a while.
-python3 again.py GeekNet-Recording-Mac.zip FOLDER icon|setting"""
+python3 again.py GeekNet-Recording-Mac.zip FOLDER kick|kill"""
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -27,20 +28,31 @@ def look(after):
     for thread in threads:
         if "IconServices" in thread:
             print("\n".join(line[:210] for line in thread.split("\n") if "main-thread" not in thread or "IconServices" in line), flush=True)
+    print("---- its service:", ask(STATE), flush=True)
     for name in ("iconservicesagent", "iconservicesd", "lsd"):
         print("----", name, ask(f"ps -axo pid,etime,time,command | grep '[/ ]{name}' | cut -c1-150"), flush=True)
 
 
+STATE = "launchctl print gui/$(id -u)/com.apple.iconservices.iconservicesagent 2>&1 | grep -i 'state\\|exit\\|runs\\|pid\\|throttle\\|spawn\\|minimum\\|could not' | head -20"
+
+
+def icon():
+    began = time.monotonic()
+    ask("""osascript -l JavaScript -e "ObjC.import('Cocoa'); $.NSWorkspace.sharedWorkspace.iconForFile('/Applications/Safari.app').TIFFRepresentation.length" """, 400)
+    print(f"an icon came after {time.monotonic() - began:.0f} seconds", flush=True)
+
+
 def ready():
     """What is tried so that Safari does not have to wait."""
-    began = time.monotonic()
-    if how == "icon":
-        print(ask("""osascript -l JavaScript -e "ObjC.import('Cocoa'); const icon = $.NSWorkspace.sharedWorkspace.iconForFile('/Applications/Safari.app'); icon.setSize({width: 64, height: 64}); icon.TIFFRepresentation.length" """, 300), flush=True)
-    elif how == "setting":
-        place = "$HOME/Library/Containers/com.apple.Safari/Data/Library/Preferences/com.apple.Safari"
-        print(ask("open -a Safari; sleep 8; killall Safari; sleep 2"), flush=True)
-        print(ask(f'ls -la "{place}.plist"; defaults write "{place}" AutoFillPasswords -bool false; defaults read "{place}" | head -40'), flush=True)
-    print(f"made ready ({how}) in {time.monotonic() - began:.0f} seconds", flush=True)
+    print(ask("ls /System/Library/LaunchAgents | grep -i icon; ls /System/Library/LaunchDaemons | grep -i icon"), flush=True)
+    print("before:", ask(STATE), flush=True)
+    if how == "kick":
+        print(ask("launchctl kickstart gui/$(id -u)/com.apple.iconservices.iconservicesagent; sleep 3"), flush=True)
+    elif how == "kill":
+        print(ask("sudo killall iconservicesagent iconservicesd; sleep 3"), flush=True)
+    print("after:", ask(STATE), flush=True)
+    print(ask("ps -axo pid,user,etime,command | grep '[/]iconservices'"), flush=True)
+    threading.Thread(target=icon, daemon=True).start()
 
 
 ready()
