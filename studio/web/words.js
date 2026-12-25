@@ -617,6 +617,15 @@ const WORDS = {
 const LANGUAGES = { he: "עברית", ar: "العربية", en: "English" };
 // Newest first. Each change: [Hebrew, Arabic, English]
 const NEWS = [
+  { version: "0.14.1", date: "2026-12-25", changes: [
+    ["תוקן: שידור או הקלטה שהיו צריכים להסתיים לפי לוח השידורים בזמן שהאולפן היה כבוי, מסתיימים כשהוא נדלק ולא חוזרים לאוויר", "تم الإصلاح: بث أو تسجيل كان يجب أن ينتهي حسب جدول البث أثناء توقف الاستوديو ينتهي عند تشغيله ولا يعود إلى الهواء", "Fixed: a stream or recording that the schedule should have ended while the studio was off now ends when it starts, and does not go back on air"],
+    ["פעולה אחרת בלוח השידורים שלא התבצעה כי האולפן היה כבוי מופיעה באירועים, ונשלחת עליה התראה לטלפון אם ההתראות מופעלות", "أي إجراء آخر في جدول البث لم يُنفّذ لأن الاستوديو كان متوقفًا يظهر في الأحداث، ويُرسل عنه تنبيه إلى الهاتف إذا كانت التنبيهات مفعّلة", "Any other scheduled action that did not happen because the studio was off appears in the events, with a phone alert if alerts are on"],
+    ["הקלטה ממשיכה לבד, בקובץ חדש, אחרי הפסקת חשמל או הפעלה מחדש", "يستمر التسجيل تلقائيًا في ملف جديد بعد انقطاع الكهرباء أو إعادة التشغيل", "Recording goes on by itself, in a new file, after a power cut or a restart"],
+    ["מקלדת: Enter ורווח על מצלמה ברשימה מעלים אותה ל-Preview, וכבר לא מחליפים את מה שבשידור", "لوحة المفاتيح: Enter والمسافة على كاميرا في القائمة ينقلانها إلى Preview، ولم يعودا يغيّران ما على الهواء", "Keyboard: Enter and Space on a camera in the list put it on Preview, and no longer change what is on air"],
+    ["מפיק של ערוץ אחד לא יכול לנתק אורח שנמצא בערוץ אחר, או להחליף את הקישור שלו", "لا يستطيع منتج قناة أن يقطع ضيفًا موجودًا في قناة أخرى أو أن يستبدل رابطه", "A producer of one channel cannot disconnect a guest who is on another channel, or replace their link"],
+    ["תוקן: לוח השידורים ממשיך לעבוד גם אחרי ששעון המחשב תוקן אחורה, וגם כשהדיסק מלא", "تم الإصلاح: يستمر جدول البث في العمل حتى بعد إرجاع ساعة الحاسوب إلى الوقت الصحيح، وحتى عندما يكون القرص ممتلئًا", "Fixed: the schedule keeps working after the computer's clock is set back to the right time, and also when the disk is full"],
+    ["עדכון על דיסק כמעט מלא לא מתחיל, ולכן לא פוגע בהגדרות ולא עוצר את האולפן", "لا يبدأ التحديث عندما يكون القرص شبه ممتلئ، فلا يضر بالإعدادات ولا يوقف الاستوديو", "An update does not start when the disk is nearly full, so it cannot harm the settings or stop the studio"],
+  ] },
   { version: "0.14.0", date: "2026-12-24", changes: [
     ["במסך ההפקה: שלט גדול שמראה אם משדרים, וכפתורים להתחלה ולסיום של שידור והקלטה", "في شاشة الإنتاج: لافتة كبيرة تبيّن إن كان هناك بث، وأزرار لبدء البث والتسجيل وإنهائهما", "On the Production screen: a large sign that shows whether you are streaming, and buttons to start and stop streaming and recording"],
     ["האולפן שואל לפני סיום שידור, ולפני שמצלמה מנותקת עולה ל-Program", "يسأل الاستوديو قبل إنهاء البث، وقبل نقل كاميرا غير متصلة إلى Program", "The studio asks before a stream ends, and before a disconnected camera goes to Program"],
