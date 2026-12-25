@@ -36,6 +36,7 @@ CHECK_SECONDS = 6 * 3600
 NIGHT = range(3, 5)             # local hours in which an update may start by itself
 TRIAL_SECONDS = 20 * 3600       # trial studios install a version one night before the others
 LONGEST_WAIT = 3 * 86400        # but new versions every day do not keep the others waiting for ever
+REFUSED_SECONDS = 20 * 3600     # a version without a valid signature is asked for again the next night, not all night
 KEPT_REPORTS = 50
 SETTINGS = ("automatic_reports", "automatic_updates", "interrupt", "trial", "office")
 LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"        # without I, L, O and U, which are misread
@@ -222,6 +223,8 @@ class Support:
         failed = self.failed()
         if failed and self.state["automatic_reports"] and self._first(f"{VERSION} update {failed}"):
             self._quietly(f"[automatic] The update from {VERSION} to {failed} did not work, and was undone")
+        if self.refused() and self.state["automatic_reports"] and self._first(f"{VERSION} update refused"):
+            self._quietly("[automatic] A version without a valid signature was offered, and was not installed")
 
     def _first(self, mark):
         with self.lock:
@@ -288,13 +291,23 @@ class Support:
 
     # ------------------------------------------------------------ updates
 
-    def failed(self):
+    @staticmethod
+    def _status():
         """What the root updater said about its last try."""
         try:
             status = read_json(UPDATE_STATUS, {})
         except (OSError, ValueError):
-            return None
-        return status.get("version") if isinstance(status, dict) and status.get("result") == "failed" else None
+            return {}
+        return status if isinstance(status, dict) else {}
+
+    def failed(self):
+        status = self._status()
+        return status.get("version") if status.get("result") == "failed" else None
+
+    def refused(self):
+        """When the updater refused a version, because it had no valid signature of GeekNet."""
+        when = self._status().get("refused")
+        return when if isinstance(when, (int, float)) and time.time() - when < REFUSED_SECONDS else 0
 
     def check(self):
         """Ask whether there is a newer version. The updater, not the studio, downloads it."""
@@ -335,7 +348,7 @@ class Support:
         return UPDATE_STATUS.parent.is_dir()
 
     def may_install(self):
-        return bool(self.available and self.state["automatic_updates"] and self.can_install() and not self.installing and not self.waiting()
+        return bool(self.available and self.state["automatic_updates"] and self.can_install() and not self.installing and not self.waiting() and not self.refused()
                     and time.localtime().tm_hour in NIGHT and (self.state["interrupt"] or not self.on_air()))
 
     def install(self, user="", address="", interrupt=False):
@@ -361,14 +374,14 @@ class Support:
 
     def snapshot(self, user, admin):
         """Everyone sees the studio's number and their own reports; administrators see all of them."""
-        if self.installing and time.time() - self.installing > 600:
-            self.installing = 0.0       # the updater never came
+        if self.installing and (time.time() - self.installing > 600 or self.refused() > self.installing):
+            self.installing = 0.0       # the updater never came, or it refused
         reports = [{key: item[key] for key in ("id", "time", "user", "text", "number", "version")}
                    for item in self.state["reports"] if admin or item["user"] == user]
         result = {"number": self.number, "reports": reports[:20]}
         if admin:
             result.update({key: self.state[key] for key in SETTINGS}, waiting=self.waiting(),
-                          available=self.available, checked=self.checked, error=self.update_error, failed=self.failed(),
+                          available=self.available, checked=self.checked, error=self.update_error, failed=self.failed(), refused=bool(self.available and self.refused()),
                           installing=bool(self.installing), service=self.can_install(),
                           office_seen=self.studio.office.answered, approved=self.studio.office.approved)
         return result

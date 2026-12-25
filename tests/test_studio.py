@@ -1682,6 +1682,37 @@ class StudioTest(unittest.TestCase):
             self.command("update", {"action": "install"}, "no_update")
         helper.installing = 0.0
 
+    def test_a_refused_version_is_told_and_not_asked_for_all_night(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        helper = self.studio.support
+        self.relay(**{"latest.json": b'{"version": "99.0.0"}'})
+        self.addCleanup(helper.check)
+        shown = lambda: [helper.snapshot("operator", True)[key] for key in ("refused", "installing")]
+        with mock.patch.object(support, "UPDATE_STATUS", folder / "status.json"), mock.patch.object(support, "NIGHT", range(24)), \
+                mock.patch.object(helper, "waiting", return_value=False), mock.patch.object(helper, "on_air", return_value=False), \
+                mock.patch.object(helper, "_loop"):
+            helper.check()
+            self.assertTrue(helper.may_install())
+            helper.install()
+            (helper.updates / "install").unlink()
+            self.assertEqual(shown(), [False, True])
+            (folder / "status.json").write_text(json.dumps({"result": "failed", "version": "98.0.0", "refused": time.time()}))
+            self.assertEqual((shown(), helper.may_install(), helper.failed()), ([True, False], False, "98.0.0"))
+            self.assertIn({"code": "update", "count": 1}, self.studio.office.facts()["faults"])
+            with helper.lock:
+                helper.state["seen"] = {f"{VERSION} update 98.0.0": time.time()}
+            Relay.received = []
+            for _ in range(2):
+                helper.report_failed_update()
+            self.assertTrue(wait_for(lambda: Relay.received, 5))
+            self.assertEqual([report["text"] for report in Relay.received], ["[automatic] A version without a valid signature was offered, and was not installed"])
+            (folder / "status.json").write_text(json.dumps({"refused": time.time() - 21 * 3600}))       # the next night
+            self.assertEqual((shown(), helper.may_install()), ([False, False], True))
+            for damaged in ('{"refused": "x"}', "[]", "{"):
+                (folder / "status.json").write_text(damaged)
+                self.assertEqual((helper.refused(), helper.failed()), (0, None))
+
     def test_updates_are_for_administrators(self):
         self.assertEqual(self.request("update", {"action": "check"})[0], 401)
         self.assertNotIn("automatic_updates", self.studio.support.snapshot("viewer.two", False))
@@ -2388,13 +2419,38 @@ class UpdaterTest(unittest.TestCase):
                             "UNITS": self.root / "units", "COMMAND": self.root / "command", "NETWORK_COMMAND": self.root / "command2", "REPAIR_COMMAND": self.root / "command3", "OWNER": f"{os.getuid()}:{os.getgid()}", "ISSUE": self.root / "issue" / "x.issue",
                             "START_SECONDS": 0, "STEADY_SECONDS": 0, "install_packages": lambda source: None,
                             "systemctl": lambda *words: self.calls.append(words), "as_studio": lambda *words: updater.run(*words),
-                            "fetch": lambda name, limit: self.release[name],
+                            "fetch": self.fetched,
                             "health": lambda: updater.installed() if self.healthy else None}.items():
             patch = mock.patch.object(updater, name, value)
             patch.start()
             self.addCleanup(patch.stop)
         (self.root / "data" / "state.json").write_text("old settings")
+        self.trust("geeknet", "spare")
+        self.key("stranger")
+        patch = mock.patch.object(updater, "SIGNERS", self.root / "signers")
+        patch.start()
+        self.addCleanup(patch.stop)
         updater.place(self.version("1.0.0"))
+
+    def key(self, name):
+        """A key that is made for this test only."""
+        path = self.root / f"{name}.key"
+        if not path.exists():
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(path)], check=True)
+        return path
+
+    def trust(self, *names):
+        (self.root / "signers").write_text("# a remark\n" + "".join(
+            f'geeknet namespaces="{updater.PURPOSE}" {self.key(name).with_suffix(".key.pub").read_text()}' for name in names))
+
+    def sign(self, data, name="geeknet", purpose=updater.PURPOSE):
+        return subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(self.key(name)), "-n", purpose],
+                              input=data, capture_output=True, check=True).stdout
+
+    def fetched(self, name, _limit):
+        if name not in self.release:
+            raise urllib.error.HTTPError(name, 404, "Not Found", {}, None)
+        return self.release[name]
 
     def version(self, number):
         folder = self.root / number / "geeknet-studio"
@@ -2411,6 +2467,7 @@ class UpdaterTest(unittest.TestCase):
         data = (self.root / "package").read_bytes()
         self.release = {updater.PACKAGE: data, "latest.json": json.dumps(
             {"version": number, "sha256": hashlib.sha256(data).hexdigest(), **latest}).encode()}
+        self.release["latest.json.sig"] = self.sign(self.release["latest.json"])
         (self.root / "data" / "updates" / "install").touch()
 
     def result(self):
@@ -2447,6 +2504,126 @@ class UpdaterTest(unittest.TestCase):
                 updater.update()
             self.assertEqual((updater.installed(), self.calls.count(("stop", updater.SERVICE))), ("1.0.0", 0))
             self.assertFalse((self.root / "data" / "updates" / "install").exists())     # or it would start again at once
+
+    def refuses(self, refused=True):
+        updater.STATUS.unlink(missing_ok=True)
+        (self.root / "data" / "updates" / "install").touch()
+        with self.assertRaises(updater.NotSigned if refused else Exception):
+            updater.update()
+        self.assertEqual((updater.installed(), self.calls), ("1.0.0", [("daemon-reload",)]))     # the studio never stopped
+        self.assertEqual([item.name for item in (self.root / "home" / "versions").iterdir()], ["1.0.0"])
+        self.assertFalse((self.root / "data" / "updates" / "install").exists())
+        self.assertEqual(updater.STATUS.exists(), refused)
+
+    def test_only_what_geeknet_signed_is_installed(self):
+        self.offer("1.1.0")
+        good = dict(self.release)
+        self.offer("1.2.0")
+        other = dict(self.release)
+        latest, package, signature = "latest.json", updater.PACKAGE, "latest.json.sig"
+        for name, release in {
+                "no signature": {latest: good[latest], package: good[package]},
+                "an empty signature": {**good, signature: b""},
+                "not a signature": {**good, signature: b"-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n"},
+                "everything replaced, and signed by a stranger": {**other, signature: self.sign(other[latest], "stranger")},
+                "the signature of another version": {**other, signature: good[signature]},
+                "one more character": {**good, latest: good[latest] + b" "},
+                "another version number": {**good, latest: good[latest].replace(b"1.1.0", b"9.1.0")},
+                "signed by GeekNet for something else": {**good, signature: self.sign(good[latest], purpose="file")}}.items():
+            with self.subTest(name):
+                self.release = release
+                self.refuses()
+        with self.subTest("another package"):
+            self.release = {**good, package: other[package]}
+            self.refuses(refused=False)
+        with self.subTest("no keys here"):
+            self.release = good
+            (self.root / "signers").write_text("# none\n")
+            self.refuses()
+        self.trust("geeknet", "spare")
+        updater.update()
+        self.assertEqual((updater.installed(), "refused" in self.result()), ("1.1.0", False))
+
+    def test_a_lower_version_is_refused_though_it_is_signed(self):
+        for number in ("0.9.0", "1.0.0"):
+            self.offer(number)
+            with self.assertRaisesRegex(updater.Failed, "not newer"):
+                updater.update()
+            self.assertEqual(updater.installed(), "1.0.0")
+
+    def test_no_connection_is_not_a_missing_signature(self):
+        self.offer("1.1.0")
+        for error in (urllib.error.HTTPError("x", 503, "Busy", {}, None), urllib.error.URLError("no route")):
+            def fetch(name, limit, error=error):
+                if name.endswith(".sig"):
+                    raise error
+                return self.fetched(name, limit)
+            with mock.patch.object(updater, "fetch", fetch):
+                self.refuses(refused=False)
+
+    def test_a_refusal_keeps_what_is_known_about_the_version_before(self):
+        self.offer("1.1.0")
+        self.healthy = False
+        with self.assertRaises(updater.Failed):
+            updater.update()
+        self.offer("1.2.0")
+        del self.release["latest.json.sig"]
+        with self.assertRaises(updater.NotSigned):
+            updater.update()
+        self.assertEqual((self.result()["result"], self.result()["version"]), ("failed", "1.1.0"))
+        self.assertGreater(self.result()["refused"], time.time() - 60)
+
+    def test_a_key_is_replaced(self):
+        """The first key is lost: the spare signs the version that brings a new one."""
+        self.offer("1.1.0")
+        self.release["latest.json.sig"] = self.sign(self.release["latest.json"], "spare")
+        updater.update()
+        self.trust("new", "spare")          # what version 1.1.0 brought
+        self.offer("1.2.0")
+        with self.assertRaises(updater.NotSigned):
+            updater.update()
+        for number, name in (("1.2.0", "new"), ("1.3.0", "spare")):
+            self.offer(number)
+            self.release["latest.json.sig"] = self.sign(self.release["latest.json"], name)
+            updater.update()
+            self.assertEqual(updater.installed(), number)
+
+    def test_the_files_of_a_release(self):
+        """The same on every computer, never without keys, and checked before the studios get them."""
+        here, copies = Path(updater.__file__).parent.parent, []
+        signers = (self.root / "signers").read_text()
+        for name in ("one", "two"):
+            copy_ = self.root / name / "geeknet-studio"
+            copy_.mkdir(parents=True)
+            for item in ("README.md", "install.sh", "release.sh"):
+                shutil.copyfile(here / item, copy_ / item)
+            shutil.copytree(here / "system", copy_ / "system", ignore=shutil.ignore_patterns("__pycache__"))
+            (copy_ / "studio").mkdir()
+            (copy_ / "tests").mkdir()
+            (copy_ / "studio" / "__init__.py").write_text('VERSION = "1.1.0"\n')
+            (copy_ / "system" / "signers").write_text("# none yet\n")
+            made = lambda: subprocess.run(["sh", str(copy_ / "release.sh"), str(self.root / name / "out")], capture_output=True, text=True, check=False)
+            self.assertIn("no key", made().stderr)
+            (copy_ / "system" / "signers").write_text(signers)
+            (copy_ / "install.sh").chmod(0o600 if name == "one" else 0o664)
+            result = made()
+            self.assertEqual((result.returncode, result.stdout), (0, "1.1.0\n"), result.stderr)
+            copies.append((self.root / name / "out" / updater.PACKAGE).read_bytes())
+            self.assertIn(re.sub(r"(....)(?=.)", r"\1-", hashlib.sha256(copies[-1]).hexdigest()[:20]), result.stderr)
+            time.sleep(1.1)
+        self.assertEqual(*copies)
+        release, now = self.root / "one" / "out", self.root / "now.tar.gz"
+        with tarfile.open(now, "w:gz") as archive:
+            older = self.version("1.0.5")
+            (older / "system" / "signers").write_text(signers)
+            archive.add(older, "geeknet-studio")
+        check = lambda: subprocess.run([sys.executable, "-I", "-B", updater.__file__, "check", str(release), str(now)], capture_output=True, text=True, check=False)
+        data = (release / "latest.json").read_bytes()
+        for name, words in (("stranger", "not signed by GeekNet"), ("geeknet", "")):
+            (release / "latest.json.sig").write_bytes(self.sign(data, name))
+            result = check()
+            self.assertEqual((result.returncode == 0, words in result.stderr), (not words, True), result.stderr)
+        self.assertEqual(result.stdout, "studios with 1.0.5 would install 1.1.0\n")
 
     def full_disk(self, **programs):
         """Programs that do what the real ones do on a full disk. Each value is the case in which they fail."""

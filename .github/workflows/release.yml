@@ -1,5 +1,5 @@
-# Tests every change. A change to main with a new VERSION becomes a release, and installed studios
-# take the latest release by themselves at night.
+# Tests every change. A change to main with a new VERSION becomes a release that waits for GeekNet's
+# signature. publish.yml gives it to the studios, which take the latest signed release at night.
 name: Test and release
 on:
   push:
@@ -36,10 +36,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Release a new version
+      - name: Put a new version up for signing
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(sh release.sh out)
+          version=$(sh release.sh out 2> code.txt) || { cat code.txt; exit 1; }
           if gh release view "v$version" >/dev/null 2>&1; then echo "v$version is out already"; exit 0; fi
-          gh release create "v$version" out/* --target "$GITHUB_SHA" --title "GeekNet Studio $version" --generate-notes --latest
+          gh release create "v$version" out/* --target "$GITHUB_SHA" --title "GeekNet Studio $version" --generate-notes --prerelease --latest=false
+          sed 's/^check code/**&**/' code.txt >> "$GITHUB_STEP_SUMMARY"

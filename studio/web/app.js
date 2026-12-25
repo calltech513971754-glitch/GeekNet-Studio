@@ -1067,6 +1067,7 @@ function aboutPage() {
       h("p", {}, support.installing ? t("update_started") : !support.service ? t("update_by_hand") : support.available ? [t("update_ready", support.available), support.waiting && support.automatic_updates && ` ${t("update_waiting")}`]
         : support.error ? t(support.error) : support.checked ? t("update_none") : t("update_soon")),
       support.failed && h("p", { className: "error" }, t("update_failed", support.failed), " ", button(t("report_fault"), () => { fault.words ||= t("update_failed", support.failed); show("faults"); }, "quiet")),
+      support.refused && h("p", { className: "error" }, t("update_refused"), " ", button(t("report_fault"), () => { fault.words ||= t("update_refused"); show("faults"); }, "quiet")),
       support.service && [tick("automatic_updates", "update_automatic"), support.automatic_updates && [tick("interrupt", "update_interrupt"), tick("trial", "update_trial"), h("p", { className: "muted" }, t("update_trial_help"))]]],
       heading(t("faults"), button(t("report_fault"), () => show("faults"), "main", { symbol: "fault" })),
       admin && [tick("automatic_reports", "fault_automatic"), tick("office", "office_tick"), h("p", { className: "muted" }, t("office_help"),

@@ -11,3 +11,4 @@ fonts-dejavu-core
 avahi-daemon
 iproute2
 iputils-ping
+openssh-client
