@@ -48,9 +48,12 @@ else
     if [ "${1:-}" != --image ]; then
         command -v apt-get >/dev/null || { echo "This is for Ubuntu and Debian." >&2; exit 1; }
         apt-get update || true
+        # Only what is missing, after the updates that Ubuntu may be installing just now. After newer packages it would start
+        # every service anew that uses a library from them, and with it a studio that is streaming on this computer.
         # A studio without the internet is updated all the same, when the program finds what it cannot do without.
         # shellcheck disable=SC2046
-        apt-get install -y --no-install-recommends curl $(cat "$here/system/packages.txt") ||
+        NEEDRESTART_SUSPEND=1 apt-get install -y --no-install-recommends --no-upgrade -o DPkg::Lock::Timeout=600 \
+            curl $(cat "$here/system/packages.txt") ||
             echo "Not every package could be installed. Run this again when the computer has internet." >&2
     fi
     # It needs the sound library from there even to say this.

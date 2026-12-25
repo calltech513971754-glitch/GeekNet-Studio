@@ -30,3 +30,28 @@ jobs:
           sudo mkdir -p /mnt/add && sudo chown "$USER" /mnt/add && sudo chmod 666 /dev/kvm
           cd /mnt/add && curl -fsSLO https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/download/disc-2026.12.24/geeknet-studio.iso
       - run: python3 -u .github/look/add.py /mnt/add/geeknet-studio.iso /mnt/add/try ${{ matrix.kind }}
+  # The test of the installation itself, with the way of installing as it was before, which it has to notice, and as it is now.
+  service:
+    strategy:
+      fail-fast: false
+      matrix:
+        way: [before, now]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - if: matrix.way == 'before'
+        run: git show 341f0092d59fc7212a2831dffdb1bd5db89459af:recording-studio/install.sh > recording-studio/install.sh
+      - run: |
+          mkdir /tmp/one && cd /tmp/one
+          for tag in 65 81; do
+            mkdir $tag
+            curl -fsSL "https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/download/disc-all-2026.12.25-$tag/geeknet-recording-linux.tar.gz" | tar -xz -C $tag
+          done
+          cat /etc/needrestart/needrestart.conf /etc/needrestart/conf.d/* | grep -v '^ *#' | grep restart || true
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev samba samba-vfs-modules
+      - working-directory: recording-studio
+        run: sudo python3 -u -B tests/installation.py /tmp/one/65/geeknet-recording/geeknet-recording /tmp/one/81/geeknet-recording/geeknet-recording

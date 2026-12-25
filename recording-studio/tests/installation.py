@@ -53,6 +53,25 @@ def wait(check, what):
         time.sleep(0.3)
 
 
+def another_service():
+    """A service like the studio for streaming, whose library was replaced since it started. Ubuntu starts such a one anew
+    as soon as something is installed."""
+    run("apt-get", "install", "-y", "needrestart")
+    source, library = Path("/lib/x86_64-linux-gnu/libz.so.1"), Path("/usr/local/lib/another.so")
+    shutil.copy(source, library)
+    Path("/etc/systemd/system/another.service").write_text(
+        f"[Service]\nExecStart=/usr/bin/python3 -c 'import ctypes, time; ctypes.CDLL(\"{library}\"); time.sleep(9999)'\n")
+    run("systemctl", "daemon-reload")
+    run("systemctl", "start", "another")
+    time.sleep(3)
+    library.unlink()
+    shutil.copy(source, library)
+
+
+def its_process():
+    return run("systemctl", "show", "another", "-p", "ExecMainPID").stdout
+
+
 def main():
     programs = [Path(name).resolve() for name in sys.argv[1:]]
     version, newer = (subprocess.run([program, "version"], capture_output=True, text=True, check=True).stdout.strip() for program in programs)
@@ -68,8 +87,11 @@ def main():
     Path("/etc/systemd/system/geeknet-recording.service.d").mkdir(parents=True)
     Path("/etc/systemd/system/geeknet-recording.service.d/test.conf").write_text("[Service]\nEnvironment=GEEKNET_TEST_CARD=1\n")
 
+    another_service()
+    process = its_process()
     done = run("sh", first, answers="y\n")
     assert done.returncode == 0 and f"GeekNet Recording Studio {version} runs." in done.stdout
+    assert its_process() == process, "another service was started anew"
     code = re.search(r"Setup code:\s+(\S+)", done.stdout)[1]
     wait(lambda: health().get("card"), "a sound card")
     assert DATA.stat().st_mode & 0o777 == 0o700 and DATA.owner() == "geeknet-recording"
@@ -123,6 +145,7 @@ def main():
 
     # A newer version, also without the internet when a package is missing, and back.
     run("apt-get", "remove", "-y", "smbclient")
+    assert its_process() != process, "Ubuntu left the other service alone, so the installation above has shown nothing"
     run("apt-get", "clean")
     cut = Path("/etc/apt/apt.conf.d/99-cut-off")
     cut.write_text('Acquire::Retries "0";\nAcquire::http::Proxy "http://127.0.0.1:9";\nAcquire::https::Proxy "http://127.0.0.1:9";\n')
@@ -131,7 +154,12 @@ def main():
     assert done.returncode == 0 and "Not every package" in done.stderr and health()["version"] == newer
     assert not shutil.which("smbclient")
     assert run("sh", second, "--back").returncode == 0 and health()["version"] == version
+    # Meanwhile Ubuntu installs updates of its own.
+    updates = subprocess.Popen([sys.executable, "-c", "import fcntl, time; file = open('/var/lib/dpkg/lock-frontend', 'w'); "
+                                "fcntl.lockf(file, fcntl.LOCK_EX); print('held', flush=True); time.sleep(20)"], stdout=subprocess.PIPE)
+    updates.stdout.readline()
     assert run("sh", second).returncode == 0 and health()["version"] == newer and shutil.which("smbclient")
+    updates.wait()
 
     # A newer version that does not start leaves the one before.
     failed = run("sh", broken)
