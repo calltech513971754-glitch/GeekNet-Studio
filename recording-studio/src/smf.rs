@@ -32,6 +32,7 @@ pub struct Midi {
     pub meters: Vec<(u32, (u8, u8))>, // all of them, with their places
     pub tempi: Vec<(u32, f32)>,
     pub rest: Vec<(u32, Vec<u8>)>, // what channels are told besides notes, as it is in the file
+    pub own: Vec<(u32, Vec<u8>)>, // and what only the program understands that wrote it
     pub end: u32,
 }
 
@@ -97,6 +98,7 @@ fn parse(data: &[u8]) -> Option<Midi> {
     midi.meters.sort_by_key(|(at, _)| *at);
     midi.tempi.sort_by_key(|(at, _)| *at);
     midi.rest.sort_by_key(|(at, _)| *at);
+    midi.own.sort_by_key(|(at, _)| *at);
     Some(midi)
 }
 
@@ -151,6 +153,7 @@ fn track(mut data: Bytes, midi: &mut Midi) -> Option<()> {
                         midi.meters.push((now, (*beats, 1 << power)));
                         midi.meter.get_or_insert((*beats, 1 << power));
                     }
+                    (0x7F, own) if midi.own.len() < 10_000 => midi.own.push((now, own.to_vec())),
                     (0x2F, _) => return Some(()),
                     _ => {}
                 }
@@ -243,7 +246,7 @@ const HANDS: [(u8, u8, u8); 6] = [(b'D', 64, 112), (b'T', 60, 104), (b'k', 62, 6
 const FEET: [(u8, u8); 2] = [(b'x', 110), (b'o', 70)];
 
 /// The sound of General MIDI that is nearest to each of the studio's sounds.
-fn program(sound: usize) -> u8 {
+pub fn program(sound: usize) -> u8 {
     match SOUNDS[sound] {
         "accordion" => 21,
         "strings" => 48,

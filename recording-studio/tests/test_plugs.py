@@ -10,6 +10,7 @@ import sys
 import time
 import unittest
 
+import computer
 from client import Refused
 from test_whole import FASTER, HERE, RATE, Studio, codes, left_side, sound
 
@@ -99,6 +100,7 @@ class Songs(unittest.TestCase):
         self.client.do("open", id=self.id)
 
 
+@unittest.skipIf(computer.WINDOWS, "there are no plug-ins on Windows")
 class Plugs(Songs):
     @classmethod
     def setUpClass(cls):

@@ -188,11 +188,16 @@ def length(client):
     return (take["at"] + take["length"]) / client.project()["rate"]
 
 
-def places(client, rate=RATE):
-    """How far every click of the recording is from where it was played, in frames."""
+def stem(client, name):
+    """What is heard of one track."""
     client.do("export", stems=True, format="wav", peak=None)
     done = client.until(lambda state: state["exports"] and state["exports"][-1]["state"] != "working" and state["exports"][-1], 60, "the export")
-    samples, _ = left_side(client.ask("GET", f"/api/exports/{quote(next(name for name in done['files'] if 'voice' in name))}"))
+    return left_side(client.ask("GET", f"/api/exports/{quote(next(file for file in done['files'] if name in file))}"))[0]
+
+
+def places(client, rate=RATE):
+    """How far every click of the recording is from where it was played, in frames."""
+    samples = stem(client, "voice")
     found = [at for at in range(1, len(samples) - 1) if abs(samples[at]) > 0.3 and abs(samples[at]) >= abs(samples[at - 1]) and abs(samples[at]) > abs(samples[at + 1])]
     return [(at + rate // 4) % (rate // 2) - rate // 4 for at in found]
 
@@ -235,14 +240,23 @@ def measures(client, _):
 
 def stumbles(client, computer):
     """The whole engine stands still for a moment, as on a computer that is much too busy. What was sung meanwhile is
-    lost and said, and everything after it still lies in its place."""
+    lost and said, and everything after it still lies in its place, also what is played on the keys and its note."""
     choose(client, BACK, CABLE, 1024)
     song(client, "stumble")
+    client.do("add_track", name="keys")
+    keys = client.project()["tracks"][2]["id"]
+    client.do("track", track=keys, name="keys", inputs=[100, 101], armed=True, monitor=False)
+    client.do("keys", keys={**client.whole()["keys"], "sound": 0, "own": None, "split": None, "volume": -14})     # softer than the clicks
     engine = computer.shell("pidof -s geeknet-recording; ps -o pid,args | grep ' engine' | grep -v grep").splitlines()[-1].split()[0]
     client.do("record", **{"from": 0})
     client.until(lambda state: state["now"]["position"] > RATE * 2, 20, "two seconds")
     computer.shell(f"kill -STOP {engine}; usleep 400000; kill -CONT {engine}")
+    client.until(lambda state: state["now"]["position"] > RATE * 4, 20, "four seconds")
+    line = client.live()
+    line.say({"play": "on", "key": 69, "strength": 0.5})
     client.until(lambda state: state["now"]["position"] > RATE * 5, 20, "five seconds")
+    line.say({"play": "off", "key": 69})
+    line.close()
     client.do("stop")
     client.until(lambda state: not state["now"]["recording"] and client.project()["tracks"][1]["takes"], 20, "the take")
     assert "card_gaps" in codes(client) and "samples_lost" not in codes(client), f"the card is named, and not the disk: {codes(client)}"
@@ -251,7 +265,11 @@ def stumbles(client, computer):
     found = places(client)
     between = [click for click in found if abs(click) > 48]
     assert len(between) <= 1 and max(map(abs, between), default=0) <= 256, f"everything after the gap in its place: {found}"
-    return near([click for click in found if abs(click) <= 48], 48, 7) + (f", and one right after the gap {between[0]}" if between else "")
+    opened = client.post(f"notes?track={keys}&take={client.project()['tracks'][2]['takes'][0]['id']}", {"do": "open"})
+    [[at, *_]] = opened["score"]["parts"][0]["notes"]
+    begins, note = next(at for at, sample in enumerate(stem(client, "keys")) if abs(sample) > 0.001), (opened["first"] * 3840 + at) * RATE // 1920
+    assert abs(begins - note) < RATE // 300, f"the key is heard at {begins}, and its note is at {note}"
+    return near([click for click in found if abs(click) <= 48], 48, 7) + (f", and one right after the gap {between[0]}" if between else "") + f"; a key at {begins}, its note at {note}"
 
 
 def sets_levels(client, _):

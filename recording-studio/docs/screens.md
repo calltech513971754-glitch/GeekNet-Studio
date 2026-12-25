@@ -9,6 +9,7 @@ flowchart TD
   projects[Projects: search, new, open, versions] --> song
   song[Song: tracks, timeline, panels] --> export[Export]
   song --> panels["Panels: track, clip, takes, tuning, mixer, master"]
+  panels --> played[Notes of a recording: heard, changed, put into the song]
   panels --> plug[Knobs of one plug-in, under the song]
   projects --- keys[Keys: instruments, maqams, quarter tones, band, rhythm editor]
   keys --> notes[Notes of a rhythm: parts, tracks, notes, strengths]
@@ -44,7 +45,7 @@ flowchart TD
 └──────────────────────────────────────────────────────────┴────────┘
 ```
 
-**Tuning** draws the voice over the lines of the maqam: every note that was sung is a bar, and it is dragged up, down or sideways. **A sound** shows its wave with handles for the start, the end and the loop. **An instrument** shows the keys and over them the sounds, each with two edges to drag. **The notes of a rhythm** stand on lines, a line for each key or drum, with the tracks at their side, the parts above and the strengths below: a press adds a note or removes it, and dragging moves it. **A plug-in** shows what it reports, in the groups that it names: sliders, switches and lists. Its own window, with its own drawings, is not shown.
+**Tuning** draws the voice over the lines of the maqam: every note that was sung is a bar, and it is dragged up, down or sideways. **A sound** shows its wave with handles for the start, the end and the loop. **An instrument** shows the keys and over them the sounds, each with two edges to drag. **The notes of a rhythm** stand on lines, a line for each key or drum, with the tracks at their side, the parts above and the strengths below: a press adds a note or removes it, and dragging moves it. **The notes of a recording** stand in the same picture, on the bars of the song. Where the keys had quarter tones the names of the lines say so, and while the song plays its line goes through the notes too. **A plug-in** shows what it reports, in the groups that it names: sliders, switches and lists. Its own window, with its own drawings, is not shown.
 
 On a phone the rail becomes a row on top, and the panels stand one below the other. A singer sees no tools for editing, but may set what is in the headphones; a listener only listens.
 
@@ -64,7 +65,7 @@ On a phone the rail becomes a row on top, and the panels stand one below the oth
 
 On the page of the keys, the letters A to L play notes.
 
-| Key | On the page of the notes of a rhythm |
+| Key | On the page of the notes, of a rhythm or of a recording |
 | --- | --- |
 | Space | listen to the part, and stop |
 | B | pen, or choosing |
@@ -72,5 +73,5 @@ On the page of the keys, the letters A to L play notes.
 | Enter, Delete | a new note, no note |
 | Q | snap to the grid |
 | Ctrl A, C, X, V, D | choose all, copy, cut, paste, once more |
-| Ctrl S | save as a new rhythm |
+| Ctrl S | save as a new rhythm, or put the notes of a recording into the song |
 | Alt, held while dragging | without the grid |

@@ -250,6 +250,10 @@ class Person:
                 browser.there(".score .notes canvas")
                 self.look(f"{language}-score")
                 self.go(page)
+            if page == "song":
+                self.opens_what_was_played()
+                self.look(f"{language}-played")
+                self.go(page)
             for tab in range(1, browser.run("(tabs) => document.querySelectorAll(tabs).length", TABS)):
                 browser.run("(tabs, tab) => { document.querySelectorAll(tabs)[tab].click(); }", TABS, tab)
                 self.look(f"{language}-{page}-{tab}")
@@ -398,6 +402,8 @@ class Person:
         browser.until(lambda: drums() == 9, "the note once more", 5)
         browser.keys("Control", "a")
         browser.until(lambda: said(".score .said b") == [browser.run("() => t('score_count', 9)")], "all the notes chosen", 5)
+        # The studio takes three seconds to answer. Safari would not let the sound begin so long after the press.
+        browser.run("() => { const { fetch } = window; window.fetch = async (...all) => { window.fetch = fetch; await new Promise((done) => setTimeout(done, 3000)); return fetch(...all); }; }")
         self.press("score_listen")
         place = lambda: browser.run("() => document.querySelector('.score .playhead:not([hidden])')?.style.left")
         first = browser.until(place, "a part that is heard", 15)
@@ -425,6 +431,73 @@ class Person:
         assert [(part["name"], sum(note[1] == 10 for note in part["notes"])) for part in parts] == [("v1cv1", 9), ("v1cv2", 8), ("e1cv1", 8), ("v2cv1", 9)], parts
         browser.size(390, 844)
         self.look("score-phone")
+
+    def opens_what_was_played(self):
+        """The notes of the first recording that the keys have."""
+        browser, track = self.browser, self.studio.client.project()["tracks"][1]
+        self.go("song")
+        browser.run("(track, clip, tabs) => { choose(track, clip); document.querySelectorAll(tabs)[1].click(); }", track["id"], track["clips"][0]["id"], TABS)
+        self.press("score_edit")
+        browser.there(".on-score .score.taken .notes canvas")
+
+    def edits_what_was_played(self):
+        """A key that was recorded gets another one beside it, both are heard, and they go into the song. A file of another program
+        comes in their place."""
+        browser, client = self.browser, self.studio.client
+        browser.size(1280, 1000)
+        self.opens_what_was_played()
+        takes = lambda: client.project()["tracks"][1]["takes"]
+        first = takes()[0]["id"]
+        opened = client.post(f"notes?track={client.project()['tracks'][1]['id']}&take={first}", {"do": "open"})
+        [[at, _, key, _, long]] = opened["score"]["parts"][0]["notes"]
+        assert key == 74, opened
+        chosen = lambda: browser.run("() => [...document.querySelectorAll('.score .said b')].map((one) => one.textContent)")
+        def count():
+            browser.keys("Control", "a")
+            return chosen()
+        # A place on the grid some keys higher, while the first one sounds.
+        x, y = browser.run("""(tick, key) => {
+          const { left, top, scale, tall, down, from, rows } = scoreArea(), box = document.querySelector(".score .notes canvas").getBoundingClientRect(), row = [...rows].indexOf(key);
+          return [Math.round(box.left + left + (tick - from) * scale), Math.round(box.top + top + (row + 0.5) * tall - down)];
+        }""", (at // 240 + 1) * 240 + 60, 77)
+        browser.hand({"type": "pointerMove", "duration": 0, "x": x, "y": y}, {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0})
+        browser.until(lambda: count() == [browser.run("() => t('score_count', 2)")], "a note of the pen beside the one that was played", 5)
+        self.press("notes_listen")
+        place = lambda: browser.run("() => document.querySelector('.score .playhead:not([hidden])')?.style.left")
+        heard = browser.until(place, "bars that are heard", 15)
+        browser.until(lambda: place() not in (heard, None), "a line that goes along", 5)
+        self.look("played-heard")
+        self.press("sample_stop")
+        self.press("notes_put")
+        made = browser.until(lambda: next((take["id"] for take in takes() if take.get("played") == first), None), "another take", 20)
+        browser.until(lambda: browser.run("() => t('take_played', 1)").replace("\u2068", "").replace("\u2069", "") in browser.run("() => document.querySelector('main h1').textContent").replace("\u2068", "").replace("\u2069", ""), "the name of the other take", 10)
+        notes = client.post(f"notes?track={client.project()['tracks'][1]['id']}&take={made}", {"do": "open"})["score"]["parts"][0]["notes"]
+        assert sorted(note[2] for note in notes) == [74, 77] and {clip["take"] for clip in client.project()["tracks"][1]["clips"]} == {made}, notes
+        # The song plays, and the line goes through the notes too.
+        client.do("play", **{"from": 0})
+        heard = browser.until(place, "the place of the song", 15)
+        browser.until(lambda: place() not in (heard, None), "a line that goes with the song", 5)
+        self.look("played-in-song")
+        client.do("stop")
+        # A file of another program: its fifteen notes of the first bar and what follows, as far as the recording is long.
+        browser.run("""(data) => {
+          const box = new DataTransfer(), file = document.querySelector(".score .strip input[type=file]");
+          box.items.add(new File([Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0))], "back.mid", { type: "audio/midi" }));
+          file.files = box.files;
+          file.dispatchEvent(new Event("change"));
+        }""", base64.b64encode(STYLE).decode())
+        browser.until(lambda: len(browser.run("() => [...document.querySelectorAll('.score-track .name')].map((one) => one.textContent)")) >= 3, "the channels of the file", 10)
+        self.look("played-file")
+        browser.run("() => document.querySelector('.score .notes canvas').focus()")
+        browser.keys("Control", "z")
+        browser.until(lambda: count() == [browser.run("() => t('score_count', 2)")], "the notes of before", 5)
+        browser.until(lambda: browser.run("() => areSeen()"), "the picture where they are", 5)
+        browser.size(390, 844)
+        self.look("played-phone")
+        self.press("score_back_song")
+        browser.there(".song .lanes")
+        client.do("undo")
+        assert {clip["take"] for clip in client.project()["tracks"][1]["clips"]} == {first}
 
     def stays_on(self):
         """The screen of a tablet does not go out in the middle of a song, also where somebody else began it."""
@@ -517,8 +590,15 @@ def prepare(studio):
         admin.do("track", track=admin.project()["tracks"][-1]["id"], name=name, inputs=inputs, armed=True, monitor=False)
     line = admin.live()
     line.say({"play": "start", "part": "one"})
-    line.say({"play": "on", "key": 62, "strength": 0.8})
-    admin.record(0, 3)
+    line.say({"play": "on", "key": 50, "strength": 0.8})
+    admin.do("record", **{"from": 0})
+    admin.until(lambda state: state["now"].get("recording") and state["now"]["position"] > 0, 30, "recording")
+    line.say({"play": "on", "key": 74, "strength": 0.8})
+    time.sleep(1.2)
+    line.say({"play": "off", "key": 74})
+    time.sleep(1.8)
+    admin.do("stop")
+    admin.until(lambda state: not state["recording"], 15, "the end of the recording")
     line.say({"play": "stop"})
     line.close()
     for track in admin.project()["tracks"]:
@@ -540,7 +620,7 @@ def main(name, folder):
         for language, size in SIZES.items():
             steps.append((f"every page, {language}, {size[0]} wide", lambda language=language, size=size: person.every_page(language, *size)))
             steps.append((f"questions, {language}", lambda language=language: person.dialogs(language)))
-        steps += [("shows whole faders", person.shows_whole_faders), ("answers on a tablet", person.answers_on_a_tablet), ("plays the keys", person.plays_the_keys), ("listens", person.listens), ("finds the KORG", person.finds_the_korg), ("brings a rhythm", person.brings_a_rhythm), ("edits a rhythm", person.edits_a_rhythm), ("stays on", person.stays_on), ("begins", person.begins)]
+        steps += [("shows whole faders", person.shows_whole_faders), ("answers on a tablet", person.answers_on_a_tablet), ("plays the keys", person.plays_the_keys), ("listens", person.listens), ("finds the KORG", person.finds_the_korg), ("brings a rhythm", person.brings_a_rhythm), ("edits a rhythm", person.edits_a_rhythm), ("edits what was played", person.edits_what_was_played), ("stays on", person.stays_on), ("begins", person.begins)]
         for what, step in steps:
             began = time.monotonic()
             try:

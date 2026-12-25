@@ -170,9 +170,10 @@ fn real() -> Vec<Found> {
             let gives: Vec<_> = device.supported_output_configs().map(|list| list.collect()).unwrap_or_default();
             let can = |list: &Vec<cpal::SupportedStreamConfigRange>, rate| list.is_empty() || list.iter().any(|range| usable(range.sample_format()) && range.contains_rate(rate));
             let rates: Vec<u32> = RATES.into_iter().filter(|rate| can(&takes, *rate) && can(&gives, *rate)).collect();
-            let sizes: Vec<_> = takes.iter().chain(&gives).filter_map(|range| if let SupportedBufferSize::Range { min, max } = range.buffer_size() { Some((*min, *max)) } else { None }).collect();
+            // Windows tells how often it asks for sound, and not how much may wait there: any buffer is right for it.
+            let sizes: Vec<_> = takes.iter().chain(&gives).filter(|_| !cfg!(windows)).filter_map(|range| if let SupportedBufferSize::Range { min, max } = range.buffer_size() { Some((*min, *max)) } else { None }).collect();
             let most = |list: &Vec<cpal::SupportedStreamConfigRange>| list.iter().filter(|range| usable(range.sample_format())).map(|range| range.channels()).max().unwrap_or(0).min(64);
-            let (inputs, outputs) = (most(&takes), most(&gives));
+            let (inputs, outputs) = (if looped() { most(&takes).max(most(&gives)) } else { most(&takes) }, most(&gives));
             (inputs + outputs > 0 && !rates.is_empty()).then(|| Found {
                 first_input: Some(&id) == input.as_ref(),
                 first_output: Some(&id) == output.as_ref(),
@@ -186,6 +187,12 @@ fn real() -> Vec<Found> {
             })
         })
         .collect()
+}
+
+/// Windows lets a program hear what goes to a loudspeaker. Only tests do that: it is a cable without a cable.
+#[cfg(not(target_os = "linux"))]
+fn looped() -> bool {
+    cfg!(windows) && std::env::var_os("GEEKNET_TEST_LOOP").is_some()
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -282,6 +289,7 @@ fn way(id: &str, rate: u32, want: Want) -> Result<(cpal::Device, u16, SampleForm
 fn way(id: &str, rate: u32, want: Want) -> Result<(cpal::Device, u16, SampleFormat), &'static str> {
     let device = id.parse().ok().and_then(|id| cpal::default_host().device_by_id(&id)).ok_or("card_gone")?;
     let list: Vec<_> = match want {
+        Want::Inputs(_) if looped() => device.supported_input_configs().map_err(code)?.chain(device.supported_output_configs().map_err(code)?).collect(),
         Want::Inputs(_) => device.supported_input_configs().map_err(code)?.collect(),
         Want::Outputs(_) => device.supported_output_configs().map_err(code)?.collect(),
     };

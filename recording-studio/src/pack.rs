@@ -3,7 +3,7 @@
 //! depend on this program.
 
 use crate::disk::{hex, now, private_folder, random};
-use crate::model::{Project, safe_file, safe_state};
+use crate::model::{Project, safe_file, safe_notes, safe_state};
 use crate::studio::{Answer, load_project};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -52,7 +52,7 @@ fn belongs(path: &str) -> bool {
     };
     match path.split_once('/') {
         None => path == "project.json",
-        Some(("audio", file)) => safe_file(file),
+        Some(("audio", file)) => safe_file(file) || safe_notes(file),
         Some(("versions", file)) => plain(file, &["json"]),
         Some(("exports", file)) => plain(file, &crate::files::FORMATS),
         Some(("plugs", file)) => safe_state(file),
@@ -221,7 +221,7 @@ mod tests {
             std::fs::create_dir_all(folder.join("song").join(part)).unwrap();
         }
         let mut track = Track::new(1, "זמר".into());
-        track.takes.push(Take { id: 2, file: "take-1.wav".into(), from: 0, length: 100, at: 0, created: 0, tuned: None });
+        track.takes.push(Take { id: 2, file: "take-1.wav".into(), from: 0, length: 100, at: 0, created: 0, tuned: None, played: None });
         let project = Project { format: 1, name: "שיר".into(), client: String::new(), album: String::new(), notes: String::new(), stage: "idea".into(), created: 5, rate: 48000, tempo: 100.0, beats: 4, next: 2, tracks: vec![track], master: Master::default(), plugs: vec![] };
         for (path, data) in [("audio/take-1.wav", vec![7; 3 << 20]), ("versions/5-ראשון.json", b"{}".to_vec()), ("exports/שיר - 5.mp3", vec![1; 5000]), ("exports/.half.mp3", vec![1]), ("plugs/0123456789abcdef0123456789abcdef.plug", vec![9; 300])] {
             std::fs::write(folder.join("song").join(path), data).unwrap();

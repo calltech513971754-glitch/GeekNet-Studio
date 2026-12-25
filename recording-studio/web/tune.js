@@ -262,6 +262,7 @@ function nearTune() {
   drawSong();
 }
 
+const playedIn = (track) => is("musician") && track?.takes.find((take) => take.notes && track.clips.some((clip) => clip.take === take.id));
 function tunePanel() {
   const id = chosenTrack()?.id, here = () => trackOf(id);
   if (!here()?.clips.length) return h("p", { className: "empty" }, t("tune_empty"));
@@ -291,7 +292,9 @@ function tunePanel() {
           !voicesOf(here()).length && recording && h("p", { className: "muted" }, problem("recording")),
           voicesOf(here()).some((voice) => voice.state === "works") && h("p", { className: "muted", role: "status" }, t("tune_works")),
           ...voicesOf(here()).filter((voice) => voice.state === "failed").map((voice) => [h("p", { className: "error" }, voice.error), button(t("tune_again"), () => { tunes.delete(voice.take); refresh(); }, "small")])]),
-        part("div", "part", () => [{ ...wishes.get(id), near: 0, time: 0 }, off()], () => tuneSettings(id, off(), set))),
+        part("div", "part", () => [{ ...wishes.get(id), near: 0, time: 0 }, off()], () => tuneSettings(id, off(), set)),
+        // What was played on keys is better corrected in its notes than in its sound.
+        part("div", "part", () => [playedIn(here())?.id, recording, language], () => { const take = playedIn(here()); return take ? [h("p", { className: "muted" }, t("notes_hint")), h("div", { className: "actions" }, notesButton(here(), take))] : []; })),
       part("div", "send", () => [wishes.has(id), states(), waiting(here()), isBehind(here()), off()], () => tuneSending(id, off()))),
     h("div", { className: "roll" }, h("div", { className: "about" },
       part("span", "said", () => [states(), picked, wishes.get(id)?.scale, wishes.get(id)?.root], () => noteWords(id), { role: "status" }),

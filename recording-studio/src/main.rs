@@ -31,6 +31,7 @@ mod midi;
 mod model;
 mod pack;
 mod pages;
+mod played;
 mod plug;
 #[cfg(unix)]
 mod rack;
@@ -169,7 +170,7 @@ fn explain(code: &'static str) -> Box<dyn Error> {
 /// systemd names the folder of a service; for a person it is in their own home.
 fn data_folder() -> PathBuf {
     let named = ["GEEKNET_RECORDING_DATA", "STATE_DIRECTORY"].iter().find_map(std::env::var_os);
-    named.map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("GeekNet Recording"))
+    named.map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default()).join("GeekNet Recording"))
 }
 
 fn known(folder: &Path) -> std::io::Result<Net> {
@@ -355,10 +356,8 @@ fn run(folder: &Path, open: bool, front: &Arc<Front>) -> Result<(), Box<dyn Erro
     run_copies(&studio);
     look_after(&studio, folder);
     if open {
-        #[cfg(target_os = "macos")]
-        let _ = Command::new("open").arg(&here).spawn();
-        #[cfg(not(target_os = "macos"))]
-        let _ = Command::new("xdg-open").arg(&here).spawn();
+        let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+        let _ = Command::new(opener).arg(&here).spawn();
     }
     let ended = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build()?.block_on(answer(app, listener, folder, front));
     Studio::close(&studio);
@@ -470,6 +469,21 @@ async fn asked_to_stop() {
             _ = tokio::signal::ctrl_c() => {}
         }
         return;
+    }
+    // Its window was closed, or somebody signs out or switches the computer off.
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_logoff, ctrl_shutdown};
+        if let (Ok(mut asked), Ok(mut closed), Ok(mut leaves), Ok(mut off)) = (ctrl_break(), ctrl_close(), ctrl_logoff(), ctrl_shutdown()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = asked.recv() => {}
+                _ = closed.recv() => {}
+                _ = leaves.recv() => {}
+                _ = off.recv() => {}
+            }
+            return;
+        }
     }
     let _ = tokio::signal::ctrl_c().await;
 }

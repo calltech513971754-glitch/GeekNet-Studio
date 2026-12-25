@@ -53,7 +53,7 @@ def messages(data):
 
 def speaks_midi(client, plugs):
     """A keyboard plays the studio's sounds and is recorded. A KORG is asked what it is, gets a sound and the clock of the
-    song. Both are pulled out under a hand that plays, and are there again."""
+    song, and what it plays is kept as notes. Both are pulled out under a hand that plays, and are there again."""
     keyboard, korg = plugs.put_in()
     here, there = client.until(lambda state: plugs.names(state["whole"]["midi"]["inputs"]), 20, "the MIDI plugs")
     wires = {"keyboard": here, "channel": None, "korg_in": there, "korg_out": there, "clock": False}
@@ -73,27 +73,68 @@ def speaks_midi(client, plugs):
     client.do("korg", ask={"what": "choose", "channel": 4, "high": 121, "low": 5, "program": 24})
     korg.until(lambda heard: heard == [(0xB3, 0, 121), (0xB3, 32, 5), (0xC3, 24)], "a sound")
 
+    def records(name, inputs, plays):
+        """Somebody plays into a new song. Gives the take, and what was played in it as notes."""
+        client.do("create", name=name, client="", rate=RATE, tempo=120, beats=4)
+        client.do("add_track", name=name)
+        client.do("track", track=1, name=name, inputs=inputs, armed=True, monitor=False, notes=True)
+        client.until(lambda state: (state["whole"]["card"] or {}).get("rate") == RATE, 10, "the card")
+        client.do("record", **{"from": 0})
+        client.until(lambda state: state["now"]["recording"] and state["now"]["position"] > RATE // 2, 20, "recording")
+        plays()
+        time.sleep(0.5)
+        client.do("stop")
+        client.until(lambda state: not state["now"]["recording"] and client.project()["tracks"][0]["takes"], 20, "the take")
+        take = client.project()["tracks"][0]["takes"][0]
+        return take, client.post(f"notes?track=1&take={take['id']}", {"do": "open"})
+
+    def strongest():
+        """The key that is heard in the song from its first sound on."""
+        client.do("export", stems=False, format="wav", peak=None)
+        done = client.until(lambda state: state["exports"] and state["exports"][-1]["state"] == "done" and state["exports"][-1], 60, "the export")
+        samples, _ = left_side(client.ask("GET", f"/api/exports/{quote(done['files'][0])}"))
+        first = next(at for at, sample in enumerate(samples) if abs(sample) > 0.02)
+        tone = samples[first + 4800:first + 4800 + RATE // 2]
+        return max(range(57, 81), key=lambda key: share(tone, RATE, 440 * 2 ** ((key - 69) / 12)))
+
     # The keyboard plays an A, and a track records it.
-    client.do("create", name="keyboard", client="", rate=RATE, tempo=120, beats=4)
+    def presses():
+        keyboard.say(0x90, 69, 100)
+        time.sleep(1)
+        keyboard.say(0x80, 69, 0)
     client.do("keys", keys={**client.whole()["keys"], "sound": 11, "own": None, "split": None})
-    client.do("add_track", name="keys")
-    client.do("track", track=1, name="keys", inputs=[100, 101], armed=True, monitor=False)
-    client.until(lambda state: (state["whole"]["card"] or {}).get("rate") == RATE, 10, "the card")
-    client.do("record", **{"from": 0})
-    client.until(lambda state: state["now"]["recording"] and state["now"]["position"] > RATE // 2, 20, "recording")
-    keyboard.say(0x90, 69, 100)
-    time.sleep(1)
-    keyboard.say(0x80, 69, 0)
-    time.sleep(0.5)
-    client.do("stop")
-    client.until(lambda state: not state["now"]["recording"] and client.project()["tracks"][0]["takes"], 20, "the take")
-    client.do("export", stems=False, format="wav", peak=None)
-    done = client.until(lambda state: state["exports"] and state["exports"][-1]["state"] == "done" and state["exports"][-1], 60, "the export")
-    samples, _ = left_side(client.ask("GET", f"/api/exports/{quote(done['files'][0])}"))
-    first = next(at for at, sample in enumerate(samples) if abs(sample) > 0.02)
-    tone = samples[first + 4800:first + 4800 + RATE // 2]
-    key = max(range(57, 81), key=lambda key: share(tone, RATE, 440 * 2 ** ((key - 69) / 12)))
-    assert key == 69, f"the A is key 69, and not {key}"
+    _, opened = records("keyboard", [100, 101], presses)
+    [[_, *what, long]] = opened["score"]["parts"][0]["notes"]
+    assert what == [1, 69, 100] and 1700 < long < 2500, f"two beats of an A, and not {what} for {long} steps"
+    assert (key := strongest()) == 69, f"the A is key 69, and not {key}"
+
+    # The KORG plays with two of its channels while its sound is recorded. The notes that it sends are kept beside the sound,
+    # and the studio plays them with sounds of its own.
+    pressed = []
+
+    def performs():
+        korg.say(0xB0, 0, 121, 0xB0, 32, 3, 0xC0, 73)
+        time.sleep(0.2)
+        pressed.append(client.state()["now"]["position"])
+        korg.say(0x90, 74, 100)
+        korg.say(0x99, 36, 90)
+        time.sleep(0.2)
+        pressed.append(client.state()["now"]["position"])
+        time.sleep(0.8)
+        korg.say(0x99, 36, 0, 0x90, 74, 0)
+    take, opened = records("korg", [0], performs)
+    score, begin = opened["score"], opened["begin"]
+    part = score["parts"][0]
+    assert take["notes"] and not opened["voices"], "a KORG has its own sounds"
+    assert sorted(note[1:4] for note in part["notes"]) == [[1, 74, 100], [10, 36, 90]] and all(1700 < note[4] < 2500 for note in part["notes"]), part["notes"]
+    assert [data for _, data in part["rest"]] == [[0xB0, 0, 121], [0xB0, 32, 3], [0xC0, 73]], part["rest"]
+    # 960 steps in a beat, four beats in a bar and two in a second. The bars begin before the song, with the count.
+    places = [(opened["first"] * 3840 + note[0]) * RATE // 1920 for note in part["notes"]]
+    assert all(pressed[0] - RATE // 10 < place < pressed[1] for place in places), f"the song was at {pressed}, and the notes are at {places}"
+    alone = {**score, "parts": [{**part, "notes": [note for note in part["notes"] if note[1] == 1]}]}
+    made = client.post(f"notes?track=1&take={take['id']}&begin={begin}", {"do": "play", "score": alone, "now": False})["take"]
+    assert [(one["id"], one.get("played")) for one in client.project()["tracks"][0]["takes"]] == [(take["id"], None), (made, take["id"])]
+    assert (key := strongest()) == 74, f"the D is key 74, and not {key}"
 
     # Twenty-four ticks in a beat, from the start of the song and from the middle of it.
     client.do("wires", wires={**wires, "clock": True})

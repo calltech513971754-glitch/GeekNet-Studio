@@ -14,7 +14,6 @@ import math
 import os
 import re
 import shutil
-import signal
 import socket
 import ssl
 import subprocess
@@ -28,10 +27,11 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
+import computer
 from client import Client, Live, Refused, one_time_code
 
 HERE = Path(__file__).resolve().parent.parent
-BUILT = [HERE / "target" / kind / "geeknet-recording" for kind in ("release", "debug")]
+BUILT = [HERE / "target" / kind / f"geeknet-recording{'.exe' if computer.WINDOWS else ''}" for kind in ("release", "debug")]
 PROGRAM = os.environ.get("PROGRAM") or str(max((path for path in BUILT if path.exists()), key=lambda path: path.stat().st_mtime, default=BUILT[0]))
 PASSWORD = "a password for tests"
 RATE = 48000
@@ -61,7 +61,7 @@ class Studio:
     def start(self):
         self.output = open(self.folder / "output.txt", "ab+")       # noqa: SIM115, it lives as long as the program
         begin = self.output.seek(0, os.SEEK_END)
-        self.process = subprocess.Popen([PROGRAM, "run"], env=self.settings, stdout=self.output, stderr=subprocess.STDOUT, start_new_session=True)
+        self.process = subprocess.Popen([PROGRAM, "run"], env=self.settings, stdout=self.output, stderr=subprocess.STDOUT, **computer.ALONE)
         atexit.register(lambda process=self.process: process.poll() is None and process.kill())     # when somebody stops the tests
         self.client = Client(f"{'https' if self.network else 'http'}://127.0.0.1:{self.port}")
         end = time.monotonic() + 20
@@ -94,12 +94,14 @@ class Studio:
 
     def pull_the_plug(self):
         """Everything that runs is gone at once, the engine too."""
-        os.killpg(self.process.pid, signal.SIGKILL)
-        self.process.wait()
+        computer.pull_the_plug(self.process)
+
+    def engine(self):
+        """The number of its process."""
+        return next(iter(computer.children(self.process.pid, "engine")), None)
 
     def stop(self):
-        self.process.terminate()
-        return self.process.wait(20)
+        return computer.stop(self.process)
 
     def end(self):
         if self.process.poll() is None:
@@ -408,9 +410,12 @@ class Song(unittest.TestCase):
         self.client.do("desk", desk={**self.client.whole()["desk"], "looped": False, "punch": False, "count_in": 0})
 
         def stand_still():
-            os.killpg(self.studio.process.pid, signal.SIGSTOP)
+            programs = computer.everything(self.studio.process)
+            for program in programs:
+                computer.hold(program)
             time.sleep(0.6)
-            os.killpg(self.studio.process.pid, signal.SIGCONT)
+            for program in programs:
+                computer.go_on(program)
 
         clip, = self.sing(0, RATE, "pause", stand_still)
         at = self.client.whole()["current"]["paused"]
@@ -647,10 +652,6 @@ class Trouble(unittest.TestCase):
         self.client.do("record", **{"from": 0})
         self.client.until(lambda state: state["now"].get("recording") and state["now"]["position"] >= seconds * RATE, 20, "recording")
 
-    def engine(self):
-        children = subprocess.run(["pgrep", "-P", str(self.studio.process.pid), "-f", " engine$"], capture_output=True, text=True).stdout.split()
-        return int(children[0]) if children else None
-
     def whole(self, take):
         """The recording has every sample: the second input of the test card counts them. What was heard in the last moment before
         everything ended may still be on its way to the disk."""
@@ -686,7 +687,7 @@ class Trouble(unittest.TestCase):
 
     def test_the_engine_falls(self):
         self.begin(3)
-        os.kill(self.engine(), signal.SIGKILL)
+        computer.fall(self.studio.engine())
         self.client.until(lambda state: "recovered" in [note["code"] for note in state["whole"]["notes"]], 10, "the recording")
         self.assertEqual(codes(self.client), ["engine_fell", "recovered"])
         self.assertGreater(self.whole(self.client.project()["tracks"][0]["takes"][0]), 2.5)
@@ -696,7 +697,7 @@ class Trouble(unittest.TestCase):
 
     def test_an_engine_that_stands_still_holds_nobody_up(self):
         """On a Mac it waits like this until somebody has answered whether the studio may hear the microphones."""
-        os.kill(self.engine(), signal.SIGSTOP)
+        computer.hold(self.studio.engine())
         time.sleep(1.5)
         began = time.monotonic()
         self.assertEqual(self.studio.stop(), 0)
@@ -724,27 +725,27 @@ class Trouble(unittest.TestCase):
         self.assertEqual(codes(self.client), [])                        # nobody hears that it fell
         still.touch()
         self.client.do("card", input="test", output="test", buffer=512)
-        first = self.engine()
+        first = self.studio.engine()
         self.client.until(lambda state: "card_still" in codes(self.client), 25, "word that the card does not answer")
-        self.client.until(lambda state: self.engine() not in (first, None), 10, "another engine, which tries it once more")
-        second = self.engine()
-        self.client.until(lambda state: self.engine() not in (second, None), 45, "an engine that leaves this card alone")
-        third = self.engine()
+        self.client.until(lambda state: self.studio.engine() not in (first, None), 10, "another engine, which tries it once more")
+        second = self.studio.engine()
+        self.client.until(lambda state: self.studio.engine() not in (second, None), 45, "an engine that leaves this card alone")
+        third = self.studio.engine()
         time.sleep(3)
-        self.assertEqual((self.engine(), codes(self.client), self.client.whole()["card"]), (third, ["card_still"], None))
+        self.assertEqual((self.studio.engine(), codes(self.client), self.client.whole()["card"]), (third, ["card_still"], None))
         still.unlink()
         self.client.do("cards")                                         # somebody asks for it
         works(512)
 
     def test_a_recording_ends_although_the_engine_stands_still(self):
         self.begin(1)
-        engine = self.engine()
-        os.kill(engine, signal.SIGSTOP)
+        engine = self.studio.engine()
+        computer.hold(engine)
         time.sleep(2.5)
-        os.kill(engine, signal.SIGCONT)                                 # the whole computer was held up, and goes on
+        computer.go_on(engine)                                          # the whole computer was held up, and goes on
         self.client.until(lambda state: state["now"].get("position", 0) > 4 * RATE, 10, "the music after it")
         self.assertEqual((self.client.state()["recording"], codes(self.client)), (True, []))
-        os.kill(engine, signal.SIGSTOP)
+        computer.hold(engine)
         time.sleep(10.5)
         self.client.do("stop")
         self.client.until(lambda state: not state["recording"], 10, "the end")
@@ -971,7 +972,8 @@ class Strangers(unittest.TestCase):
             for _ in range(5):
                 time.sleep(1)
                 line.say({"holds": True})
-                self.assertGreater(self.client.state()["now"]["mix"][0], 0.02)
+                # A meter is empty when the card did not call since it was read. A key that was let go stays silent.
+                self.client.until(lambda state: state["now"]["mix"][0] > 0.02, 1, "the key that is still down")
             self.client.until(lambda state: state["now"]["mix"][0] < 0.001, 5, "silence")
 
     def test_a_line_that_nobody_empties_keeps_nothing_open(self):
@@ -980,7 +982,8 @@ class Strangers(unittest.TestCase):
         def narrow(address, timeout=None, source=None):
             line = socket.socket()
             line.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
-            line.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 256)
+            if not computer.WINDOWS:            # it does not know this one
+                line.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 256)
             line.settimeout(timeout)
             line.connect(address)
             return line
@@ -1088,7 +1091,8 @@ class Strangers(unittest.TestCase):
         for path in [self.studio.data, *self.studio.data.rglob("*")]:
             if path.name in ("audio", "exports", "versions", "running") or "audio" in path.parts:
                 continue        # inside a folder that nobody else may open
-            self.assertEqual(path.stat().st_mode & 0o077, 0, path)
+            if not computer.WINDOWS:    # there a folder belongs to who has the home that it is in
+                self.assertEqual(path.stat().st_mode & 0o077, 0, path)
         text = (self.studio.data / "users.json").read_text() + (self.studio.data / "activity.jsonl").read_text() + (self.studio.folder / "output.txt").read_text(errors="replace")
         self.assertNotIn(PASSWORD, text)
 
@@ -1223,7 +1227,7 @@ class Korg(unittest.TestCase):
         ids = self.client.upload("korg-zip", packed([("גיבוי/A.SET/STYLE/USER01.STY", b"1"), ("גיבוי/B.set/PAD/USER01.PAD", b"2"), ("__MACOSX/x", b"3"), ("readme.txt", b"4")]), name="הכל.zip", model="pa800")["ids"]
         self.assertEqual(sorted(self.client.get(f"korg/{id}")["name"] for id in ids), ["A", "B"])
         link = zipfile.ZipInfo("A.SET/STYLE/USER01.STY")
-        link.external_attr = 0o120777 << 16
+        link.create_system, link.external_attr = 3, 0o120777 << 16
         for data in (packed([("A.SET/../../../evil.txt", b"x")]), packed([("/etc/cron.d/evil", b"x")]), packed([("A.SET/C:/evil", b"x")]), packed([(link, "/etc/passwd")]), packed([("A.SET/STYLE/USER01.STY", b"\0" * (80 << 20))]),
                      b"no zip at all", packed([])):
             with self.assertRaises(Refused) as refused:

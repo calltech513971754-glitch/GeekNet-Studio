@@ -124,6 +124,8 @@ pub struct Take {
     pub created: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tuned: Option<Tuned>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub played: Option<u32>, // the take whose notes were played again, maybe after somebody changed them, and gave this one
 }
 
 /// Which recording a take was made from by moving its notes, and how, so that it can be done again in another way.
@@ -156,6 +158,8 @@ pub struct Track {
     pub inputs: Vec<u16>, // the channels of the audio interface: none, one, or two for stereo
     pub armed: bool,
     pub monitor: bool, // hear the input through the computer
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notes: bool, // what a KORG plays while it is recorded is written down too
     pub strip: Strip,
     pub other: Strip, // the other side of the A/B comparison
     pub side: bool,   // whether B is heard now
@@ -169,11 +173,22 @@ pub struct Track {
 
 impl Track {
     pub fn new(id: u32, name: String) -> Self {
-        Track { id, name, inputs: vec![], armed: false, monitor: false, strip: Strip::default(), other: Strip::default(), side: false, cue: None, plugs: vec![], takes: vec![], clips: vec![] }
+        Track { id, name, inputs: vec![], armed: false, monitor: false, notes: false, strip: Strip::default(), other: Strip::default(), side: false, cue: None, plugs: vec![], takes: vec![], clips: vec![] }
     }
 
     pub fn take(&self, id: u32) -> Option<&Take> {
         self.takes.iter().find(|take| take.id == id)
+    }
+
+    /// The recording of which a take was made, by moving its notes or by playing them again.
+    fn source(&self, id: u32) -> u32 {
+        self.take(id).and_then(|take| take.tuned.as_ref().map(|tuned| tuned.of).or(take.played)).map_or(id, |of| self.source(of))
+    }
+
+    /// Where a take is heard. When it is not, where something else is that was made of the same recording.
+    pub fn heard(&self, take: u32) -> Vec<&Clip> {
+        let these: Vec<_> = self.clips.iter().filter(|clip| clip.take == take).collect();
+        if these.is_empty() { self.clips.iter().filter(|clip| self.source(clip.take) == self.source(take)).collect() } else { these }
     }
 
     /// Takes over a take of another track, and the recording that it was made from. Gives back what it is called here.
@@ -182,9 +197,10 @@ impl Track {
         if let Some(same) = self.takes.iter().find(|known| (&known.file, known.from, known.length) == (&take.file, take.from, take.length)) {
             return Some(same.id);
         }
-        let tuned = take.tuned.map(|tuned| Tuned { of: self.adopt(other, tuned.of, next).unwrap_or(tuned.of), ..tuned });
+        let mut find = |of: u32| self.adopt(other, of, next).unwrap_or(of);
+        let (tuned, played) = (take.tuned.map(|tuned| Tuned { of: find(tuned.of), ..tuned }), take.played.map(&mut find));
         let id = new_id(next);
-        self.takes.push(Take { id, tuned, ..take });
+        self.takes.push(Take { id, tuned, played, ..take });
         Some(id)
     }
 
@@ -295,6 +311,7 @@ impl Project {
                     && track.takes.iter().all(|take| {
                         safe_file(&take.file) && (0..FAR).contains(&take.from) && (0..FAR).contains(&take.length) && (-FAR..FAR).contains(&take.at)
                             // It was made after the recording that it was made from.
+                            && take.played.is_none_or(|of| of < take.id)
                             && take.tuned.as_ref().is_none_or(|tuned| tuned.of < take.id && tuned.how.valid() && sound_plan(&tuned.plan, take.length / (self.rate as i64 / STEPS as i64) + 1))
                     })
                     && track.clips.iter().all(|clip| {
@@ -310,6 +327,11 @@ pub fn safe_file(name: &str) -> bool {
     name.strip_suffix(".wav").is_some_and(|stem| !stem.is_empty() && stem.len() <= 64 && stem.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'))
 }
 
+/// The notes of a recording lie beside it and are called like it.
+pub fn safe_notes(name: &str) -> bool {
+    name.strip_suffix(".mid").is_some_and(|stem| safe_file(&format!("{stem}.wav")))
+}
+
 /// The same for the settings of a plug-in, which are named after what is in them.
 pub fn safe_state(name: &str) -> bool {
     name.strip_suffix(".plug").is_some_and(|stem| stem.len() == 32 && stem.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
@@ -322,7 +344,7 @@ mod tests {
     fn track() -> Track {
         let mut track = Track::new(1, "x".into());
         for id in [1, 2] {
-            track.takes.push(Take { id, file: format!("t{id}.wav"), from: 0, length: 1000, at: 0, created: 0, tuned: None });
+            track.takes.push(Take { id, file: format!("t{id}.wav"), from: 0, length: 1000, at: 0, created: 0, tuned: None, played: None });
         }
         track
     }
@@ -355,10 +377,12 @@ mod tests {
         let (mut first, mut second, mut next) = (track(), Track::new(5, "y".into()), 10);
         let plan = vec![Note { from: 0, to: 2, pitch: 6000, shift: 20, ..Note::default() }];
         first.takes[1].tuned = Some(Tuned { of: 1, plan: plan.clone(), how: Wishes::default() });
+        first.takes.push(Take { id: 3, file: "t3.wav".into(), tuned: None, played: Some(2), ..first.takes[0].clone() });
         assert_eq!(second.adopt(&first, 2, &mut next), Some(12));
         assert_eq!(second.adopt(&first, 2, &mut next), Some(12));
         assert_eq!(second.takes.iter().map(|take| (take.id, take.file.as_str())).collect::<Vec<_>>(), [(11, "t1.wav"), (12, "t2.wav")]);
         assert_eq!(second.takes[1].tuned, Some(Tuned { of: 11, plan, how: Wishes::default() }));
+        assert_eq!((second.adopt(&first, 3, &mut next), second.takes[2].played), (Some(13), Some(12)));
         // What an older version wrote says nothing about it, and what is written without it looks as before.
         let old = serde_json::json!({"id": 1, "file": "t1.wav", "from": 0, "length": 1000, "at": 0, "created": 0});
         assert_eq!(serde_json::from_value::<Take>(old.clone()).unwrap(), first.takes[0]);
@@ -366,10 +390,23 @@ mod tests {
     }
 
     #[test]
+    fn a_take_is_heard_where_its_recording_is() {
+        let (mut track, mut next) = (track(), 10);
+        for (id, tuned, played) in [(3, None, Some(1)), (4, Some(3), None), (5, None, Some(2))] {
+            track.takes.push(Take { id, tuned: tuned.map(|of| Tuned { of, plan: vec![], how: Wishes::default() }), played, ..track.takes[0].clone() });
+        }
+        assert!(track.choose(4, 0, 1000, &mut next));
+        let heard = |track: &Track, take| track.heard(take).iter().map(|clip| clip.take).collect::<Vec<_>>();
+        assert_eq!([1, 3, 4, 2, 5].map(|take| heard(&track, take)), [vec![4], vec![4], vec![4], vec![], vec![]]);
+        assert!(track.choose(3, 0, 400, &mut next));
+        assert_eq!([1, 3, 4].map(|take| heard(&track, take)), [vec![3, 4], vec![3], vec![4]]);
+    }
+
+    #[test]
     fn files_cannot_be_anywhere_else() {
-        assert!(safe_file("take-12a.wav"));
+        assert!(safe_file("take-12a.wav") && safe_notes("take-12a.mid"));
         for name in ["../x.wav", "/etc/passwd", "a/b.wav", ".wav", "x.mp3", "a\0.wav", "..wav"] {
-            assert!(!safe_file(name), "{name}");
+            assert!(!safe_file(name) && !safe_notes(name), "{name}");
         }
     }
 

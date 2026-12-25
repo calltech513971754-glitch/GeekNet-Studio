@@ -15,8 +15,10 @@ use crate::files;
 use crate::midi;
 use crate::model::{Clip, MAX_TRACKS, Master, OWN, Plug, Project, RATES, STAGES, Strip, Take, Track, Tuned, new_id};
 use crate::pack;
+use crate::played::{self, Bars};
 use crate::plug::{Fitted, Kind, Knob, MOST_PLUGS, tell_apart};
 use crate::rack::Fault;
+use crate::score::{self, Piece, Score, Set};
 use crate::shelf::{Scout, Shelf};
 use crate::tape::{Tape, pieces};
 use crate::tune::{self, Note, Voice, Wishes};
@@ -24,7 +26,7 @@ use crate::users::Role;
 use crate::wav::{Reader, Writer, repair};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -39,8 +41,9 @@ const LEAST_DISK: u64 = 500 << 20;
 /// After so many seconds without a word the engine hardly comes back by itself. Each time it gets twice as long, in case the
 /// computer is only slow.
 const LONG: u64 = 15;
-/// How the files of takes with moved notes begin.
+/// How the files of takes with moved notes begin, and of those whose notes were played again.
 const TUNED: &str = "tune-";
+const PLAYED: &str = "play-";
 /// The folder with the settings of plug-ins, in each project and for the presets.
 const PLUGS: &str = "plugs";
 
@@ -164,7 +167,8 @@ pub enum Act {
     AddTrack { name: String },
     RemoveTrack { track: u32 },
     MoveTrack { track: u32, to: usize },
-    Track { track: u32, name: String, inputs: Vec<u16>, armed: bool, monitor: bool },
+    /// notes: what a KORG plays while it is recorded is written down too. None: as it was.
+    Track { track: u32, name: String, inputs: Vec<u16>, armed: bool, monitor: bool, #[serde(default)] notes: Option<bool> },
     Strip { track: u32, strip: Strip },
     Side { track: u32 },
     Cue { track: u32, #[serde(default)] level: Option<f32> },
@@ -312,11 +316,17 @@ struct Current {
     last: Option<(String, Instant)>,
     dirty: bool,
     paused: Option<i64>, // the recording goes on from here
+    played: BTreeSet<String>, // the recordings that have their notes beside them
 }
 
 impl Current {
     fn audio(&self) -> PathBuf {
         self.folder.join("audio")
+    }
+
+    fn look_for_notes(&mut self) {
+        let names = std::fs::read_dir(self.audio()).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok());
+        self.played = names.filter_map(|name| Some(format!("{}.wav", name.strip_suffix(".mid")?))).collect();
     }
 
     fn save(&mut self) -> Answer<()> {
@@ -410,19 +420,23 @@ fn sweep(folder: &Path, age: Duration) {
 }
 
 /// A project as the pages see it. How the notes of a take were moved is long, and only asked for when somebody opens it.
-fn shown(project: &Project) -> Value {
+/// Of the notes that were played in it, it is only said that they are there.
+fn shown(project: &Project, played: &BTreeSet<String>) -> Value {
     let mut shown = json!(project);
     let tracks = shown["tracks"].as_array_mut().into_iter().flatten();
     for take in tracks.filter_map(|track| track["takes"].as_array_mut()).flatten() {
         if let Some(tuned) = take.get_mut("tuned") {
             *tuned = json!({"of": tuned["of"]});
         }
+        if take["file"].as_str().is_some_and(|file| played.contains(file)) {
+            take["notes"] = json!(true);
+        }
     }
     shown
 }
 
-/// Removes tuned takes and settings of plug-ins that nothing in the project or in its kept versions uses. The takes are
-/// made again from the recording and the plan. A recording itself is never removed.
+/// Removes takes that were made of others and settings of plug-ins that nothing in the project or in its kept versions uses.
+/// The takes are made again from the recording. A recording itself is never removed.
 fn tidy(folder: &Path, project: &Project) {
     let mut used: Vec<String> = vec![];
     let mut add = |project: &Project| {
@@ -438,7 +452,8 @@ fn tidy(folder: &Path, project: &Project) {
     }
     for entry in std::fs::read_dir(folder.join("audio")).into_iter().flatten().flatten() {
         let name = entry.file_name().into_string().unwrap_or_default();
-        if name.starts_with(TUNED) && !used.contains(&name) {
+        let sound = name.strip_suffix(".mid").map_or(name.clone(), |stem| format!("{stem}.wav"));
+        if (name.starts_with(TUNED) || name.starts_with(PLAYED)) && !used.contains(&sound) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -447,6 +462,11 @@ fn tidy(folder: &Path, project: &Project) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
+}
+
+/// One that nothing came into, with the notes beside it.
+fn remove_recording(path: &Path) {
+    [path, &played::beside(path)].iter().for_each(|path| drop(std::fs::remove_file(path)));
 }
 
 pub fn load_project(folder: &Path) -> Answer<Project> {
@@ -485,7 +505,7 @@ fn take_in(project: &mut Project, journal: &Journal, frames: &[u64], ended: Opti
             // The first one also keeps the moment before play, because nothing that was recorded is thrown away.
             let from = if number == 0 { 0 } else { start - ahead };
             let extra = start - ahead - from;
-            let take = Take { id: new_id(&mut next), file: file.clone(), from, length: extra + length + after, at: route.place(start).0 - extra, created: journal.started, tuned: None };
+            let take = Take { id: new_id(&mut next), file: file.clone(), from, length: extra + length + after, at: route.place(start).0 - extra, created: journal.started, tuned: None, played: None };
             // Of several rounds, the last one that was sung more or less to its end is heard.
             if best.is_none() || length * 2 > (*straight).min(1 << 40) {
                 best = Some((take.id, route.place(start).0 + length));
@@ -598,7 +618,7 @@ impl Studio {
         let mut state = json!({"version": self.version, "now": self.now, "computer": self.computer, "recording": self.busy(), "begins": self.begins(), "exports": self.exports, "packing": self.packing, "looking": self.looking});
         if seen != self.version {
             let current = self.current.as_ref().map(|current| {
-                json!({"id": current.id, "project": shown(&current.project), "length": current.project.length(), "undo": current.undo.len(), "redo": current.redo.len(), "paused": current.paused})
+                json!({"id": current.id, "project": shown(&current.project, &current.played), "length": current.project.length(), "undo": current.undo.len(), "redo": current.redo.len(), "paused": current.paused})
             });
             state["whole"] = json!({"current": current, "desk": self.desk, "cards": self.cards, "card": self.card, "wanted": {"input": self.settings.input, "output": self.settings.output, "buffer": self.settings.buffer}, "presets": self.settings.presets, "keys": self.settings.keys, "wires": self.settings.wires, "phones": self.settings.phones, "styles": self.settings.styles, "midi": self.midi, "korg": self.korg, "notes": self.notes});
             let plugs: serde_json::Map<String, Value> = self.fittings.iter().map(|(id, fitting)| (id.to_string(), json!({"state": fitting.state, "error": fitting.error, "why": fitting.why, "mono": fitting.mono, "delay": fitting.delay, "knobs": fitting.changed}))).collect();
@@ -641,6 +661,10 @@ impl Studio {
     pub fn touch(&mut self, touch: Touch) {
         self.used = Instant::now();
         self.tell(&Ask::Touch { touch });
+    }
+
+    pub fn keys(&self) -> &Keys {
+        &self.settings.keys
     }
 
     /// The numbers of the instrument and of the drum kit that were chosen, when they are people's own.
@@ -932,7 +956,7 @@ impl Studio {
                 if let Some(journal) = self.journal.take() {
                     // Nothing was recorded, so the files that were made for it are empty.
                     if let Some(current) = &self.current {
-                        journal.reels.iter().for_each(|(_, file)| drop(std::fs::remove_file(current.audio().join(file))));
+                        journal.reels.iter().for_each(|(_, file)| remove_recording(&current.audio().join(file)));
                     }
                     self.forget_journal();
                 }
@@ -1011,9 +1035,10 @@ impl Studio {
         }
         for ((_, file), frames) in journal.reels.iter().zip(&frames) {
             if *frames == 0 {
-                let _ = std::fs::remove_file(audio.join(file));
+                remove_recording(&audio.join(file));
             }
         }
+        current.look_for_notes();
         // Only when the project is safely on the disk is the note about the recording not needed any more.
         if current.save().is_ok() {
             self.forget_journal();
@@ -1280,12 +1305,12 @@ impl Studio {
                 project.tracks.insert(to.min(project.tracks.len()), moved);
                 Ok(())
             })?,
-            Act::Track { track, name, inputs, armed, monitor } => {
+            Act::Track { track, name, inputs, armed, monitor, notes } => {
                 let name = text(&name, 60, true)?;
                 self.cut(|project| {
                     let index = track_of(project, track)?;
                     let track = &mut project.tracks[index];
-                    (track.name, track.inputs, track.armed, track.monitor) = (name, inputs, armed, monitor);
+                    (track.name, track.inputs, track.armed, track.monitor, track.notes) = (name, inputs, armed, monitor, notes.unwrap_or(track.notes));
                     Ok(())
                 })?;
             }
@@ -1683,10 +1708,11 @@ impl Studio {
         let rate = project.rate;
         tidy(&folder, &project);
         private_folder(&folder.join(PLUGS)).map_err(|_| "disk")?; // one that was made before has none
-        self.current = Some(Current { id: id.into(), folder, project, undo: vec![], redo: vec![], last: None, dirty: false, paused: None });
+        self.current = Some(Current { id: id.into(), folder, project, undo: vec![], redo: vec![], last: None, dirty: false, paused: None, played: BTreeSet::new() });
         self.desk = self.desk.kept();
         self.version += 1;
         self.recover();
+        self.current.iter_mut().for_each(Current::look_for_notes);
         let known = |id: &Option<String>| id.as_ref().and_then(|id| self.cards.iter().find(|card| card.id == *id)).is_none_or(|card| card.rates.contains(&rate));
         if !known(&self.settings.output) || !known(&self.settings.input) {
             self.note("card_rate", json!(rate));
@@ -1733,7 +1759,7 @@ impl Studio {
                 return Err(if inputs > 0 { "no_input" } else { "no_microphone" }); // a Mac mini, for one, has none of its own
             }
             let file = format!("take-{}.wav", random(8));
-            reels.push(Reel { track: index, path: current.audio().join(&file).to_string_lossy().into_owned(), inputs: track.inputs.clone() });
+            reels.push(Reel { track: index, path: current.audio().join(&file).to_string_lossy().into_owned(), inputs: track.inputs.clone(), notes: track.notes });
             kept.push((track.id, file));
         }
         if reels.is_empty() {
@@ -1928,7 +1954,12 @@ pub fn run_engine(studio: &Shared, program: PathBuf) {
     std::thread::spawn(move || {
         loop {
             let started = Instant::now();
-            let child = Command::new(&program).arg("engine").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+            let mut engine = Command::new(&program);
+            // Without a window of its own, and what is said to the studio's window is not said to it: it ends when the studio
+            // has let it go, and not in the middle of a recording.
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut engine, 0x0800_0000);
+            let child = engine.arg("engine").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
             let Ok(mut child) = child else {
                 lock(&studio).note("engine_failed", Value::Null);
                 std::thread::sleep(Duration::from_secs(10));
@@ -2006,7 +2037,7 @@ pub fn import(studio: &Shared, source: std::fs::File, extension: &str, name: &st
                 }
             };
             let (take, at) = (new_id(&mut next), at.clamp(0, 1 << 40));
-            project.tracks[index].takes.push(Take { id: take, file, from: 0, length: frames as i64, at, created: now(), tuned: None });
+            project.tracks[index].takes.push(Take { id: take, file, from: 0, length: frames as i64, at, created: now(), tuned: None, played: None });
             project.tracks[index].choose(take, at, i64::MAX, &mut next);
             project.next = next;
             Ok(())
@@ -2193,6 +2224,102 @@ pub fn retune(studio: &Shared, voices: &Voices, track: u32, plans: Vec<(u32, Vec
     });
     if result.is_err() {
         files.iter().for_each(|file| drop(std::fs::remove_file(file)));
+    }
+    result
+}
+
+/// The notes that were played in a take, on the bars of the song.
+pub struct Sheet {
+    pub bars: Bars,
+    pub score: Score,
+    pub voices: Vec<(u32, played::Voice)>, // how the keys of the studio were set, and from which step on. None: a KORG played
+    take: Take,
+    rate: u32,
+    tempo: f64,
+}
+
+/// clip: the piece of the song from which they are asked for, because a take may be heard at more than one place.
+/// stood: where the take began, the tempo and the beats when a page opened it. The song may be another one since then, but
+/// what somebody wrote on those bars belongs there in the recording.
+pub fn sheet(studio: &Shared, track: u32, take: u32, clip: Option<u32>, stood: Option<(i64, f64, u32)>) -> Answer<Sheet> {
+    let (path, take, rate, (begin, tempo, beats)) = {
+        let studio = lock(studio);
+        let (path, take) = studio.take(track, take)?;
+        let project = &studio.current.as_ref().ok_or("no_project")?.project;
+        let clips = project.tracks.iter().find(|other| other.id == track).map(|track| track.heard(take.id)).unwrap_or_default();
+        let begin = clips.iter().find(|other| Some(other.id) == clip).or(clips.first()).map_or(take.at, |clip| clip.at - clip.from);
+        (path, take, project.rate, stood.unwrap_or((begin, project.tempo, project.beats)))
+    };
+    let played = played::read(&std::fs::read(played::beside(&path)).map_err(|_| "no_played")?, rate)?;
+    let bars = Bars::new(begin, take.from, take.length, rate, tempo, beats);
+    let (score, voices) = (played.score(&bars, rate, tempo), played.voices(&bars));
+    if score.valid() { Ok(Sheet { bars, score, voices, take, rate, tempo }) } else { Err("take_long") }
+}
+
+/// Plays a part with the sounds of the studio into a file that is as long as the take.
+fn write_played(sheet: &Sheet, part: &Piece, sets: &[Set], target: &Path, alive: &Alive) -> std::io::Result<()> {
+    // Many channels together are louder than one. By how much is only known at the end, and then it is done once more.
+    let mut level = if sets.is_empty() { 0.5 } else { 1.0 };
+    loop {
+        let (mut writer, mut both, mut most, mut going) = (Writer::create(target, 2, sheet.rate)?, vec![], 0f32, going(alive));
+        score::play(part, sets, sheet.rate, &|step| sheet.bars.frame(step), sheet.take.length as usize, &mut |left, right| {
+            both.clear();
+            left.iter().zip(right).for_each(|(left, right)| both.extend([left * level, right * level]));
+            most = both.iter().fold(most, |most, sample| most.max(sample.abs()));
+            going(0.0)?;
+            writer.write(&both)
+        })?;
+        writer.finish()?;
+        if most <= 1.0 || !sets.is_empty() {
+            return Ok(());
+        }
+        std::fs::remove_file(target)?;
+        level *= 0.95 / most;
+    }
+}
+
+/// Plays the notes of a take again, as somebody left them on a page. What comes out is a new take, which is heard
+/// wherever the other one was, or where it was recorded when it was heard nowhere. The recording stays as it is.
+/// sets: how the keys are set for it. Without them every channel gets the sound of the studio that is nearest to what it
+/// asks for.
+pub fn replay(studio: &Shared, sheet: &Sheet, track: u32, part: &Piece, voices: &[(u32, played::Voice)], sets: &[Set], alive: &Alive) -> Answer<u32> {
+    let (id, audio) = {
+        let studio = lock(studio);
+        if studio.busy() {
+            return Err("recording");
+        }
+        studio.current.as_ref().map(|current| (current.id.clone(), current.audio())).ok_or("no_project")?
+    };
+    let file = format!("{PLAYED}{}.wav", random(8));
+    let target = audio.join(&file);
+    let written = write_played(sheet, part, sets, &target, alive).and_then(|_| played::keep(&target, part, &sheet.bars, voices, sheet.rate, sheet.tempo));
+    let result = written.map_err(|_| "disk").and_then(|_| {
+        let (mut studio, mut made) = (lock(studio), 0);
+        if studio.current.as_ref().is_none_or(|current| current.id != id) {
+            return Err("no_project");
+        }
+        studio.cut(|project| {
+            let mut next = project.next;
+            let track = project.track(track).ok_or("not_found")?;
+            let old = track.take(sheet.take.id).ok_or("not_found")?.clone();
+            made = new_id(&mut next);
+            let heard: Vec<u32> = track.heard(old.id).iter().map(|clip| clip.id).collect();
+            track.takes.push(Take { id: made, file, from: 0, created: now(), tuned: None, played: Some(old.played.unwrap_or(old.id)), ..old });
+            track.clips.iter_mut().filter(|clip| heard.contains(&clip.id)).for_each(|clip| clip.take = made);
+            if heard.is_empty() {
+                track.choose(made, old.at, old.at + old.length, &mut next);
+            }
+            // One that was made like this before and is not heard any more is not worth a place in the list: undo brings it back.
+            let needed = track.takes.iter().any(|take| take.tuned.as_ref().is_some_and(|tuned| tuned.of == old.id));
+            track.takes.retain(|take| take.id != old.id || take.played.is_none() || needed);
+            project.next = next;
+            Ok(())
+        })?;
+        studio.current.iter_mut().for_each(Current::look_for_notes);
+        Ok(made)
+    });
+    if result.is_err() {
+        remove_recording(&target);
     }
     result
 }

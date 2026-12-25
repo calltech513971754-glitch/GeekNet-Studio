@@ -731,6 +731,25 @@ pub enum Play {
     Kit(Option<Arc<Loaded>>),
 }
 
+/// How loud a key is that was pressed as hard as MIDI says, from 1 to 127, and back.
+pub fn strength(velocity: u8) -> f32 {
+    (velocity as f32 / 127.0).powf(1.3)
+}
+
+fn velocity(strength: f32) -> u8 {
+    (strength.clamp(0.0, 1.0).powf(1.0 / 1.3) * 127.0).round().max(1.0) as u8
+}
+
+/// In cents, how far a wheel is turned: all the way is two half tones. And back.
+pub fn cents(low: u8, high: u8) -> f32 {
+    ((high as i32 * 128 + low as i32) - 8192) as f32 / 8192.0 * 200.0
+}
+
+fn bent(cents: f32) -> [u8; 3] {
+    let value = ((cents / 200.0 * 8192.0).round() as i32 + 8192).clamp(0, 0x3FFF);
+    [0xE0, (value & 0x7F) as u8, (value >> 7) as u8]
+}
+
 const VOICES: usize = 48;
 const HITS: usize = 24;
 
@@ -750,6 +769,8 @@ pub struct Band {
     pedal: bool,
     bend: f32,
     down: u128, // the keys that choose the chord
+    /// What the last order made the keys do, as a MIDI message: the key that sounds, after it was moved up or down.
+    pub played: Option<[u8; 3]>,
     // the band
     kit: Option<Arc<Loaded>>,
     style: Box<Style>,
@@ -790,6 +811,7 @@ impl Band {
             pedal: false,
             bend: 0.0,
             down: 0,
+            played: None,
             kit: None,
             style: Box::new(styles().swap_remove(0)),
             tempo: 104.0,
@@ -817,24 +839,25 @@ impl Band {
     /// Gives back what is not needed any more, for somebody else to throw away.
     pub fn obey(&mut self, play: Play) -> Option<Box<Style>> {
         match play {
-            Play::On(key, strength) => self.press(key, strength),
-            Play::Off(key) => self.release(key),
+            Play::On(key, strength) => self.played = self.press(key, strength).map(|key| [0x90, key, velocity(strength)]),
+            Play::Off(key) => self.played = Some([0x80, self.release(key), 64]),
             Play::Try(key, strength) => match &self.own {
                 Some(own) if strength > 0.0 => self.sampler.press(own, key, 0.0, strength),
                 _ => self.sampler.release(key, false),
             },
             Play::Pedal(down) => {
-                self.pedal = down;
+                (self.pedal, self.played) = (down, Some([0xB0, 64, if down { 127 } else { 0 }]));
                 if !down {
                     self.voices.iter_mut().filter(|voice| voice.kept).for_each(Voice::let_go);
                     self.sampler.pedal_up();
                 }
             }
-            Play::Bend(cents) => self.bend = cents,
+            Play::Bend(cents) => (self.bend, self.played) = (cents, Some(bent(cents))),
             Play::Quiet => {
                 self.voices.iter_mut().for_each(Voice::let_go);
                 self.sampler.quiet();
                 (self.down, self.pedal, self.bend) = (0, false, 0.0);
+                self.played = Some([0xB0, 123, 0]);
             }
             Play::Sound(sound) => self.sound = sound.min(SOUNDS.len() - 1),
             Play::Tuning(tuning) => self.tuning = tuning,
@@ -859,11 +882,18 @@ impl Band {
         None
     }
 
-    fn press(&mut self, key: u8, strength: f32) {
+    /// The pedal and the wheel, as MIDI messages, when they are not at rest.
+    pub fn held(&self) -> [Option<[u8; 3]>; 2] {
+        [self.pedal.then_some([0xB0, 64, 127]), (self.bend != 0.0).then(|| bent(self.bend))]
+    }
+
+    /// Gives back the key that sounds. One that only chose a chord does not.
+    fn press(&mut self, key: u8, strength: f32) -> Option<u8> {
         let strength = strength.clamp(0.05, 1.0);
         // All the keys are drums, so none is left for chords.
         if let Some(kit) = self.own.as_ref().filter(|own| own.drums) {
-            return self.sampler.press(kit, key, 0.0, strength);
+            self.sampler.press(kit, key, 0.0, strength);
+            return Some(key);
         }
         if self.split.is_some_and(|split| key < split) {
             self.down |= 1 << (key & 127);
@@ -872,28 +902,32 @@ impl Band {
                 self.choose_chord(((root as i16 + self.transpose as i16).rem_euclid(12) as u8, kind)); // both hands are moved alike
             }
             if !silent {
-                return; // the band plays the chord. Without it, the keys sound like all others
+                return None; // the band plays the chord. Without it, the keys sound like all others
             }
         }
         let cents = self.tuning[(key % 12) as usize];
         let key = (key as i16 + self.transpose as i16).clamp(0, 127) as u8;
         if let Some(own) = &self.own {
-            return self.sampler.press(own, key, cents, strength);
+            self.sampler.press(own, key, cents, strength);
+            return Some(key);
         }
         let sound = self.sound;
         self.voice(false, sound, key, cents, strength);
+        Some(key)
     }
 
-    fn release(&mut self, key: u8) {
+    fn release(&mut self, key: u8) -> u8 {
         if self.split.is_some_and(|split| key < split) {
             // The band goes on with the last chord after the hand is lifted. A key that was pressed before it began ends here.
             self.down &= !(1 << (key & 127));
         }
-        let key = (key as i16 + self.transpose as i16).clamp(0, 127) as u8;
+        let drums = self.own.as_ref().is_some_and(|own| own.drums);
+        let key = if drums { key } else { (key as i16 + self.transpose as i16).clamp(0, 127) as u8 };
         for voice in self.voices.iter_mut().filter(|voice| voice.on && !voice.band && voice.held && voice.key == key) {
             if self.pedal { (voice.held, voice.kept) = (false, true) } else { voice.let_go() }
         }
         self.sampler.release(key, self.pedal);
+        key
     }
 
     fn choose_chord(&mut self, chord: (u8, u8)) {
@@ -937,15 +971,7 @@ impl Band {
         voice
     }
 
-    /// For a rhythm that is written in notes: one of them begins, until the same key ends.
-    pub fn sing(&mut self, sound: usize, key: u8, strength: f32) {
-        self.voice(true, sound, key, 0.0, strength);
-    }
-
-    pub fn end(&mut self, key: u8) {
-        self.voices.iter_mut().filter(|voice| voice.on && voice.band && voice.held && voice.key == key).for_each(Voice::let_go);
-    }
-
+    /// One stroke of a drum, for a rhythm that is written in notes.
     pub fn hit(&mut self, drum: usize, strength: f32) {
         if self.kit.as_ref().is_some_and(|kit| self.sampler.strike(kit, drum, strength)) {
             return;

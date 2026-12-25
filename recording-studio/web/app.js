@@ -642,14 +642,17 @@ function openPack(ticket, help, signal, done) {
   }), works);
 }
 
-async function openProject(id) {
+/** Notes of a recording that are not in the song yet are lost with another song. */
+const leaveSong = (go) => score?.taken ? leaveScore(go) : go();
+const openProject = (id) => leaveSong(async () => {
   if (!await act("open", { id })) return;
   await load();
   forgetSong();
   show("song");
-}
+});
 
-function newProject() {
+const newProject = () => leaveSong(askProject);
+function askProject() {
   // Only the rates that the chosen card says it can do are offered.
   const chosen = whole.cards.filter((card) => [whole.wanted.input, whole.wanted.output].includes(card.id));
   const rates = [44100, 48000, 96000].filter((rate) => chosen.length === 0 ? rate !== 96000 : chosen.every((card) => card.rates.includes(rate)));

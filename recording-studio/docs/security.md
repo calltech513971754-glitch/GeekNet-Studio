@@ -1,6 +1,6 @@
 # Security
 
-As of 25 December 2026, version 0.5.0. What was tried here was tried by programs and by the author, not by somebody independent.
+As of 25 December 2026, version 0.6.0. What was tried here was tried by programs and by the author, not by somebody independent.
 
 ## Who could want what
 
@@ -28,7 +28,7 @@ A studio's computer stands in a network with other people's computers and phones
 | Pages of other sites | The Origin has to be the studio's own, also for the WebSocket. A page that a browser refuses the socket speaks with requests, and only the session that opened its line can send them. Only JSON and raw files are accepted, which a form cannot send |
 | Names that lead here (DNS rebinding) | Only the computer's own addresses and names are answered |
 | Scripts and frames | A content policy allows only what the studio itself sends. Nothing is loaded from elsewhere |
-| Too much | Requests are at most 256 KB, the notes of a rhythm 8 MB, files 4 GB and a whole project 256 GB, and 500 MB of the disk stay free. What was uploaded and not used is removed after two hours |
+| Too much | Requests are at most 256 KB, the notes of a rhythm or of a recording 8 MB, files 4 GB and a whole project 256 GB, and 500 MB of the disk stay free. What was uploaded and not used is removed after two hours |
 
 ## Files from outside
 

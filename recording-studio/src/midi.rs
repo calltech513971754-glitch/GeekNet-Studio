@@ -54,9 +54,12 @@ struct Line {
 
 type Out = Arc<Mutex<Option<Line>>>;
 
+/// From which port, what, and when, by the clock of the sound cards.
+pub type Heard = (String, Vec<u8>, u64);
+
 pub struct Wires {
     wish: Wish,
-    heard: Sender<(String, Vec<u8>)>,
+    heard: Sender<Heard>,
     ins: Vec<(Port, MidiInputConnection<()>)>,
     out: Out,
     said: Value, // what is plugged in and connected, as it was told last
@@ -133,7 +136,7 @@ mod news {
 }
 
 impl Wires {
-    pub fn new(heard: Sender<(String, Vec<u8>)>) -> Self {
+    pub fn new(heard: Sender<Heard>) -> Self {
         let (out, clock) = (Out::default(), Arc::new(AtomicBool::new(false)));
         let (to, on, (cards, next)) = (out.clone(), clock.clone(), channel());
         std::thread::spawn(move || keep_time(to, on, next));
@@ -195,7 +198,7 @@ impl Wires {
             let there = known[0].contains(port);
             if !there && self.wish.keyboard.as_ref() == Some(&port.name) {
                 // It was pulled out, maybe under somebody's hands. This is what it would say to let go of all keys.
-                let _ = self.heard.send((port.name.clone(), vec![0xB0 | self.wish.channel.map_or(0, |channel| channel - 1), 123, 0]));
+                let _ = self.heard.send((port.name.clone(), vec![0xB0 | self.wish.channel.map_or(0, |channel| channel - 1), 123, 0], card::now()));
             }
             there && wanted.contains(&&port.name)
         });
@@ -230,7 +233,7 @@ impl Wires {
         let (heard, from) = (self.heard.clone(), port.name.clone());
         let hear = move |_: u64, bytes: &[u8], _: &mut ()| {
             if !bytes.is_empty() && bytes.len() <= LONGEST {
-                let _ = heard.send((from.clone(), bytes.to_vec()));
+                let _ = heard.send((from.clone(), bytes.to_vec(), card::now()));
             }
         };
         midi.connect(&found, "keys", hear, ()).ok()

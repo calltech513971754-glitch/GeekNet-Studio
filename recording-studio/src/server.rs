@@ -5,14 +5,16 @@ use crate::copies;
 use crate::activity::Activity;
 use crate::card;
 use crate::disk;
+use crate::dsp::amplitude;
 use crate::engine::Touch;
 use crate::files::Sound;
 use crate::formats::{self, Format, How};
-use crate::instruments::Instrument;
+use crate::instruments::{Instrument, Loaded};
 use crate::korg::{self, Korg, Plan};
 use crate::library::{self, Library};
+use crate::played::Voice;
 use crate::sample::{self, Shape};
-use crate::score::{self, Score};
+use crate::score::{self, Score, Set};
 use crate::studio::{self, Act, Shared, lock};
 use crate::users::{Next, Role, User, Users, same};
 use crate::wav::Marks;
@@ -107,6 +109,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/korg/{id}", get(korg_set))
         .route("/api/korg/{id}/zip", get(korg_zip))
         .route("/api/rhythm", post(rhythm).layer(DefaultBodyLimit::max(MAX_SCORE)))
+        .route("/api/notes", post(notes).layer(DefaultBodyLimit::max(MAX_SCORE)))
         .route("/api/import", post(import).layer(DefaultBodyLimit::disable()))
         .route("/api/library", get(library_list).post(library_do))
         .route("/api/library/{id}", get(library_file))
@@ -828,6 +831,113 @@ async fn retune(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) ->
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Taken {
+    track: u32,
+    take: u32,
+    clip: Option<u32>,  // where in the song, when the take is heard at more than one place
+    begin: Option<i64>, // where it began there when the page opened it
+}
+
+/// What is done with the notes that were played in a take. now: with the sounds of the keys as they are set now, and
+/// otherwise with those that were played.
+#[derive(Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+enum Notes {
+    Open,
+    /// A few bars of them, which begin with this step of the take. silent: a bit for every channel that is not heard.
+    Hear { score: Score, first: u32, silent: u16, now: bool },
+    /// What comes out is heard in the song instead of the take.
+    Play { score: Score, now: bool },
+    /// As a file for other programs, and for a KORG.
+    File { score: Score, name: String },
+}
+
+/// What the notes are played with.
+fn sets(app: &App, voices: &[(u32, Voice)]) -> Result<Vec<Set>, &'static str> {
+    let mut known: Vec<(&String, Arc<Loaded>)> = vec![];
+    voices
+        .iter()
+        .map(|(at, voice)| {
+            let mut own = None;
+            if let Some(id) = &voice.own {
+                if !known.iter().any(|(other, _)| *other == id) {
+                    let asked = sounds(app).own(id).ok_or("no_instrument")?;
+                    let before: Vec<_> = known.iter().map(|(_, loaded)| loaded.clone()).collect();
+                    known.push((id, Arc::new(Loaded::new(&asked, &before).0)));
+                }
+                own = known.iter().find(|(other, _)| *other == id).map(|(_, loaded)| loaded.clone());
+            }
+            Ok(Set { at: *at, sound: voice.place(), own, tuning: voice.tuning, volume: amplitude(voice.volume) })
+        })
+        .collect()
+}
+
+async fn notes(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, Query(taken): Query<Taken>, body: Bytes) -> Reply {
+    signed_in(&app, &headers, Role::Musician)?;
+    let asked = read::<Notes>(&body)?;
+    let least = if matches!(asked, Notes::Play { .. }) { Role::Engineer } else { Role::Musician };
+    let (user, from) = (signed_in(&app, &headers, least)?, address(&from));
+    let Taken { track, take, clip, begin } = taken;
+    let score = match &asked {
+        Notes::Open => None,
+        Notes::Hear { score, .. } | Notes::Play { score, .. } | Notes::File { score, .. } => Some(score),
+    };
+    if score.is_some_and(|score| !score.valid() || score.parts.len() != 1) || begin.is_some_and(|begin| begin.unsigned_abs() > 1 << 40) {
+        return Err(wrong("bad_request"));
+    }
+    // 77.7 has to be the same tempo as in the song.
+    let stood = begin.zip(score).map(|(begin, score)| (begin, score.tempo.to_string().parse().unwrap_or(120.0), score.parts[0].meter.0 as u32));
+    let sheet = {
+        let app = app.clone();
+        work(move || studio::sheet(&app.studio, track, take, clip, stood)).await?
+    };
+    // The steps have to be those of the take.
+    if score.is_some_and(|score| score.division != sheet.score.division) {
+        return Err(wrong("bad_request"));
+    }
+    // Without any, a KORG played, and every channel gets the sound that is nearest to its own.
+    let voices = |sheet: &studio::Sheet, now: bool| {
+        let studio = lock(&app.studio);
+        if now { vec![(0, studio.keys().voice(studio.keys().own.clone()))] } else { sheet.voices.clone() }
+    };
+    match asked {
+        Notes::Open => reply(json!({"score": sheet.score, "first": sheet.bars.first, "begin": sheet.bars.begin, "voices": sheet.voices})),
+        Notes::Hear { score, first, silent, now } => {
+            let (part, voices) = (&score.parts[0], voices(&sheet, now));
+            let begins = voices.iter().rposition(|(at, _)| *at <= first).unwrap_or(0);
+            let voices: Vec<_> = voices.into_iter().skip(begins).map(|(at, voice)| (at.saturating_sub(first), voice)).take_while(|(at, _)| *at < part.long).collect();
+            let sound = {
+                let app = app.clone();
+                work(move || {
+                    let (sound, marks) = score::hear(&score.parts[0], score.division, score.tempo, &sets(&app, &voices)?, silent, 48_000)?;
+                    Ok(crate::wav::file(&sound.sides, sound.rate, 24, &marks))
+                })
+                .await?
+            };
+            Ok(([(header::CONTENT_TYPE, "audio/wav")], sound).into_response())
+        }
+        Notes::Play { score, now } => {
+            let (here, voices) = (Arc::new(()), voices(&sheet, now));
+            let alive = Arc::downgrade(&here);
+            let job = work(move || Ok(json!({"take": studio::replay(&app.studio, &sheet, track, &score.parts[0], &voices, &sets(&app, &voices)?, &alive)?})));
+            patiently(Duration::from_secs(4), async move {
+                let _here = here;
+                job.await
+            })
+            .await
+        }
+        Notes::File { mut score, name } => {
+            // Another program knows only the sounds of General MIDI.
+            let programs = sheet.voices.iter().map(|(at, voice)| (*at, vec![0xC0, crate::smf::program(voice.place())]));
+            score.parts[0].rest.extend(programs);
+            app.activity.add(&user.name, &from, "downloaded", json!(format!("{}.mid", name.chars().take(100).collect::<String>())));
+            Ok(([(header::CONTENT_TYPE, "audio/midi")], score::write(&score)).into_response())
+        }
+    }
+}
+
 /// A project of many hours is larger than any other file that comes in.
 const MAX_PACK: u64 = 256 << 30;
 
@@ -1399,7 +1509,7 @@ async fn rhythm(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, bo
             Rhythm::Open { data } => axum::Json(score::open(&data)?).into_response(),
             Rhythm::Notes { style } => axum::Json(score::open(&crate::smf::from_style(&style))?).into_response(),
             Rhythm::Hear { score, silent } => file("audio/wav", written(score, &|score| {
-                let (sound, marks) = score::hear(&score.parts[0], score.division, score.tempo, silent, 48_000)?;
+                let (sound, marks) = score::hear(&score.parts[0], score.division, score.tempo, &[], silent, 48_000)?;
                 Ok(crate::wav::file(&sound.sides, sound.rate, 24, &marks))
             })?),
             Rhythm::Korg { score, name, apart } => {

@@ -26,6 +26,8 @@ flowchart LR
 
 The meters and the keys go over a WebSocket. Some versions of Safari on an iPad open none to a studio whose certificate nobody signed, although its warning was accepted; that of iPadOS 26.5 does. A page that gets no socket hears an answer that never ends instead (server-sent events), and says with requests which keys are pressed.
 
+A file of the library, a sound and a few notes are heard on the device that shows the page. The page opens the way for them in the moment of the press, and not when the studio has answered: Safari lets a sound begin only then. It also says that they are played back, or an iPhone and an iPad that are switched to silent would keep quiet.
+
 ## Two processes
 
 The studio process keeps the projects and answers the browser. The engine process does nothing but sound. If the engine falls, the studio starts it again, and what was recorded until then is found through a journal, `recording.json`, that is written before every recording. The driver of a card may also hold the engine up for good. When it has said nothing for fifteen seconds, the studio ends it and starts another one, and whoever chooses another card in the meantime gets it after three. A card that does this twice in a row is opened again only when somebody asks for it. If the studio process ends, the engine sees that its input has closed, finishes the recording and ends too.
@@ -59,6 +61,8 @@ A disk that stands still for up to half a minute costs nothing. With very many i
 
 **On a Mac** the program listens to Core Audio and Core MIDI, which tell when a card or an instrument comes and goes. Any other program there may change the rate of a card at any time. Then the studio keeps what was recorded until that moment, sets the rate back and opens the card again. When no one has chosen a card, the same kind comes first as on Linux. Without one the studio takes what macOS itself uses, but never a microphone in the air, such as that of earphones or of an iPhone, unless somebody chooses it.
 
+**On Windows** the program works, and it is not offered yet: there is no installer, there are no plug-ins, and no real card was tried. It shares the card with other programs, which takes longer. An input works only at the rate that is set in Windows. Windows never says that sound was lost at the loudspeaker, so the studio sees it by the clock of the card.
+
 ### Which way to the card
 
 | | Choice | Why |
@@ -67,7 +71,7 @@ A disk that stands still for up to half a minute costs nothing. With very many i
 | Linux: PipeWire | Not used | Good for a desktop on which several programs share a card. On Ubuntu it runs for a person who has signed in, and the studio's computer has no desktop and nobody signed in |
 | Linux: JACK | Not used | Connects programs with each other. It would be another service that has to be set up and that holds the card, and the studio runs its plug-ins by itself |
 | Mac: Core Audio | Used | The only way to a card there |
-| Windows: WASAPI | Checked, not tried | In every Windows, without a driver. The card is shared, so its rate is the one that is chosen in Windows |
+| Windows: WASAPI | Tried, not offered yet | In every Windows, without a driver. The card is shared, so the rate of an input is the one that is chosen in Windows |
 | Windows: ASIO | Not built | Shorter latency and all the inputs of larger cards. Its licence is an agreement with Steinberg or, [since October 2025](https://rekkerd.org/new-asio-open-source-license-paves-way-for-obs-partnership/), GPL 3 for the whole program. That is for the owner to decide |
 
 ## The mixer
@@ -110,11 +114,17 @@ Fourteen instruments and the drums are computed while they play. Nothing is a re
 
 Besides them the keys play instruments, and the band plays drum kits, that people make from sounds of the library. Such an instrument is a list of zones: which sound, for which keys, how high it is, how loud and where. The engine gets the finished sounds before the first key is pressed, so nothing is read from the disk while playing.
 
+## What was played
+
+While the keys are recorded, the engine also writes down what comes to them: notes, pedal, bending, and how they were set, with their sound, their quarter tones and their volume. For a track that asks for it, it does the same with what a KORG sends. Beside the sound lies a MIDI file of the same name, written anew every second while something comes, and every ten seconds when there is very much of it, so that a power cut takes no more than that. Every note stands at the frame of the recording at which it is heard, in steps of about half a millisecond.
+
+The page gets them as the notes of a rhythm, on the bars of the song. What comes back is computed with the same instruments that sound under a hand, into a new take of the same length, and the recording is never touched. An export and a mix take it like any other recording. For what a KORG played, whose sounds the studio does not have, every channel gets the sound that is nearest to its number in General MIDI.
+
 ## Projects
 
 A folder for each song holds `project.json`, the takes (`T<track>-<number>.wav`, never changed after they were recorded), kept versions, and exports. Editing changes only the description: which part of which take is heard, where, and with which fades. 200 steps can be undone. Every change is on the disk within a moment; the file is written beside the old one, synced and then renamed. What a newer version adds to such a file is passed over by an older one, so going back stays possible.
 
-**One file of a whole project** is an encrypted ZIP with everything of its folder. It is made beside the projects, opened again, compared, and waits two hours to be fetched. The way back goes through a folder of its own that becomes a project only when every file in it is the one that was listed. Both stop when a recording starts or when nobody waits for them any more; until then the answer sends a space every few seconds, because browsers give up on one that is silent. What is visible in such a file without its password is in [security.md](security.md).
+**One file of a whole project** is an encrypted ZIP with everything of its folder. It is made beside the projects, opened again, compared, and waits two hours to be fetched. The way back goes through a folder of its own that becomes a project only when every file in it is the one that was listed. Both stop when a recording starts or when nobody waits for them any more; until then the answer sends a space every few seconds, because browsers give up on one that is silent. What is visible in such a file without its password is in [security.md](security.md). A file with notes in it asks for version 0.6.0 or later.
 
 ## The library
 

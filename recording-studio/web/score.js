@@ -1,9 +1,12 @@
 "use strict";
 // A rhythm in notes: its parts, their tracks and every note, as a KORG writes a style into a MIDI file. Nothing here makes
 // music by itself, so a part that is missing stays missing. What is changed is kept as a new file.
+// The notes that were played in a recording open here too. They have one part, which stands on the bars of the song, and
+// they go back into the song.
 
-let score = null;            // the rhythm that is open: {now, title, name, from, home, part, channel, picked, back, ahead, last, kept, quiet, alone, folded, view, down, turn}
-let heardPart = null;        // what is heard now: {context, part, source, loud, began, offset, round, clock}
+let score = null;            // what is open: {now, title, name, from, home, taken, part, channel, picked, back, ahead, last, kept, quiet, alone, folded, view, down, turn}
+                             // taken: the recording that the notes are from, {track, take, begin, first, voices, now}
+let heardPart = null;        // what is heard now: {context, part, span, source, loud, began, offset, round, clock}
 let hearAgain;               // it follows the last change a moment later
 let scoreTool = "pen";
 let scoreGrid = 4;           // so many steps in a quarter note, or 0
@@ -50,23 +53,46 @@ function partName({ name }) {
   return `${elementName(place.element)}${more ? ` · CV${place.chord}` : ""}`;
 }
 /** What a drum is called by General MIDI, or the name of a key. */
-const soundName = (channel, key) => isDrums(channel) ? DRUM_NAMES[key]?.[Object.keys(LANGUAGES).indexOf(language)] ?? keyName(key) : keyName(key);
+const soundName = (channel, key) => isDrums(channel) ? DRUM_NAMES[key]?.[Object.keys(LANGUAGES).indexOf(language)] ?? keyName(key) : tunedName(key);
+/** The name of a key, with its quarter tone where the keys of the studio have one. */
+function tunedName(key) {
+  const { taken } = score, { tuning, transpose } = whole.keys, cents = taken?.now ? tuning[((key - transpose) % 12 + 12) % 12] : taken?.voices[0]?.[1].tuning[key % 12];
+  return Math.round((cents ?? 0) / 50) ? keyName(key).replace(noteName(key), pitchName(key * 100 + cents)) : keyName(key);
+}
 
 // ---------------------------------------------------------------- opening, changing, taking back
 
-/** Opens a rhythm: a MIDI file, or a rhythm of the studio. Whoever has changed another one is asked first. */
-async function openScore(name, asked, from = null) {
-  const open = async () => {
-    try {
-      const now = await ask("rhythm", asked);
-      hushScore();
-      const part = Math.max(0, now.parts.findIndex((part) => part.name.startsWith("v")));
-      score = { now, title: name, name: from ? nextName(name) : name, from, home: ["keys", "korg"].includes(page) ? page : "library", part, channel: 10, picked: [], back: [], ahead: [], last: null, kept: now, quiet: [], alone: [], folded: [true, false], view: null, down: null, turn: 0 };
-      score.channel = channelsOf().find((channel) => countOf(channel)) ?? 10;
-      show("score");
-    } catch (error) { toast(error.message); }
-  };
-  if (isUnsaved()) confirmed(t("score_lose", score.title), t("score_lose_help"), t("score_lose_do"), open); else await open();
+/** Whoever has changed what is open is asked before it is gone. */
+const leaveScore = (go) => isUnsaved() ? confirmed(t("score_lose", score.title), t(score.taken ? "notes_lose_help" : "score_lose_help"), t("score_lose_do"), go) : go();
+/** read: gives what is to be open now, as the studio has it. */
+const openAs = (read) => leaveScore(async () => {
+  try {
+    const next = await read();
+    hushScore();
+    score = { from: null, part: 0, channel: 10, picked: [], back: [], ahead: [], last: null, kept: next.now, quiet: [], alone: [], folded: [true, false], view: null, down: null, turn: 0, ...next };
+    score.channel = channelsOf().find((channel) => countOf(channel)) ?? score.channel;
+    show("score");
+  } catch (error) { toast(error.message); }
+});
+/** Opens a rhythm: a MIDI file, or a rhythm of the studio. */
+const openScore = (name, asked, from = null) => openAs(async () => {
+  const now = await ask("rhythm", asked);
+  return { now, title: name, name: from ? nextName(name) : name, from, home: ["keys", "korg"].includes(page) ? page : "library", part: Math.max(0, now.parts.findIndex((part) => part.name.startsWith("v"))) };
+});
+/** Opens the notes of a recording. clip: where it is heard, when that is at more than one place. */
+async function openTaken(track, take, clip) {
+  if (score?.taken?.take === take && isUnsaved()) return show("score");
+  await openAs(async () => {
+    const { score: now, first, begin, voices } = await ask(takenAt({ track, take, clip }), { do: "open" });
+    return { now, title: takenTitle(track, take), home: "song", taken: { track, take, begin, first, voices, now: false }, channel: 1, view: "first" };
+  });
+}
+const takenTitle = (track, take) => `${trackOf(track).name} · ${takeName(trackOf(track), take)}`;
+/** Where the studio is asked about them. begin: they stay on the bars on which they were opened, also when the song has changed.
+    before: the takes that this one was made of. The song may have gone a step back since then. */
+function takenAt({ track, take, clip, begin, before = [] }) {
+  const there = [take, ...before].find((id) => trackOf(track)?.takes.some((other) => other.id === id)) ?? take;
+  return `notes?${new URLSearchParams(Object.entries({ track, take: there, clip, begin }).filter(([, value]) => value !== undefined))}`;
 }
 async function openNotes(item) {
   if (score?.from === item.id) return show("score");
@@ -92,6 +118,8 @@ function stepScore(again) {
   to.push(scoreState());
   Object.assign(score, from.pop(), { last: null, turn: score.turn + 1 });
   showScore(true);
+  // A file that came in may have left the picture at quite another height.
+  if (!areSeen() && countOf(score.channel)) seeNote(score.picked[0] ?? notesOf()[0]);
 }
 function showScore(changed = false) {
   refresh();
@@ -118,10 +146,12 @@ function lookAtScore(change) {
   showScore();
 }
 
-/** All the tracks of a KORG, and what else plays in this rhythm. */
+/** All the tracks of a KORG, and what else plays in this rhythm. Of a recording only what plays in it, the hands first. */
 function channelsOf() {
   const used = new Set(score.now.parts.flatMap((part) => part.notes.map((note) => note[1])));
-  return [...TRACKS.keys(), ...[...used].filter((channel) => !TRACKS.has(channel)).sort((one, two) => one - two)];
+  if (score.taken) used.add(score.channel);
+  const others = [...used].filter((channel) => !TRACKS.has(channel)).sort((one, two) => one - two);
+  return score.taken ? [...others, ...[...TRACKS.keys()].filter((channel) => used.has(channel))] : [...TRACKS.keys(), ...others];
 }
 const countOf = (channel, part = scorePart()) => part.notes.reduce((sum, note) => sum + (note[1] === channel), 0);
 const notesOf = (channel = score.channel) => scorePart().notes.filter((note) => note[1] === channel);
@@ -160,7 +190,26 @@ function pasteNotes(copied = scoreCopied) {
 // ---------------------------------------------------------------- listening
 
 const isSilent = (channel) => score.alone.length ? !score.alone.includes(channel) : score.quiet.includes(channel);
-const askPart = (part, silent) => askSound("rhythm", { do: "hear", score: { ...score.now, parts: [part] }, silent });
+/** first: the step of a recording with which the part begins. */
+const askPart = (part, silent, first) => { const { now, taken } = score, asked = { do: "hear", score: { ...now, parts: [part] }, silent }; return taken ? askSound(takenAt(taken), { ...asked, first, now: taken.now }) : askSound("rhythm", asked); };
+/** What is heard: the whole part, or the bars of a recording that are seen now, for a minute at most. */
+function heardSpan(place) {
+  const part = scorePart(), bar = barOf(part);
+  if (!score.taken) return { begin: 0, long: part.long };
+  const { left, right, from, scale } = scoreArea(), end = Math.round((from + (right - left) / scale) / bar), most = Math.max(1, Math.floor(60 / (bar / score.now.division * 60 / score.now.tempo)));
+  const first = Math.min(part.long / bar - 1, place === undefined ? Math.round(from / bar) : Math.floor(place / bar));
+  return { begin: first * bar, long: Math.max(1, Math.min(end - first, most)) * bar };
+}
+/** These bars as a part of their own. What still sounds from before is in it, and what its channels were told before. */
+function cutPart({ begin, long }) {
+  const part = scorePart(), end = begin + long, told = new Map(), after = [];
+  if (!begin && long === part.long) return part;
+  for (const [at, bytes] of [...part.rest].sort((one, two) => one[0] - two[0])) {
+    if (at <= begin) told.set(bytes[0] >> 4 === 11 ? bytes.slice(0, 2).join() : bytes[0], [0, bytes]); else if (at < end) after.push([at - begin, bytes]);
+  }
+  const notes = part.notes.filter(([at, , , , wide]) => at < end && at + wide > begin).map(([at, channel, key, strength, wide]) => [Math.max(0, at - begin), channel, key, strength, Math.min(end, at + wide) - Math.max(begin, at)]);
+  return { ...part, long, notes, rest: [...told.values(), ...after], tempi: [] };
+}
 function bufferOf(context, { sides, frames, rate }) {
   const buffer = context.createBuffer(sides.length, frames, rate);
   sides.forEach((side, index) => buffer.copyToChannel(side, index));
@@ -179,8 +228,8 @@ function timesIn({ tempi }, { tempo, division }) {
 /** Where the part is that is heard, in steps of the file, or null. */
 function heardTick(time = heardPart?.context.currentTime) {
   if (!heardPart?.source) return null;
-  const { began, offset, round, clock } = heardPart, seconds = time - began + offset;
-  return { tick: clock.tick(Math.max(0, seconds) % round), first: seconds < round };
+  const { began, offset, round, clock, from } = heardPart, seconds = time - began + offset;
+  return { tick: from + clock.tick(Math.max(0, seconds) % round), first: seconds < round };
 }
 
 function hushScore() {
@@ -190,36 +239,37 @@ function hushScore() {
   heardPart = null;
   loud?.gain.setTargetAtTime(0, context.currentTime, 0.02);
   setTimeout(() => context.close(), 150);
+  drawScore();
 }
-/** The part goes round. What is changed meanwhile comes in at the same place. fresh: another part, from its beginning. */
-async function hearPart(fresh = false, from = 0) {
+/** The part goes round. What is changed meanwhile comes in at the same place. fresh: another part, from its beginning or
+    from a place in it. */
+async function hearPart(fresh = false, place) {
   if (!heardPart) {
     hush();
     hushSample();
-    let context;
-    try { context = new AudioContext({ sampleRate: 48000 }); } catch { context = new AudioContext(); }
-    heardPart = { context, source: null };
+    heardPart = { context: deviceSound(48000), source: null };
     fresh = true;
   }
-  const mine = heardPart, ticket = mine.ticket = {}, part = scorePart(), clock = timesIn(part, score.now);
+  const mine = heardPart, ticket = mine.ticket = {}, span = mine.span = score.taken && !fresh ? mine.span : heardSpan(place), part = cutPart(span), clock = timesIn(part, score.now);
   mine.part = score.part;
   refresh();
+  drawScore();
   try {
-    const sound = await askPart(part, channelsOf().filter(isSilent).reduce((bits, channel) => bits | 1 << channel - 1, 0));
+    const sound = await askPart(part, channelsOf().filter(isSilent).reduce((bits, channel) => bits | 1 << channel - 1, 0), span.begin);
     if (heardPart !== mine || mine.ticket !== ticket) return;
     const { context } = mine, source = context.createBufferSource(), loud = context.createGain(), round = sound.around[0] / sound.rate, at = context.currentTime + 0.02;
-    const place = fresh || !mine.source ? { tick: from, first: true } : heardTick(at);
+    const { tick, first } = fresh || !mine.source ? { tick: place ?? span.begin, first: true } : heardTick(at);
     source.buffer = bufferOf(context, sound);
     Object.assign(source, { loop: true, loopStart: round, loopEnd: round * 2 });
     source.connect(loud).connect(context.destination);
-    loud.gain.setValueAtTime(place.tick ? 0 : 1, at);
+    loud.gain.setValueAtTime(tick === span.begin ? 1 : 0, at);
     loud.gain.linearRampToValueAtTime(1, at + 0.008);
     // What rang over the end of the part goes on ringing.
-    const offset = clock.time(place.tick) % round + (place.first ? 0 : round);
+    const offset = clock.time(tick - span.begin) % round + (first ? 0 : round);
     source.start(at, offset);
     mine.loud?.gain.setTargetAtTime(0, at, 0.004);
     mine.source?.stop(at + 0.05);
-    Object.assign(mine, { source, loud, began: at, offset, round, clock });
+    Object.assign(mine, { source, loud, began: at, offset, round, clock, from: span.begin });
     if (!mine.followed) { mine.followed = true; followScore(); }
   } catch (error) {
     if (heardPart !== mine) return;
@@ -233,31 +283,34 @@ const toggleScore = () => { if (heardPart) { hushScore(); refresh(); } else hear
 /** One note alone, for whoever writes it. Not over the part. */
 async function tryNote(key, strength = scoreStrength) {
   if (heardPart) return;
-  const { division } = score.now, { channel } = score, context = tryNote.context ??= new AudioContext(), rest = scorePart().rest.filter(([at, [status, which]]) => !at && (status & 15) === channel - 1 && (status >= 0xC0 || [7, 11].includes(which)));
+  const { division } = score.now, { channel } = score, context = tryNote.context = deviceSound(48000, tryNote.context), rest = scorePart().rest.filter(([at, [status, which]]) => !at && (status & 15) === channel - 1 && (status >= 0xC0 || [7, 11].includes(which)));
   try {
-    const sound = await askPart({ name: "", meter: [4, 4], long: division, notes: [[0, channel, key, strength, Math.round(division * 0.8)]], rest, tempi: [] }, 0), source = context.createBufferSource();
+    const sound = await askPart({ name: "", meter: scorePart().meter, long: division, notes: [[0, channel, key, strength, Math.round(division * 0.8)]], rest, tempi: [] }, 0, score.taken && Math.round(scoreArea().from)), source = context.createBufferSource();
     if (heardPart) return;
     source.buffer = bufferOf(context, sound);
     source.connect(context.destination);
-    context.resume?.();
     source.start();
   } catch (error) { toast(error.message); }
 }
 
 function followScore() {
-  const { line } = scorePage;
-  if (!line) return;
-  const place = page === "score" && heardPart?.part === score.part && heardTick();
-  line.hidden = !place;
   if (!heardPart || page !== "score") return;
-  if (place) {
-    const { left, right, scale, from, top } = scoreArea(), x = left + (place.tick - from) * scale;
-    // The picture goes along, unless a hand is on it.
-    if (score.view && !scorePage.down && (x > right || x < left - 1)) lookScore(place.tick, score.down);
-    line.hidden = x < left || x > right;
-    Object.assign(line.style, { left: `${x}px`, top: `${top}px` });
-  }
+  // Of a recording only what was seen is heard, so the picture stays.
+  placeScoreLine(heardPart.part === score.part ? heardTick()?.tick : undefined, !score.taken);
   requestAnimationFrame(followScore);
+}
+/** With the notes of a recording the line shows where the song is, as long as nothing is heard here. */
+function moveScoreLine(follows = now.playing) {
+  if (page !== "score" || !score || heardPart) return;
+  const { taken, now: { tempo, division } } = score;
+  placeScoreLine(taken && project() ? position() / (project().rate * 60 / tempo / division) - taken.first * barOf(scorePart()) : undefined, follows);
+}
+/** tick: the step at which the line stands. The picture goes along if it may, unless a hand is on it. */
+function placeScoreLine(tick, follows) {
+  const { line } = scorePage, on = tick >= 0 && tick <= scorePart().long, { left, right, scale, from, top } = scoreArea(), x = left + (tick - from) * scale;
+  if (on && follows && score.view && !scorePage.down && (x > right || x < left - 1)) return lookScore(tick, score.down);
+  line.hidden = !on || x < left - 1 || x > right;
+  Object.assign(line.style, { left: `${x}px`, top: `${top}px` });
 }
 
 // ---------------------------------------------------------------- the page
@@ -269,20 +322,25 @@ function scorePage() {
   const line = h("div", { className: "playhead", hidden: true });
   Object.assign(scorePage, { canvas, line });
   new ResizeObserver(drawScore).observe(canvas);
-  const at = () => [score.turn, score.part, score.channel, language, me.role];
-  return [pageHead(h("bdi", {}, score.title), button(t(score.home === "library" ? "sample_back" : `score_back_${score.home}`), () => show(score.home), "", score.home === "korg" ? {} : { symbol: score.home }), button(t("korg_file_open"), scoreForKorg, "", { symbol: "korg" }),
-    is("engineer") && part("span", "", () => Boolean(score.busy), () => button(t(score.busy ? "sample_keeping" : "score_save"), keepScore, "main", { disabled: Boolean(score.busy) }))),
-  h("div", { className: "score" },
+  follow(line, moveScoreLine);
+  const at = () => [score.turn, score.part, score.channel, language, me.role], { taken, home } = score;
+  if (taken && is("musician")) readInstruments();
+  return [pageHead(h("bdi", {}, score.title), button(t(home === "library" ? "sample_back" : `score_back_${home}`), () => show(home), "", home === "korg" ? {} : { symbol: home === "song" ? "studio" : home }), !taken && button(t("korg_file_open"), scoreForKorg, "", { symbol: "korg" }),
+    is("engineer") && part("span", "", () => Boolean(score.busy), () => button(t(scoreDoes()), sendScore, "main", { disabled: Boolean(score.busy) }))),
+  h("div", { className: `score${taken ? " taken" : ""}` },
     part("div", "toolbar", () => [Boolean(heardPart), score.back.length > 0, score.ahead.length > 0, scoreTool, scoreGrid, score.folded, isDrums(score.channel), score.now.tempo, language], scoreBar),
-    part("div", "score-parts", () => [score.now.parts.map((part) => part.name), score.part, language], scoreParts),
+    !taken && part("div", "score-parts", () => [score.now.parts.map((part) => part.name), score.part, language], scoreParts),
     h("div", { className: "score-body" },
-      part("div", "score-tracks", () => [channelsOf().map((channel) => countOf(channel)), score.channel, score.quiet, score.alone, score.part, language], scoreTracks, { role: "group", "aria-label": t("score_tracks") }),
+      part("div", "score-tracks", () => [channelsOf().map((channel) => countOf(channel)), score.channel, score.quiet, score.alone, score.part, language], () => taken && channelsOf().length < 2 ? [] : scoreTracks(), { role: "group", "aria-label": t(taken ? "notes_channels" : "score_tracks") }),
       h("div", { className: "roll" }, h("div", { className: "about" }, part("span", "said", () => [...at(), scoreTool, score.picked], scoreSaid, { role: "status" }), part("div", "tools", () => [Math.min(score.picked.length, 1), Boolean(scoreCopied), isDrums(score.channel), language], scoreTools)),
         h("div", { className: "notes" }, canvas, line))),
     h("div", { className: "strip" },
-      h("section", {}, part("div", "part", at, scoreTrackHead), part("div", "", () => [score.part, score.channel, levelOfTrack()?.which, language], scoreLevel), part("div", "part", at, scoreTrackMore)),
-      part("section", "", at, scorePartFields), part("section", "", () => [score.busy, score.kept === score.now, language, me.role], scoreKeeping)))];
+      h("section", {}, taken && part("div", "part", () => [score.taken, whole.keys.sound, whole.keys.own, instruments, language], takenSound), !taken?.voices.length && [part("div", "part", at, scoreTrackHead), part("div", "", () => [score.part, score.channel, levelOfTrack()?.which, language], scoreLevel)], part("div", "part", at, scoreTrackMore)),
+      !taken && part("section", "", at, scorePartFields), part("section", "", () => [score.busy, score.kept === score.now, language, me.role], taken ? takenSong : scoreKeeping), taken && part("section", "", () => language, takenFile)))];
 }
+/** What the button of the page does, and what it says: a rhythm goes into the library, and the notes of a recording into the song. */
+const scoreDoes = () => score.busy ? score.taken ? "notes_putting" : "sample_keeping" : score.taken ? "notes_put" : "score_save";
+const sendScore = () => score.taken ? putTaken() : keepScore();
 
 /** The whole rhythm gets faster or slower. An ending that slows down does it by as much as before. */
 function setTempo(value) {
@@ -293,12 +351,12 @@ function setTempo(value) {
 function scoreBar() {
   const drums = isDrums(score.channel), kind = drums ? 0 : 1, zoom = (symbol, words, action) => small(symbol, t(words), action, "small");
   const tool = (name, symbol) => h("button", { type: "button", className: "small", title: t(`score_${name}_help`), "aria-pressed": String(scoreTool === name), onclick: () => { scoreTool = name; showScore(); } }, icon(symbol), t(`score_${name}`));
-  return [button(t(heardPart ? "sample_stop" : "score_listen"), toggleScore, "", { symbol: heardPart ? "stop" : "play" }),
-    h("label", { className: "toolbar" }, t("tempo"), h("input", { type: "number", className: "ltr bank", min: 20, max: 400, step: "any", value: Math.round(score.now.tempo * 100) / 100, onchange: (event) => setTempo(event.target.value) })),
+  return [button(t(heardPart ? "sample_stop" : score.taken ? "notes_listen" : "score_listen"), toggleScore, "", { symbol: heardPart ? "stop" : "play" }),
+    !score.taken && h("label", { className: "toolbar" }, t("tempo"), h("input", { type: "number", className: "ltr bank", min: 20, max: 400, step: "any", value: Math.round(score.now.tempo * 100) / 100, onchange: (event) => setTempo(event.target.value) })),
     h("div", { className: "toolbar", role: "group", "aria-label": t("score_tool") }, tool("pen", "edit"), tool("choose", "choose")),
     h("label", { className: "toolbar" }, t("score_grid"), choice(t("score_grid"), [...FINE.map(([name, steps]) => [steps, `\u2066${name}\u2069`]), [0, t("score_grid_none")]], scoreGrid, (steps) => { scoreGrid = Number(steps); showScore(); })),
     check(t("score_fold"), score.folded[kind], (on) => { score.folded = score.folded.map((old, index) => index === kind ? on : old); score.down = null; showScore(); }),
-    h("span", { className: "space" }), h("div", { className: "toolbar" }, stepButtons(score, stepScore), zoom("zoomout", "zoom_out", () => zoomScore(1 / 2)), zoom("zoomin", "zoom_in", () => zoomScore(2)), button(t("score_whole"), () => { score.view = null; drawScore(); }, "small"))];
+    h("span", { className: "space" }), h("div", { className: "toolbar" }, stepButtons(score, stepScore), zoom("zoomout", "zoom_out", () => zoomScore(1 / 2)), zoom("zoomin", "zoom_in", () => zoomScore(2)), button(t(score.taken ? "notes_whole" : "score_whole"), () => { score.view = null; drawScore(); }, "small"))];
 }
 
 /** The parts in the order of a style, and what has no place there after them. Below them, the chord variations of the chosen one. */
@@ -321,10 +379,12 @@ function scoreTracks() {
     h("div", { className: "switches" }, toggle("M", "mute", "quiet", channel), toggle("S", "solo", "alone", channel))));
 }
 
+/** The first bar that is seen: a part begins with 1, and a recording where it stands in the song. */
+const firstBar = () => (score.taken?.first ?? 0) + 1;
 /** The place in the part, as a KORG counts it: the bar, the beat, and the steps after it. */
 function tickName(tick) {
   const { meter: [, whole] } = scorePart(), beat = score.now.division * 4 / whole, bar = barOf(scorePart()), left = Math.round(tick % bar % beat * 384 / score.now.division);
-  return ltr(`${Math.floor(tick / bar) + 1}.${Math.floor(tick % bar / beat) + 1}${left ? `.${pad(left, 3)}` : ""}`);
+  return ltr(`${Math.floor(tick / bar) + firstBar()}.${Math.floor(tick % bar / beat) + 1}${left ? `.${pad(left, 3)}` : ""}`);
 }
 function scoreSaid() {
   const { picked, channel } = score, [note] = picked;
@@ -368,8 +428,8 @@ function scoreTrackHead() {
     const next = known.map((old, other) => other === index ? Math.max(0, Math.min(127, Math.round(Number(event.target.value)))) : old ?? 0);
     tellTrack(`sound${index}`, [[[0xB0, 0], next[0]], [[0xB0, 32], next[1]], [[0xC0], next[2]]]);
   } }));
-  return [h("h3", {}, t("score_track", trackName(channel))), !TRACKS.has(channel) && h("p", {}, h("span", { className: "lamp wait" }, t("score_not_korg"))),
-    h("div", { className: "columns three" }, number("CC 0", 0), number("CC 32", 1), number("Program", 2)), h("p", { className: "muted" }, t("score_sound_help"), " ", t("score_here"))];
+  return [h("h3", {}, t("score_track", trackName(channel))), !score.taken && !TRACKS.has(channel) && h("p", {}, h("span", { className: "lamp wait" }, t("score_not_korg"))),
+    h("div", { className: "columns three" }, number("CC 0", 0), number("CC 32", 1), number("Program", 2)), h("p", { className: "muted" }, t("score_sound_help"), " ", !score.taken && t("score_here"))];
 }
 const scoreLevel = () => knob(t("score_level"), () => score && levelOfTrack().value, (value) => tellTrack("level", [[[0xB0, levelOfTrack().which], value]]), { min: 0, max: 127, step: 1, text: String, disabled: false });
 
@@ -389,10 +449,10 @@ function namesOfControls(events) {
 }
 const isRead = ([, [status, which]]) => status >> 4 === 11 ? READ.includes(which) : status >> 4 !== 10;
 function scoreTrackMore() {
-  const { channel } = score, found = controlsOf(scorePart(), channel), unread = found.filter((event) => !isRead(event));
-  return [check(t("score_all"), scoreAll, (on) => { scoreAll = on; refresh(); }),
-    field(t("score_move"), choice(t("score_move"), [["", t("score_move_choose")], ...[...new Set([...TRACKS.keys(), ...channelsOf()])].filter((other) => other !== channel).map((other) => [other, `${trackName(other)}${score.now.parts.some((part) => countOf(other, part)) ? " ♪" : ""}`])], "", (other) => other && swapTracks(Number(other))), t("score_move_help")),
-    found.length > 0 && [h("p", { className: "muted" }, t("score_controls", namesOfControls(found))), unread.length > 0 && h("p", { className: "muted" }, t("score_controls_not", namesOfControls(unread))),
+  const { channel, taken } = score, found = controlsOf(scorePart(), channel), unread = taken ? [] : found.filter((event) => !isRead(event));
+  return [!taken && check(t("score_all"), scoreAll, (on) => { scoreAll = on; refresh(); }),
+    !taken && field(t("score_move"), choice(t("score_move"), [["", t("score_move_choose")], ...[...new Set([...TRACKS.keys(), ...channelsOf()])].filter((other) => other !== channel).map((other) => [other, `${trackName(other)}${score.now.parts.some((part) => countOf(other, part)) ? " ♪" : ""}`])], "", (other) => other && swapTracks(Number(other))), t("score_move_help")),
+    found.length > 0 && [h("p", { className: "muted" }, t(taken ? "notes_controls" : "score_controls", namesOfControls(found))), unread.length > 0 && h("p", { className: "muted" }, t("score_controls_not", namesOfControls(unread))),
       h("div", { className: "actions" }, button(t("score_controls_remove"), () => setScore("controls", { now: withPart({ rest: scorePart().rest.filter((event) => !found.includes(event)) }) }), "small", { symbol: "remove" }))]];
 }
 /** Two tracks change places in the whole rhythm, so nothing gets lost and nothing is mixed. */
@@ -508,6 +568,66 @@ async function scoreForKorg() {
   refresh();
 }
 
+// ---------------------------------------------------------------- the notes of a recording
+
+const voiceName = ({ sound, own }) => own ? instruments?.find(({ id }) => id === own)?.name ?? t("notes_own") : t(`sound_${SOUNDS.includes(sound) ? sound : SOUNDS[0]}`);
+/** With which sounds the notes are heard, here and in the song. */
+function takenSound() {
+  const { voices, now } = score.taken, names = [...new Set(voices.map(([, voice]) => voiceName(voice)))];
+  return [h("h3", {}, t("notes_sound")), choice(t("notes_sound"), [["", names.length ? t("notes_as_played", names.join(", ")) : t("notes_nearest")], ["now", t("notes_as_now", voiceName({ sound: SOUNDS[whole.keys.sound], own: whole.keys.own }))]], now ? "now" : "", (value) => {
+    score.taken = { ...score.taken, now: Boolean(value) };
+    showScore(true);
+  }), h("p", { className: "muted" }, t(names.length ? "notes_sound_help" : "notes_korg_help"))];
+}
+
+/** The studio plays them again. What comes out is heard in the song where the recording was. */
+async function putTaken() {
+  const mine = score, { now, taken } = score;
+  mine.busy = true;
+  refresh();
+  try {
+    const { take } = await ask(takenAt(taken), { do: "play", score: now, now: taken.now }), { voices } = await ask(takenAt({ ...taken, take }), { do: "open" });
+    await load();
+    Object.assign(mine, { kept: now, title: takenTitle(taken.track, take), taken: { ...taken, take, before: [taken.take, ...taken.before ?? []], voices, now: false }, busy: false });
+    toast(t("notes_in_song"));
+    if (score === mine && page === "score") draw();
+  } catch (error) { toast(error.message); }
+  mine.busy = false;
+  refresh();
+}
+function takenSong() {
+  return [h("h3", {}, t("notes_song")), h("p", { className: "muted" }, t("notes_safe")),
+    is("engineer") ? h("div", { className: "actions again" }, button(t(scoreDoes()), sendScore, "", { disabled: Boolean(score.busy) })) : h("p", { className: "muted" }, t("notes_putter"))];
+}
+
+/** A MIDI file from another program comes in the place of these notes. It begins with the first bar that is seen here. */
+async function bringTaken(file) {
+  try {
+    const { parts, division } = await ask("rhythm", { do: "open", data: [...new Uint8Array(await file.arrayBuffer())] }), times = score.now.division / division, { long } = scorePart(), [notes, rest] = [[], []];
+    let begin = 0;
+    for (const part of parts) {
+      const place = (at) => Math.round((begin + at) * times);
+      notes.push(...part.notes.map(([at, channel, key, strength, wide]) => [place(at), channel, key, strength, Math.max(1, place(at + wide) - place(at))]));
+      rest.push(...part.rest.map(([at, bytes]) => [place(at), bytes]));
+      begin += part.long;
+    }
+    const kept = notes.filter(([at]) => at < long);
+    if (!kept.length) return toast(t("notes_file_empty"));
+    setScore(Date.now(), { now: withPart({ notes: kept, rest: rest.filter(([at]) => at < long) }), channel: kept.some((note) => note[1] === score.channel) ? score.channel : kept[0][1], picked: [], view: "first", down: null });
+    toast(t(kept.length < notes.length ? "notes_file_cut" : "notes_file_in", kept.length));
+  } catch (error) { toast(error.message); }
+}
+function takenFile() {
+  const file = h("input", { type: "file", accept: ".mid,.midi", hidden: true, onchange: async () => {
+    const [chosen] = file.files;
+    file.value = "";
+    if (chosen) await bringTaken(chosen);
+  } });
+  return [h("h3", {}, t("notes_file")), h("p", { className: "muted" }, t("notes_file_help")), h("div", { className: "actions" },
+    button(t("notes_file_out"), async () => { const { title, now, taken } = score; try { await keepFile(takenAt(taken), `${title}.mid`, { do: "file", score: now, name: title }); } catch (error) { toast(error.message); } }, "small", { symbol: "download" }),
+    button(t("notes_file_bring"), () => file.click(), "small", { symbol: "upload" }), file)];
+}
+
 // ---------------------------------------------------------------- the picture
 
 /** The keys that have a line, from the highest to the lowest: all of them, or only where something plays in this rhythm. */
@@ -529,6 +649,11 @@ function scoreRows() {
 function scoreArea() {
   const { clientWidth: width, clientHeight: height } = scorePage.canvas, letters = 12 * (Number(localStorage.getItem("size")) || 1), rtl = document.documentElement.dir === "rtl", rows = scoreRows(), drums = isDrums(score.channel), { long } = scorePart();
   const names = Math.round(Math.min(width * 0.34, letters * (drums ? 11 : 4.6))), [left, right] = rtl ? [10, width - names] : [names, width - 10], top = letters + 10, bottom = height - Math.round(Math.max(40, Math.min(76, height * 0.18))), seen = bottom - top;
+  // A recording is long: at first only a few bars are seen, from its first note on.
+  if (score.view === "first") {
+    const bar = barOf(scorePart()), begins = Math.floor(Math.min(...scorePart().notes.map((note) => note[0]), long - 1) / bar) * bar;
+    score.view = { scale: (right - left) / bar / Math.max(1, Math.min(8, Math.round((right - left) / 130))), from: begins };
+  }
   const tall = Math.max(matchMedia("(pointer: coarse)").matches ? 28 : 18, Math.min(30, seen / rows.length)), most = Math.max(0, rows.length * tall - seen);
   if (score.down === null) {
     // At first the middle of what plays is in the middle.
@@ -589,7 +714,13 @@ function drawScore() {
     context.fillStyle = ink("muted");
     context.textAlign = "left";
     const each = [beat, bar, bar * 2, bar * 4, bar * 8].find((every) => every * scale >= letters * 2.6) ?? bar * 16;
-    for (let tick = Math.floor(from / each) * each; tick < long - 1 && x(tick) < right; tick += each) context.fillText(tick % bar < 1 ? Math.round(tick / bar) + 1 : `${Math.floor(tick / bar + 1e-6) + 1}.${Math.round(tick % bar / beat) + 1}`, x(tick) + 4, letters + 1);
+    for (let tick = Math.floor(from / each) * each; tick < long - 1 && x(tick) < right; tick += each) context.fillText(tick % bar < 1 ? Math.round(tick / bar) + firstBar() : `${Math.floor(tick / bar + 1e-6) + firstBar()}.${Math.round(tick % bar / beat) + 1}`, x(tick) + 4, letters + 1);
+    // The bars of a recording that go round now.
+    if (!score.taken || !heardPart?.span) return;
+    context.globalAlpha = 0.22;
+    context.fillStyle = ink("line");
+    context.fillRect(x(heardPart.span.begin), 0, heardPart.span.long * scale, top);
+    context.globalAlpha = 1;
   });
   // The notes: the stronger, the fuller. Their strengths stand below, at the same place.
   scoreBoxes = [];
@@ -651,6 +782,7 @@ function drawScore() {
     context.lineWidth = 1;
     context.strokeRect(...scoreFrame);
   }
+  moveScoreLine(false);
 }
 
 // ---------------------------------------------------------------- the hand
@@ -779,6 +911,11 @@ function scoreKey(event) {
   event.stopPropagation();
   keys[event.code]();
 }
+/** Whether at least one of these notes is on the picture. */
+function areSeen(notes = notesOf()) {
+  const { rows, tall, down, top, bottom, left, right, from, scale } = scoreArea(), until = from + (right - left) / scale;
+  return notes.some(([at, , key, , wide]) => { const y = rows.indexOf(key) * tall - down; return at < until && at + wide > from && y >= 0 && y + tall <= bottom - top; });
+}
 /** Moves the picture until a note is on it. */
 function seeNote([at, , key]) {
   const { rows, tall, down, top, bottom, left, right, from, scale } = scoreArea(), y = rows.indexOf(key) * tall, wide = (right - left) / scale;
@@ -788,7 +925,7 @@ function seeNote([at, , key]) {
 // Before the keys of the song, which mean something else.
 addEventListener("keydown", (event) => {
   if (page !== "score" || !me || !score || document.querySelector("dialog") || event.target.closest?.("input:not([type=range], [type=checkbox]), select, textarea")) return;
-  const keys = event.ctrlKey || event.metaKey ? { KeyZ: () => stepScore(event.shiftKey), KeyY: () => stepScore(true), KeyS: () => { if (is("engineer") && (isUnsaved() || !score.from) && !score.busy) keepScore(); } }
+  const keys = event.ctrlKey || event.metaKey ? { KeyZ: () => stepScore(event.shiftKey), KeyY: () => stepScore(true), KeyS: () => { if (is("engineer") && (isUnsaved() || !score.from) && !score.busy) sendScore(); } }
     : { Space: event.target.closest?.("button, a, summary, input") ? null : () => { if (!event.repeat) toggleScore(); }, Equal: () => zoomScore(2), NumpadAdd: () => zoomScore(2), Minus: () => zoomScore(1 / 2), NumpadSubtract: () => zoomScore(1 / 2) };
   if (!keys[event.code]) return;
   event.preventDefault();

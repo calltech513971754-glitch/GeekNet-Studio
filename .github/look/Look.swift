@@ -24,10 +24,11 @@ final class Look: XCTestCase {
     }
 
     /// In the page itself, and exactly this: "Keys" may be in a sentence and on the tab as well.
-    @MainActor func inside(_ words: String, within seconds: Double = 30) -> XCUIElement? {
+    @MainActor func inside(_ words: String, within seconds: Double = 30, highest: Bool = false) -> XCUIElement? {
         let found = safari.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", words))
         guard found.firstMatch.waitForExistence(timeout: seconds) else { return nil }
-        return (0..<min(found.count, 5)).map { found.element(boundBy: $0) }.max { size($0) < size($1) }
+        let all = (0..<min(found.count, 5)).map { found.element(boundBy: $0) }
+        return highest ? all.filter { size($0) > 1200 }.min { (spot($0)?.minY ?? 9999) < (spot($1)?.minY ?? 9999) } ?? all.first : all.max { size($0) < size($1) }
     }
 
     /// Where it is now. A page that comes anew takes its things away between a look and a touch.
@@ -47,11 +48,17 @@ final class Look: XCTestCase {
     }
 
     @MainActor @discardableResult
-    func tap(_ words: String, within seconds: Double = 40, must: Bool = true, exact: Bool = false, holds: Double = 0) -> Bool {
+    func tap(_ words: String, within seconds: Double = 40, must: Bool = true, exact: Bool = false, holds: Double = 0, highest: Bool = false) -> Bool {
         let until = Date().addingTimeInterval(seconds)
         repeat {
-            let found = exact ? inside(words) ?? one(words) : one(words)
-            if found.waitForExistence(timeout: max(1, until.timeIntervalSinceNow)), let box = spot(found) {
+            let found = exact ? inside(words, highest: highest) ?? one(words) : one(words)
+            if found.waitForExistence(timeout: max(1, until.timeIntervalSinceNow)), var box = spot(found) {
+                // What the bar at the lower edge covers comes up with the page.
+                for _ in 0..<3 where box.midY > 740 {
+                    at(500, 640).press(forDuration: 0.1, thenDragTo: at(500, 420))
+                    sleep(2)
+                    box = spot(found) ?? box
+                }
                 let place = at(box.midX, box.midY)
                 if holds > 0 { place.press(forDuration: holds) } else { place.tap() }
                 say("pressed \(words) at \(box)")
@@ -94,97 +101,58 @@ final class Look: XCTestCase {
         _ = inside("השיר", within: 90)
         shot("01-first")
 
-        tap("קלידים", exact: true)
-        sleep(3)
-        // The keys have no name that an iPad would tell. They lie under their heading, over the whole width.
-        if let word = inside("מקלדת"), let box = spot(word) {
-            let low = box.maxY + 200
-            at(500, low).press(forDuration: 2)
-            say("one key was held, \(low) from the top")
-            at(150, low).press(forDuration: 0.1, thenDragTo: at(900, low))
-            say("a finger went over the keys")
-        }
-        shot("02-keys-after")
-
-        tap("השיר", exact: true, holds: 1.5)
-        sleep(3)
-        shot("03-song-after-a-long-press")
-        tap("דיבור אל הזמר, כל עוד מחזיקים", exact: true, holds: 2.5)
-        shot("04-talk")
-        tap("נגינה", exact: true)
-        sleep(3)
-        shot("05-plays")
-        tap("עצירה", exact: true)
-
-        tap("מיקסר", exact: true)
-        sleep(2)
-        let sliders = safari.webViews.sliders
-        say("sliders \(sliders.count)")
-        if let fader = (0..<min(sliders.count, 8)).map({ sliders.element(boundBy: $0) }).first(where: { $0.frame.height > $0.frame.width * 1.5 }) {
-            say("a fader at \(fader.frame)")
-            drag(fader, CGVector(dx: 0.5, dy: 0.2), CGVector(dx: 0.5, dy: 0.75))
-        }
-        shot("06-mixer")
-
+        // A finger writes into a rhythm, moves a note, hears it and saves it as a new one.
         tap("ספרייה", exact: true)
         sleep(3)
-        tap("האזנה אל")
-        sleep(2)
-        shot("07-library")
-
-        // A finger writes into a rhythm, moves a note and saves it as a new one.
         tap("עריכת התווים של", within: 20)
         sleep(4)
-        shot("07b-notes")
         let picture = one("התווים של הערוץ")
         if picture.waitForExistence(timeout: 10), let box = spot(picture) {
             say("the notes are at \(box)")
             let wide = box.width - 132, line = box.minY + 22 + 2.5 * 30
             at(box.minX + wide * 0.27, line).tap()
             sleep(2)
-            shot("07c-a-note-more")
             at(box.minX + wide * 0.53, line).press(forDuration: 0.1, thenDragTo: at(box.minX + wide * 0.78, line))
             sleep(2)
-            shot("07d-a-note-moved")
+            shot("02-notes-of-a-rhythm")
         } else {
             say("NOT THERE: the notes")
         }
         tap("האזנה לחלק", exact: true)
-        sleep(2)
-        shot("07e-heard")
+        sleep(3)
+        for index in 1...3 { shot("03-heard-\(index)") }
         tap("עצירה", exact: true)
-        tap("שמירה כמקצב חדש", exact: true)
+        tap("שמירה כמקצב חדש", exact: true, highest: true)
         sleep(3)
-        shot("07f-saved")
+        shot("04-saved")
 
-        XCUIDevice.shared.orientation = .portrait
+        // The notes of what was played on the keys: the second track, from its recording in the song.
+        tap("השיר", exact: true)
+        sleep(4)
+        at(130, 328).tap()
         sleep(3)
-        for (index, page) in ["השיר", "קלידים", "קורג", "הגדרות"].enumerated() {
-            tap(page, exact: true)
-            sleep(3)
-            shot("\(["08", "09", "10", "11"][index])-upright")
-        }
-        XCUIDevice.shared.orientation = .landscapeLeft
-        sleep(3)
-
-        tap("פרויקטים", exact: true)
-        sleep(2)
-        tap("פרויקט חדש", exact: true)
-        sleep(2)
-        tap("שם השיר", exact: true)
-        sleep(2)
-        safari.typeText("Layla")
-        sleep(3)
-        shot("12-writes")
-        at(590, 350).press(forDuration: 0.1, thenDragTo: at(590, 190))
-        sleep(2)
-        shot("13-further-down")
-        for field in ["שם השיר", "אלבום", "יצירת הפרויקט"] {
-            if let thing = inside(field, within: 5), let box = spot(thing) { say("\(field) is at \(box)") }
-        }
-        safari.typeText("\n")
+        shot("05-the-clip")
+        tap("עריכת התווים", exact: true, highest: true)
         sleep(5)
-        shot("14-made")
+        shot("06-notes-of-a-recording")
+        if picture.waitForExistence(timeout: 10), let box = spot(picture) {
+            say("the notes are at \(box)")
+            at(box.minX + (box.width - 60) * 0.6, box.minY + box.height * 0.4).tap()
+            sleep(2)
+            shot("07-a-note-more")
+        } else {
+            say("NOT THERE: the notes of the recording")
+        }
+        tap("האזנה לתיבות שרואים", exact: true)
+        sleep(3)
+        for index in 1...2 { shot("08-heard-\(index)") }
+        tap("עצירה", exact: true, highest: true)
+        tap("הכנסה לשיר", exact: true, highest: true)
+        sleep(6)
+        shot("09-in-the-song")
+        tap("חזרה לשיר", exact: true)
+        sleep(4)
+        shot("10-the-song")
         say("no connection is shown: \(one("אין קשר").exists)")
         XCUIDevice.shared.orientation = .landscapeLeft
         sleep(2)

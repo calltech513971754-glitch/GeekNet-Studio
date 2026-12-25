@@ -52,7 +52,21 @@ const tell = (name, value) => fetch("/found", { method: "POST", body: JSON.strin
 const keep = async (name) => { try { const lock = await navigator.wakeLock.request("screen"); await tell(name, "the screen stays on: " + !lock.released); await lock.release(); } catch (error) { await tell(name, error.name + " " + error.message); } };
 tell("light", "secure " + isSecureContext + ", known " + ("wakeLock" in navigator));
 keep("light before a touch");
-document.getElementById("light").onclick = () => { keep("light in a touch"); setTimeout(() => keep("light long after the touch"), 9000); };
+// A sound for which the answer takes long: does it begin?
+const later = async (name, seconds, resumes) => {
+  const context = new AudioContext({ sampleRate: 48000 });
+  if (resumes) context.resume().catch((error) => tell(name + ", asked in the touch", error.name));
+  const data = await (await fetch("/late?" + seconds)).arrayBuffer(), buffer = context.createBuffer(1, 48000, 48000), source = context.createBufferSource();
+  source.buffer = buffer; source.loop = true; source.connect(context.destination); source.start();
+  const before = context.currentTime;
+  await new Promise((done) => setTimeout(done, 1500));
+  await tell(name, context.state + ", " + (context.currentTime - before).toFixed(2) + " seconds on after 1.5; the answer took " + seconds);
+};
+document.getElementById("light").onclick = () => {
+  keep("light in a touch");
+  tell("sound", "audioSession " + navigator.audioSession?.type);
+  later("sound, soon", 0, false); later("sound, soon, resumed", 0, true); later("sound, late", 6, false); later("sound, late, resumed", 6, true);
+};
 </script>"""
 
 
@@ -93,6 +107,9 @@ class Handler(BaseHTTPRequestHandler):
             place = f"https://{self.headers['Host'].split(':')[0]}:8490/"
             self.answer(f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Door</title><body style="margin: 4rem"><a href="{place}" style="font: 30px sans-serif">Open the studio</a>{LIGHT}'.encode(),
                         Set_Cookie=f"{COOKIE}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200; Secure")
+        elif path == "/late":
+            time.sleep(float(self.path.split("?")[1]))
+            self.answer(b"0" * 1000)
         elif path == "/live":
             self.say("asked for the socket")
             key = base64.b64encode(hashlib.sha1((self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()

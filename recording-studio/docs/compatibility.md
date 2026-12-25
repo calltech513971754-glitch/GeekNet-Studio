@@ -64,6 +64,8 @@ The manuals name nothing in this file for the chord that a part was written in (
 
 Over USB a Pa may show a computer two names, and its manuals say what each is for: KEYBOARD is what the instrument sends, its keys and its controllers, and SOUND is where its sounds are played from outside ([Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=896), [Pa600](https://www.manualslib.com/manual/688476/Korg-Pa600.html?page=319), [Pa3X Le](https://www.manualslib.com/manual/855081/Korg-Pa3xle.html?page=450)). The studio says so, and when it finds a Pa it offers to connect both directions with one button. On Linux one name can be both.
 
+What it sends while somebody plays leaves on the channels that are set under Global, MIDI, MIDI OUT Channels, for the keys and also for the tracks of a style ([Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=911)). A track of the studio can keep all of it as notes while it records the sound. They leave as a standard MIDI file of format 0, which a Pa4X plays in Song Play and changes in its Sequencer ([Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=891)). The quarter tones of the studio's own keys are not in such a file, because a note of MIDI is one of twelve: on the KORG its scale is set for them.
+
 It follows the clock of the studio when its Clock Source, under Global, MIDI, General Controls, is USB or MIDI. In Song Play it always goes by its own ([Pa600](https://www.manualslib.com/manual/688476/Korg-Pa600.html?page=154), [Pa300](https://www.manualslib.com/manual/828914/Korg-Pa300.html?page=162), [Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=902)).
 
 ## Sounds of one's own

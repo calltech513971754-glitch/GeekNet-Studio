@@ -1,6 +1,6 @@
 # Master checklist
 
-What the specification asks for, and how it stands on 25 December 2026, version 0.5.0.
+What the specification asks for, and how it stands on 25 December 2026, version 0.6.0.
 
 - **Works**: built, and a test did it from end to end. Where the test ran is in [qa.md](qa.md).
 - **Needs a device**: built, and tested as far as a computer without that device can. It is not called finished before it was tried on the real one.
@@ -27,6 +27,7 @@ What the specification asks for, and how it stands on 25 December 2026, version 
 | Pause and go on | Works | One button. It goes on exactly where the music stopped, also in the middle of a part that is sung again, and meanwhile everything can be heard and edited. During the count it goes back to where the recording would have begun. In a loop it only stops |
 | Solo, mute, arm, count-in, metronome | Works | |
 | Loop recording, takes, choosing the best parts, only a marked part again | Works | |
+| What is played on the keys, as notes | Works | They are written down while their sound is recorded. On the bars of the song each one can be moved, changed or removed, and heard. The studio plays them again into another take, and the recording stays as it was. They leave as a MIDI file, and one that comes back takes their place |
 | Waveform and timeline; split, move, trim, fade without changing the recording | Works | |
 | Undo, redo, saving by itself, recovery after a power cut | Works | 200 steps |
 | WAV with 24 bits at 44.1, 48 and 96 kHz | Works | Only what the chosen card says it can do is offered |
@@ -56,6 +57,7 @@ What the specification asks for, and how it stands on 25 December 2026, version 
 | --- | --- | --- |
 | Finding the instrument, asking for model and firmware | Needs a device | With the standard identity request. A program that played the KORG answered it, through the MIDI plugs of Linux itself and through Core MIDI on a Mac. It may be switched on before the studio or after it. One button chooses both names that a Pa has over USB |
 | Notes, controllers, program change, clock, start and stop | Needs a device | They went through the same plugs, also after these were pulled out and put back, and after a loose cable. Every tick of the clock leaves when its beat is heard |
+| What a KORG plays, as notes | Needs a device | A track that asks for it keeps every note, controller and sound that the KORG sends while it is recorded. They are changed in the same way. The studio plays them with the nearest sounds of its own, and their MIDI file goes to the KORG for Song Play. Tried with a program that played the KORG |
 | Models and what fits together | Works | 26 models. All are marked "not tested" until one was. See [compatibility.md](compatibility.md) |
 | Backup of the user data | Works | As SET folders or a ZIP from the USB stick, with a checksum for every file |
 | Seeing which files will change; adding apart from replacing; confirming; going back | Works | On the files. Loading into the KORG is done on its own screen |
@@ -93,7 +95,7 @@ What the specification asks for, and how it stands on 25 December 2026, version 
 | Engine apart from the pages; no recording through the browser | Works | |
 | Ubuntu, with ALSA | Needs a device | Recorded through a virtual cable of the kernel, at most 4 frames away. Why not JACK or PipeWire is in [architecture.md](architecture.md) |
 | Mac with Core Audio and Core MIDI | Needs a device | The application is released only after all tests have passed on a Mac of GitHub, with the test card, and another program has worked with its window there. Until now that was an Intel Mac. For Apple silicon it is built and was never run; the same program passed its tests on an ARM processor with Linux. No person has opened it yet |
-| Windows with WASAPI | In part | The code is checked for Windows. There is no installer. ASIO is not built |
+| Windows with WASAPI | In part | It was built and passed its tests on a Windows computer of GitHub, and recorded in its place through a sound card made of software, 32 ms late with a buffer of 1024. There is no installer, there are no plug-ins, and no real card was tried. ASIO is not built |
 | Gaps, buffers, latency | Works | |
 | A folder for each project | Works | |
 | Encrypted backup of a whole project, and bringing it back | Works | One file. The mix of the project that came back was the same, sample by sample |

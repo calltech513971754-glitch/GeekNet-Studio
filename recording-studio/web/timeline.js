@@ -32,6 +32,11 @@ function forgetSong() {
   [cursor, playedFrom, drag, marking, rolled] = [0, 0, null, null, null];
   shapes.clear();
   forgetTunes();
+  // The notes of a recording belong to its song.
+  if (!score?.taken) return;
+  hushScore();
+  score = null;
+  if (page === "score") show("song");
 }
 
 /** Bars and beats, the way that musicians count: from 1. */
@@ -147,9 +152,10 @@ function trackDialog(track, fresh = false) {
     field(t("track_title"), h("input", { name: "name", required: true, maxLength: 60, value: track.name })),
     field(t("track_input"), h("select", { name: "input" }, options(inputs, fresh && count ? "0" : value)), t(count || !whole.card ? "track_input_help" : "error_no_microphone")),
     h("label", { className: "check" }, h("input", { type: "checkbox", name: "monitor", checked: track.monitor }), t("monitor_long")),
+    ...(whole.wires.korg_in || track.notes ? [h("label", { className: "check" }, h("input", { type: "checkbox", name: "notes", checked: Boolean(track.notes) }), t("track_notes")), h("p", { className: "muted" }, t("track_notes_help"))] : []),
   ], t("save"), async (data) => {
     const chosenInputs = data.get("input") ? data.get("input").split(",").map(Number) : [];
-    await ask("do", { do: "track", track: track.id, name: data.get("name"), inputs: chosenInputs, armed: chosenInputs.length > 0 && (fresh || track.armed), monitor: data.get("monitor") === "on" });
+    await ask("do", { do: "track", track: track.id, name: data.get("name"), inputs: chosenInputs, armed: chosenInputs.length > 0 && (fresh || track.armed), monitor: data.get("monitor") === "on", notes: data.get("notes") === "on" });
     box.close();
   }));
 }
@@ -608,8 +614,10 @@ function clipPanel() {
       number(t("fade_out"), inSeconds(clip.fade_out), (value) => act("fade", { track: track.id, clip: clip.id, fade_in: clip.fade_in, fade_out: inFrames(value) })))),
     h("section", {}, h("h3", {}, t("clip_do")), h("div", { className: "actions" }, button(t("split"), splitHere, "small", { symbol: "split", disabled: off }), button(t("clip_remove"), removeClip, "small", { symbol: "remove", disabled: off }),
       button(t("clip_mark"), () => act("desk", { desk: { ...whole.desk, around: [clip.at, clip.at + clip.length] } }), "small", { symbol: "punch", disabled: recording }),
-      is("engineer") && button(t("clip_keep"), keepClip, "small", { symbol: "library" })), h("p", { className: "muted" }, t("clip_safe"))));
+      is("engineer") && button(t("clip_keep"), keepClip, "small", { symbol: "library" }), notesButton(track, track.takes.find((take) => take.id === clip.take), clip.id)), h("p", { className: "muted" }, t("clip_safe"))));
 }
+/** Opens the notes that were played in a recording, if somebody played any. */
+const notesButton = (track, take, clip) => take?.notes && is("musician") && button(t("score_edit"), () => openTaken(track.id, take.id, clip), "small", { symbol: "music", disabled: recording });
 /** A piece of the song becomes a sound of the library, to make a sample or a loop of it. */
 async function keepClip() {
   try { toast(t("sample_kept", (await ask("library", { do: "clip", track: chosen.track, clip: chosen.clip })).about.name)); } catch (error) { toast(error.message); }
@@ -624,17 +632,20 @@ async function removeClip() {
   if (await act("remove_clip", { track: chosen.track, clip: clip.id })) { chosen = { track: chosen.track, clip: null }; toast(t("clip_removed")); refresh(); }
 }
 
+/** What was made of a recording has the number of that recording. */
+function takeName(track, id) {
+  const take = track.takes.find((take) => take.id === id), source = (take) => take.tuned ? source(track.takes.find((other) => other.id === take.tuned.of) ?? { id: take.tuned.of }) : take.played ?? take.id;
+  return t(take.tuned ? "take_tuned" : take.played ? "take_played" : "take_number", track.takes.filter((other) => !other.tuned && !other.played).findIndex((other) => other.id === source(take)) + 1);
+}
 /** Every recording that was made on the track. One of them, or a part of each, is heard. */
 function takesPanel() {
   const track = chosenTrack();
   if (!track?.takes.length) return h("p", { className: "empty" }, t("no_takes"));
   const region = whole.desk.around, heard = new Set(track.clips.map((clip) => clip.take));
-  // What was made of a recording has the number of that recording.
-  const recordings = track.takes.filter((take) => !take.tuned).map((take) => take.id), name = (take) => t(take.tuned ? "take_tuned" : "take_number", recordings.indexOf(take.tuned?.of ?? take.id) + 1);
   return h("div", { className: "strip" }, h("section", {}, h("p", { className: "muted" }, t("takes_help")), h("ul", { className: "list" }, [...track.takes].reverse().map((take) =>
-    h("li", { className: heard.has(take.id) ? "now" : "" }, h("div", { className: "what" }, h("b", {}, name(take)),
+    h("li", { className: heard.has(take.id) ? "now" : "" }, h("div", { className: "what" }, h("b", {}, takeName(track, take.id)),
       h("span", { className: "muted" }, date(take.created), " · ", ltr(`${clockText(Math.max(0, take.at))} – ${clockText(take.at + take.length)}`))),
-      heard.has(take.id) && h("span", { className: "lamp good" }, t("take_heard")),
+      heard.has(take.id) && h("span", { className: "lamp good" }, t("take_heard")), notesButton(track, take),
       button(t("take_use"), () => act("choose", { track: track.id, take: take.id, start: Math.max(0, take.at), end: take.at + take.length }), "small", { disabled: !engineer() }),
       region && button(t("take_use_part"), () => act("choose", { track: track.id, take: take.id, start: region[0], end: region[1] }), "small", { disabled: !engineer() || region[1] <= take.at || region[0] >= take.at + take.length }))))));
 }

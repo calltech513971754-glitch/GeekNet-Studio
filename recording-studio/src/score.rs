@@ -6,12 +6,14 @@
 //! part with any other name has no place in a style. See docs/compatibility.md.
 
 use std::io::{Cursor, Write};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::band::{Band, SOUNDS};
+use crate::band::{Band, Play, SOUNDS, cents, strength};
 use crate::dsp::BLOCK;
 use crate::files::Sound;
+use crate::instruments::Loaded;
 use crate::smf::{self, Note, Track};
 use crate::wav::Marks;
 
@@ -90,6 +92,7 @@ impl Score {
             && (10.0..=500.0).contains(&self.tempo)
             && (1..=PARTS).contains(&self.parts.len())
             && self.parts.iter().map(|part| part.notes.len() + part.rest.len() + part.tempi.len()).sum::<usize>() <= 2 * NOTES
+            && self.parts.iter().map(|part| part.long as u64).sum::<u64>() < 1 << 28 // no more can stand between two notes of a file
             && self.parts.iter().all(|part| part.valid(self.division))
     }
 }
@@ -323,14 +326,138 @@ const DRUM: u8 = 10;
 const PERCUSSION: u8 = 11;
 
 enum Does {
+    Set(usize),
     Ends(u8),
     Told(usize),
     Begins(usize),
 }
 
+/// How the keys of the studio are set, from a place on.
+#[derive(Clone)]
+pub struct Set {
+    pub at: u32,
+    pub sound: usize,
+    pub own: Option<Arc<Loaded>>,
+    pub tuning: [f32; 12],
+    pub volume: f32, // how loud, where 1 is as it comes
+}
+
+/// Somebody who plays one channel of a part with the sounds of the studio that are nearest to what the file asks for, or
+/// all of them on the studio's own keys, when it is known how these were set.
+struct Player<'a> {
+    part: &'a Piece,
+    sets: &'a [Set],
+    events: std::iter::Peekable<std::vec::IntoIter<(usize, u8, Does)>>,
+    now: usize,
+    band: Band,
+    drums: bool,
+    sound: usize,
+    volume: u8,
+    expression: u8,
+    level: f32,
+}
+
+impl<'a> Player<'a> {
+    /// channels: a bit for each that it plays. place: the frame of a step. round: after so many frames everything comes
+    /// once more. Nobody, when there is nothing to play.
+    fn new(part: &'a Piece, sets: &'a [Set], channels: u16, rate: u32, place: &dyn Fn(u32) -> usize, round: Option<usize>) -> Option<Self> {
+        let mine = |channel: u8| channels >> (channel - 1) & 1 == 1;
+        let mut notes: Vec<_> = part.notes.iter().enumerate().filter(|(_, note)| mine(note.1)).collect();
+        let first = notes.first()?.1.1;
+        notes.sort_by_key(|(_, (at, channel, key, ..))| (*channel, *key, *at));
+        // What ends comes before what begins at the same place, and what a channel is told is in between.
+        let mut events: Vec<(usize, u8, Does)> = vec![];
+        for again in [Some(0), round].into_iter().flatten() {
+            let place = |at: u32| again + place(at);
+            for (number, (index, (at, channel, key, _, long))) in notes.iter().enumerate() {
+                // The same key again takes over from the one before.
+                let next = notes.get(number + 1).filter(|(_, next)| (next.1, next.2) == (*channel, *key)).map_or(part.long, |(_, next)| next.0);
+                let (begins, ends) = (place(*at), place(at.saturating_add(*long).min(next).max(at + 1).min(part.long)));
+                if begins < ends {
+                    events.push((begins, 3, Does::Begins(*index)));
+                    events.push((ends, 1, Does::Ends(*key)));
+                }
+            }
+            events.extend(part.rest.iter().enumerate().filter(|(_, (_, bytes))| mine((bytes[0] & 0x0F) + 1)).map(|(index, (at, _))| (place(*at), 2, Does::Told(index))));
+            events.extend(sets.iter().enumerate().map(|(index, set)| (place(set.at), 0, Does::Set(index))));
+        }
+        events.sort_by_key(|(at, order, _)| (*at, *order));
+        let drums = sets.is_empty() && (first == DRUM || first == PERCUSSION);
+        let mut player = Player { part, sets, events: events.into_iter().peekable(), now: 0, band: Band::new(rate), drums, sound: 0, volume: 100, expression: 127, level: 1.0 };
+        player.choose(if first == 9 { 33 } else { 48 });
+        Some(player)
+    }
+
+    fn choose(&mut self, program: u8) {
+        self.sound = nearest(program);
+        self.band.obey(Play::Sound(self.sound));
+    }
+
+    fn does(&mut self, does: Does) {
+        let keys = !self.sets.is_empty();
+        match does {
+            Does::Set(index) => {
+                let Set { sound, own, tuning, volume, .. } = self.sets[index].clone();
+                for play in [Play::Sound(sound), Play::Own(own), Play::Tuning(tuning)] {
+                    self.band.obey(play);
+                }
+                self.level = volume;
+            }
+            Does::Ends(key) => drop(self.band.obey(Play::Off(key))),
+            Does::Told(index) => match self.part.rest[index].1[..] {
+                [0xB0..=0xBF, 64, value] => drop(self.band.obey(Play::Pedal(value >= 64))),
+                [0xE0..=0xEF, low, high] => drop(self.band.obey(Play::Bend(cents(low, high)))),
+                _ if keys => {} // how they sound and how loud they are is known
+                [0xC0..=0xCF, program] => self.choose(program),
+                [0xB0..=0xBF, 7, value] => self.volume = value,
+                [0xB0..=0xBF, 11, value] => self.expression = value,
+                _ => {}
+            },
+            Does::Begins(index) => {
+                let (_, _, key, hard, _) = self.part.notes[index];
+                let loud = hard as f32 / 127.0 * (self.volume as f32 / 100.0) * (self.expression as f32 / 127.0);
+                if keys {
+                    self.band.obey(Play::On(key, strength(hard)));
+                } else if loud < 0.01 {
+                } else if self.drums {
+                    self.band.hit(stroke(key), loud);
+                } else {
+                    self.band.obey(Play::On(key, loud * if SOUNDS[self.sound] == "bass" { 0.8 } else { 0.4 }));
+                }
+            }
+        }
+    }
+
+    /// Adds what comes next to both sides.
+    fn run(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let mut done = 0;
+        while done < left.len() {
+            while let Some((_, _, does)) = self.events.next_if(|(at, ..)| *at <= self.now) {
+                self.does(does);
+            }
+            let count = (left.len() - done).min(BLOCK).min(self.events.peek().map_or(BLOCK, |(at, ..)| at - self.now));
+            let (mut keys, mut music) = ([[0f32; BLOCK]; 2], [[0f32; BLOCK]; 2]);
+            let ([a, b], [c, d]) = (&mut keys, &mut music);
+            self.band.run([&mut a[..count], &mut b[..count]], [&mut c[..count], &mut d[..count]], None);
+            for (side, sums) in [&mut *left, &mut *right].into_iter().enumerate() {
+                for (index, sum) in sums[done..done + count].iter_mut().enumerate() {
+                    *sum += keys[side][index] * self.level + music[side][index]; // the drums are on the side of the band
+                }
+            }
+            (done, self.now) = (done + count, self.now + count);
+        }
+    }
+}
+
+/// Everybody who is needed for a part. silent: a bit for every channel that is not heard.
+fn players<'a>(part: &'a Piece, sets: &'a [Set], silent: u16, rate: u32, place: &dyn Fn(u32) -> usize, round: Option<usize>) -> Vec<Player<'a>> {
+    let heard: Vec<u16> = if sets.is_empty() { (0..16).map(|channel| 1 << channel & !silent).collect() } else { vec![!silent] };
+    heard.into_iter().filter_map(|channels| Player::new(part, sets, channels, rate, place, round)).collect()
+}
+
 /// How a part sounds with the sounds of the studio. It is played twice, so that what rings over its end is heard when it
 /// begins again: the second time is what goes round. silent: a bit for every channel that is not heard.
-pub fn hear(part: &Piece, division: u16, tempo: f32, silent: u16, rate: u32) -> Result<(Sound, Marks), &'static str> {
+pub fn hear(part: &Piece, division: u16, tempo: f32, sets: &[Set], silent: u16, rate: u32) -> Result<(Sound, Marks), &'static str> {
     let time = part.time(division, tempo);
     let frame = |at: u32| (time(at) * rate as f64).round() as usize;
     let round = frame(part.long);
@@ -338,64 +465,26 @@ pub fn hear(part: &Piece, division: u16, tempo: f32, silent: u16, rate: u32) -> 
         return Err("part_long");
     }
     let mut sides = [vec![0f32; 2 * round], vec![0f32; 2 * round]];
-    for channel in (1..=16u8).filter(|channel| silent >> (channel - 1) & 1 == 0) {
-        // What ends comes before what begins at the same place, and what a channel is told is in between.
-        let mut events: Vec<(usize, u8, Does)> = vec![];
-        for again in 0..2 {
-            let place = |at: u32| again * round + frame(at);
-            for (index, (at, of, key, _, long)) in part.notes.iter().enumerate().filter(|(_, note)| note.1 == channel) {
-                debug_assert_eq!(*of, channel);
-                events.push((place(*at), 2, Does::Begins(index)));
-                events.push((place(at.saturating_add(*long).min(part.long)), 0, Does::Ends(*key)));
-            }
-            events.extend(part.rest.iter().enumerate().filter(|(_, (_, bytes))| bytes[0] & 0x0F == channel - 1).map(|(index, (at, _))| (place(*at), 1, Does::Told(index))));
-        }
-        if !events.iter().any(|(_, _, does)| matches!(does, Does::Begins(_))) {
-            continue;
-        }
-        events.sort_by_key(|(at, order, _)| (*at, *order));
-        let drums = channel == DRUM || channel == PERCUSSION;
-        let (mut sound, mut volume, mut expression) = (nearest(if channel == 9 { 33 } else { 48 }), 100u8, 127u8);
-        let mut band = Band::new(rate);
-        let (mut now, mut next) = (0, events.iter().peekable());
-        while now < 2 * round {
-            while let Some((_, _, does)) = next.next_if(|(at, ..)| *at <= now) {
-                match does {
-                    Does::Ends(key) => band.end(*key),
-                    Does::Told(index) => match part.rest[*index].1[..] {
-                        [0xC0..=0xCF, program] => sound = nearest(program),
-                        [0xB0..=0xBF, 7, value] => volume = value,
-                        [0xB0..=0xBF, 11, value] => expression = value,
-                        _ => {}
-                    },
-                    Does::Begins(index) => {
-                        let (_, _, key, strength, _) = part.notes[*index];
-                        let loud = strength as f32 / 127.0 * (volume as f32 / 100.0) * (expression as f32 / 127.0);
-                        if loud < 0.01 {
-                        } else if drums {
-                            band.hit(stroke(key), loud);
-                        } else {
-                            band.sing(sound, key, loud * if SOUNDS[sound] == "bass" { 0.8 } else { 0.4 });
-                        }
-                    }
-                }
-            }
-            let count = next.peek().map_or(2 * round, |(at, ..)| (*at).min(2 * round)) - now;
-            let count = count.clamp(1, BLOCK).min(2 * round - now);
-            let (mut keys, mut music) = ([[0f32; BLOCK]; 2], [[0f32; BLOCK]; 2]);
-            let ([a, b], [c, d]) = (&mut keys, &mut music);
-            band.run([&mut a[..count], &mut b[..count]], [&mut c[..count], &mut d[..count]], None);
-            for (side, made) in sides.iter_mut().zip([c, d]) {
-                side[now..now + count].iter_mut().zip(made.iter()).for_each(|(sum, sample)| *sum += sample);
-            }
-            now += count;
-        }
+    for mut player in players(part, sets, silent, rate, &frame, Some(round)) {
+        let [left, right] = &mut sides;
+        player.run(left, right);
     }
     let most = sides.iter().flatten().fold(0f32, |most, sample| most.max(sample.abs()));
     if most > 0.95 {
         sides.iter_mut().flatten().for_each(|sample| *sample *= 0.95 / most);
     }
     Ok((Sound { rate, sides: sides.into() }, Marks { pitch: None, around: Some((round as u64, 2 * round as u64)) }))
+}
+
+/// Plays a part once, as long as it is asked for, a little at a time. place: the frame of a step.
+pub fn play(part: &Piece, sets: &[Set], rate: u32, place: &dyn Fn(u32) -> usize, frames: usize, into: &mut dyn FnMut(&[f32], &[f32]) -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut players = players(part, sets, 0, rate, place, None);
+    for from in (0..frames).step_by(BLOCK) {
+        let (mut left, mut right, count) = ([0f32; BLOCK], [0f32; BLOCK], BLOCK.min(frames - from));
+        players.iter_mut().for_each(|player| player.run(&mut left[..count], &mut right[..count]));
+        into(&left[..count], &right[..count])?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -447,7 +536,7 @@ mod tests {
             assert_eq!(back.parts.iter().map(|part| (part.name.as_str(), &part.tempi)).collect::<Vec<_>>(), [("e1cv1", &score.parts[0].tempi)]);
         }
         // A quarter note with 96, three with 80, and two with 48.
-        let (sound, marks) = hear(&score.parts[0], score.division, score.tempo, 0, 8000).unwrap();
+        let (sound, marks) = hear(&score.parts[0], score.division, score.tempo, &[], 0, 8000).unwrap();
         assert_eq!((marks.around, sound.frames()), (Some((43_000, 86_000)), 86_000));
         score.parts[0].tempi[1].1 = f32::NAN;
         assert!(!score.valid());
@@ -579,8 +668,11 @@ mod tests {
         // The longest and the wildest that may come is still written without a fault.
         let mut wild = good.clone();
         wild.division = 15_360;
-        wild.parts = (0..PARTS).map(|number| Piece { name: format!("part {number}"), meter: (32, 32), long: LONGEST * 15_360, notes: vec![(LONGEST * 15_360 - 1, 16, 127, 127, 1 << 24); 3], rest: vec![], tempi: vec![(0, 10.0)] }).collect();
-        assert!(!wild.valid() || open(&write(&wild)).is_ok());
+        let part = |number, long| Piece { name: format!("part {number}"), meter: (32, 32), long, notes: vec![(long - 1, 16, 127, 127, 1 << 24); 3], rest: vec![], tempi: vec![(0, 10.0)] };
+        wild.parts = (0..4).map(|number| part(number, LONGEST * 15_360)).chain((4..PARTS).map(|number| part(number, 1))).collect();
+        assert!(wild.valid() && open(&write(&wild)).unwrap().parts.len() == PARTS);
+        wild.parts[4].long = LONGEST * 15_360;
+        assert!(!wild.valid());
     }
 
     #[test]
@@ -600,21 +692,21 @@ mod tests {
         let part = |notes| Piece { name: String::new(), meter: (4, 4), long: 1920, notes, rest: vec![(0, vec![0xC8, 33]), (0, vec![0xB9, 7, 100])], tempi: vec![] };
         let begins = |sound: &[f32], from: usize| from + sound[from..].iter().position(|sample| sample.abs() > 0.02).unwrap();
         // At 120 a quarter note is half a second.
-        let (sound, marks) = hear(&part(vec![drum(480), drum(1440)]), 480, 120.0, 0, rate).unwrap();
+        let (sound, marks) = hear(&part(vec![drum(480), drum(1440)]), 480, 120.0, &[], 0, rate).unwrap();
         assert_eq!((sound.sides[0].len(), marks.around), (192_000, Some((96_000, 192_000))));
         for (from, place) in [(0, 24_000), (60_000, 72_000), (100_000, 120_000)] {
             assert!((begins(&sound.sides[0], from) as i64 - place).abs() < 60, "{place}");
         }
         // What rings over the end is heard when it begins again, and only then.
-        let (sound, _) = hear(&part(vec![(1800, 9, 40, 120, 120)]), 480, 120.0, 0, rate).unwrap();
+        let (sound, _) = hear(&part(vec![(1800, 9, 40, 120, 120)]), 480, 120.0, &[], 0, rate).unwrap();
         let loud = |from: usize| sound.sides[0][from..from + 400].iter().fold(0f32, |most, sample| most.max(sample.abs()));
         assert!(loud(100) == 0.0 && loud(96_100) > 0.001, "{} {}", loud(100), loud(96_100));
         // A channel can be left out, and another tempo is another length.
-        let (sound, _) = hear(&part(vec![drum(0)]), 480, 60.0, 1 << 9, rate).unwrap();
+        let (sound, _) = hear(&part(vec![drum(0)]), 480, 60.0, &[], 1 << 9, rate).unwrap();
         assert!(sound.sides[0].len() == 384_000 && sound.sides.iter().flatten().all(|sample| *sample == 0.0));
-        assert!(hear(&Piece { long: 480 * 1000, ..part(vec![drum(0)]) }, 480, 60.0, 0, rate).is_err());
+        assert!(hear(&Piece { long: 480 * 1000, ..part(vec![drum(0)]) }, 480, 60.0, &[], 0, rate).is_err());
         // Many at once are not too loud.
-        let (sound, _) = hear(&part((0..60).map(|key| (0, 12, 30 + key, 127, 960)).chain((0..40).map(|key| (0, 10, 30 + key, 127, 960))).collect()), 480, 120.0, 0, rate).unwrap();
+        let (sound, _) = hear(&part((0..60).map(|key| (0, 12, 30 + key, 127, 960)).chain((0..40).map(|key| (0, 10, 30 + key, 127, 960))).collect()), 480, 120.0, &[], 0, rate).unwrap();
         let most = sound.sides.iter().flatten().fold(0f32, |most, sample| most.max(sample.abs()));
         assert!((0.5..=0.96).contains(&most), "{most}");
     }

@@ -178,6 +178,16 @@ async function keepSample() {
 
 // ---------------------------------------------------------------- listening
 
+/** Where the device that shows this page lets sounds out. To be asked for in the moment of the press: Safari lets a sound
+    begin then, and no more when the studio has taken long to answer. */
+function deviceSound(rate, context) {
+  if (!context) try { context = new AudioContext({ sampleRate: rate }); } catch { context = new AudioContext(); }
+  // An iPhone or an iPad that is switched to silent plays what somebody asked to hear.
+  if (navigator.audioSession) navigator.audioSession.type = "playback";
+  context.resume().catch(() => { /* it was closed meanwhile */ });
+  return context;
+}
+
 function hushSample() {
   clearTimeout(soundAgain);
   if (!sounding) return;
@@ -191,9 +201,7 @@ async function hearSample(as) {
   hushSample();
   const { item, sound, shape } = shaped;
   // At the rate of the sound itself, so that its round stays exact.
-  let context;
-  try { context = new AudioContext({ sampleRate: sound.rate }); } catch { context = new AudioContext(); }
-  const mine = sounding = { context, as, shape };
+  const context = deviceSound(sound.rate), mine = sounding = { context, as, shape };
   refresh();
   try {
     const made = as === "made" ? await askSound(`sample/${item.id}`, { do: "hear", shape }) : { ...sound, around: null };

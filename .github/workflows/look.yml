@@ -57,7 +57,7 @@ jobs:
           for _ in $(seq 60); do [ "$(sysctl -n vm.loadavg | cut -d' ' -f2 | cut -d. -f1)" -lt 10 ] && break; sleep 5; done; uptime
       - name: A person with an iPad
         continue-on-error: true
-        timeout-minutes: 25
+        timeout-minutes: 40
         run: |
           export TEST_RUNNER_PROBE="https://$HERE:8491/" TEST_RUNNER_PICTURES="$RUNNER_TEMP/look/ipad"
           cd ../.github/look

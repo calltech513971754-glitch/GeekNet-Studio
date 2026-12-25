@@ -14,6 +14,7 @@ use crate::dsp::{BLOCK, Cue, Delay, Mixer, QUIET, Stereo, amplitude};
 use crate::instruments::{Loaded, Own};
 use crate::midi::{self, Tick, Wires};
 use crate::model::{MAX_TRACKS, Master, OWN, Strip};
+use crate::played::{Paper, Said, Voice};
 use crate::plug::{Fit, Fitted};
 use crate::rack::{Patch, Racks};
 use crate::tape::{Piece, Tape};
@@ -21,8 +22,8 @@ use crate::wav::{Writer, repair};
 use rtrb::{Consumer, Producer, RingBuffer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::*, fence};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
@@ -73,6 +74,8 @@ pub struct Reel {
     pub track: usize,
     pub path: String,
     pub inputs: Vec<u16>,
+    #[serde(default)]
+    pub notes: bool, // what the KORG plays meanwhile is written down beside it. The studio's own keys always are
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -181,6 +184,13 @@ impl Keys {
             && self.style.valid()
     }
 
+    /// How they sound. own: the number of the instrument that is played instead of the sound.
+    pub fn voice(&self, own: Option<String>) -> Voice {
+        // The scale belongs to the keys under the hand, and the notes to those that sound.
+        let tuning = std::array::from_fn(|key| self.tuning[(key as i32 - self.transpose as i32).rem_euclid(12) as usize]);
+        Voice { sound: band::SOUNDS[self.sound].into(), own, tuning, volume: self.volume }
+    }
+
     /// What has to be told to a band that was set like `before`.
     fn plays(&self, before: Option<&Keys>) -> Vec<Tell> {
         let mut plays = vec![];
@@ -261,11 +271,11 @@ impl Touch {
             return None;
         }
         Some(match (first & 0xF0, one, two) {
-            (0x90, key, 1..) => Touch::On { key, strength: (two as f32 / 127.0).powf(1.3) },
+            (0x90, key, 1..) => Touch::On { key, strength: band::strength(two) },
             (0x80, key, _) | (0x90, key, 0) => Touch::Off { key },
             (0xB0, 64, value) => Touch::Pedal { down: value >= 64 },
             (0xB0, 120 | 123, _) => Touch::Quiet,
-            (0xE0, low, high) => Touch::Bend { cents: ((high as i32 * 128 + low as i32) - 8192) as f32 / 8192.0 * 200.0 },
+            (0xE0, low, high) => Touch::Bend { cents: band::cents(low, high) },
             _ => return None,
         })
     }
@@ -349,6 +359,8 @@ impl Shared {
     }
 }
 
+/// What no MIDI message begins with.
+const MARK: u8 = 0;
 const NOT_YET: i64 = i64::MIN; // it was not stopped since somebody asked
 const SILENT: i64 = i64::MAX; // there was no music to stop
 
@@ -422,6 +434,7 @@ struct Scene {
 
 enum Tell {
     Play(Play),
+    Mark(u16), // the keys are set anew from here on, and this is the number of it
     Levels([f32; 2], Part),
     Catch(Option<Box<Catch>>),
     Scene(Box<Scene>),
@@ -450,22 +463,36 @@ struct Catch {
     ring: Producer<f32>,
     gaps: Producer<(u64, u64)>, // after so many frames, so many are missing
     frames: u64,
-    pending: u64, // so many are missing since then: the card lost them, or the disk did not take them
+    missing: u64, // so many are missing between them: the card lost them, or the disk did not take them
+    pending: u64, // and so many since the last one
     slow: Arc<AtomicU64>,  // and so many of all that are missing are the disk's
     first: Arc<AtomicU64>, // the frame of the input that is first in the files
-    taken: Arc<AtomicU64>, // and how many there are since then
+    taken: Arc<AtomicU64>, // and how long the files are, with silence for what is missing
+    keys: Option<Producer<(u64, [u8; 3])>>, // what the keys of the studio do, and at which frame of the files
 }
 
 impl Catch {
     fn new(inputs: Vec<u16>, ring: Producer<f32>, gaps: Producer<(u64, u64)>) -> Self {
-        Catch { inputs, ring, gaps, frames: 0, pending: 0, slow: Default::default(), first: Arc::new(AtomicU64::new(u64::MAX)), taken: Default::default() }
+        Catch { inputs, ring, gaps, frames: 0, missing: 0, pending: 0, slow: Default::default(), first: Arc::new(AtomicU64::new(u64::MAX)), taken: Default::default(), keys: None }
+    }
+
+    fn long(&self) -> u64 {
+        self.frames + self.missing + self.pending
+    }
+
+    /// For the notes of the recording: this is heard from the next frame on.
+    fn note(&mut self, bytes: [u8; 3]) {
+        let place = self.long();
+        if let Some(keys) = &mut self.keys {
+            let _ = keys.push((place, bytes)); // room for minutes, however slow the disk is
+        }
     }
 
     /// Takes the samples of so many frames, or counts them as missing when there is no room.
     fn push(&mut self, frames: usize, samples: impl Iterator<Item = f32>) {
         let count = frames * self.inputs.len();
         if self.pending > 0 && self.ring.slots() >= count && self.gaps.push((self.frames, self.pending)).is_ok() {
-            self.pending = 0;
+            self.missing += std::mem::take(&mut self.pending);
         }
         if self.pending == 0 && let Ok(chunk) = self.ring.write_chunk_uninit(count) {
             chunk.fill_from_iter(samples);
@@ -474,7 +501,7 @@ impl Catch {
             self.pending += frames as u64; // the disk is more than half a minute behind
             self.slow.fetch_add(frames as u64, Relaxed);
         }
-        self.taken.store(self.frames + self.pending, Release);
+        self.taken.store(self.long(), Release);
     }
 }
 
@@ -485,6 +512,7 @@ type Stamp = (u64, u64); // a frame and its time in nanoseconds
 struct Clock {
     rate: f64,
     gives: bool, // the card gets these frames, and does not bring them
+    quiet: bool, // it never says that it lost some, so its clock alone counts: an output of Windows
     index: u64,
     next: u64,
     late: f64,  // frames since the clock jumped
@@ -499,7 +527,7 @@ const WATCHED: u8 = 16;
 
 impl Clock {
     fn new(rate: f64, gives: bool) -> Self {
-        Self { rate, gives, index: 0, next: 0, late: 0.0, early: 0, jumped: 0, said: 0 }
+        Self { rate, gives, quiet: cfg!(windows) && gives, index: 0, next: 0, late: 0.0, early: 0, jumped: 0, said: 0 }
     }
 
     /// How many frames are missing before these. Below zero: nobody ever heard so many of those that the card was given
@@ -507,7 +535,7 @@ impl Clock {
     fn missed(&mut self, time: u64, frames: usize, gap: bool) -> i64 {
         let late = if self.next > 0 { (time as f64 - self.next as f64) * self.rate / 1e9 } else { 0.0 };
         self.next = time + (frames as f64 * 1e9 / self.rate) as u64;
-        self.said = if gap { WATCHED } else { self.said.saturating_sub(1) };
+        self.said = if gap || self.quiet { WATCHED } else { self.said.saturating_sub(1) };
         let least = frames as f64 / 4.0;
         if late.abs() > least && late.abs() < self.rate * 10.0 {
             self.late = if self.jumped > 0 { self.late } else { 0.0 };
@@ -643,6 +671,9 @@ impl Speak {
         self.waits = missed.min(0).unsigned_abs() as usize;
         let missed = missed.max(0) as usize;
         self.shared.skipped.fetch_add(missed as u64, Relaxed);
+        if missed > 0 && self.clock.quiet {
+            self.faults.gaps.fetch_add(1, Relaxed);
+        }
         if missed > 0 && self.scene.playing {
             self.elapsed += missed as i64;
             self.scene.owed.iter_mut().for_each(|owed| *owed += missed);
@@ -726,14 +757,24 @@ impl Speak {
                 if let Some(old) = self.band.obey(play) {
                     throw(&mut self.trash, Trash::Style(old));
                 }
+                if let (Some(bytes), Some(catch)) = (self.band.played.take(), &mut self.catch) {
+                    catch.note(bytes);
+                }
+            }
+            Tell::Mark(number) => {
+                if let Some(catch) = &mut self.catch {
+                    let [high, low] = number.to_be_bytes();
+                    catch.note([MARK, high, low]);
+                }
             }
             Tell::Levels(levels, part) => (self.wanted, self.part) = (levels, part),
             Tell::Catch(catch) => {
                 if let Some(old) = std::mem::replace(&mut self.catch, catch) {
                     throw(&mut self.trash, Trash::Catch(old));
                 }
-                if let Some(catch) = &self.catch {
+                if let Some(catch) = &mut self.catch {
                     catch.first.store(self.clock.index + self.waits as u64, Release);
+                    self.band.held().into_iter().flatten().for_each(|bytes| catch.note(bytes));
                 }
             }
             Tell::Scene(scene) => {
@@ -1158,8 +1199,65 @@ struct Written {
     error: Option<&'static str>,
 }
 
+/// The notes of a recording: the files for them, and the two ways on which they come.
+struct Notes {
+    papers: Vec<Paper>,
+    keys: Consumer<(u64, [u8; 3])>, // what the keys of the studio did
+    said: mpsc::Receiver<(u64, Said)>, // how they were set, or what a KORG said
+    voices: Vec<Voice>,
+    settled: Instant,
+}
+
+impl Notes {
+    /// With the other ends of the two ways.
+    fn new(papers: Vec<Paper>) -> (Self, Producer<(u64, [u8; 3])>, mpsc::Sender<(u64, Said)>) {
+        let ((pressed, keys), (tells, said)) = (RingBuffer::new(1 << 14), mpsc::channel());
+        (Notes { papers, keys, said, voices: vec![], settled: Instant::now() }, pressed, tells)
+    }
+
+    fn add(&mut self, frame: u64, said: Said) {
+        self.papers.iter_mut().for_each(|paper| paper.add(frame, said.clone()));
+    }
+
+    fn hear(&mut self) {
+        while let Ok((frame, said)) = self.said.try_recv() {
+            let Said::Voice(voice) = said else {
+                self.add(frame, said);
+                continue;
+            };
+            // The first one holds from the beginning on, and every other one from its mark on.
+            if self.voices.is_empty() {
+                self.add(0, Said::Voice(voice.clone()));
+            }
+            self.voices.push(voice);
+        }
+    }
+
+    /// Takes what came since the last time.
+    fn gather(&mut self) {
+        while let Ok((frame, bytes)) = self.keys.pop() {
+            self.hear(); // how the keys are set was told before its mark
+            if bytes[0] != MARK {
+                self.add(frame, Said::Message(bytes.into()));
+            } else if let Some(voice) = self.voices.get(u16::from_be_bytes([bytes[1], bytes[2]]) as usize) {
+                self.add(frame, Said::Voice(voice.clone()));
+            }
+        }
+        self.hear();
+    }
+
+    /// Puts them on the disk now and then. A recording does not stop when that fails: its sound is worth more.
+    fn settle(&mut self, now: u64) {
+        let rest = if self.papers.iter().any(Paper::long) { 10 } else { 1 };
+        if self.settled.elapsed() > Duration::from_secs(rest) {
+            self.papers.iter_mut().for_each(|paper| drop(paper.settle(now)));
+            self.settled = Instant::now();
+        }
+    }
+}
+
 /// Writes until the sound card's side is gone. A file that fails keeps what it already has.
-fn write_behind(mut ring: Consumer<f32>, mut gaps: Consumer<(u64, u64)>, mut writers: Vec<(Writer, PathBuf, Vec<usize>)>, width: usize, trouble: Arc<AtomicBool>) -> Written {
+fn write_behind(mut ring: Consumer<f32>, mut gaps: Consumer<(u64, u64)>, mut writers: Vec<(Writer, PathBuf, Vec<usize>)>, mut notes: Notes, width: usize, trouble: Arc<AtomicBool>) -> Written {
     let (mut result, mut together, mut taken, mut settled, mut turn) = (Written::default(), vec![], 0u64, Instant::now(), 0);
     let count = writers.len().max(1);
     let mut write = |writers: &mut Vec<(Writer, PathBuf, Vec<usize>)>, samples: &[f32], result: &mut Written| {
@@ -1202,6 +1300,8 @@ fn write_behind(mut ring: Consumer<f32>, mut gaps: Consumer<(u64, u64)>, mut wri
             chunk.commit_all();
             taken += frames as u64;
         }
+        notes.gather();
+        notes.settle(result.frames);
         // Every file is brought up to date once a second, one after the other.
         if settled.elapsed() > Duration::from_secs(1) / count as u32 {
             if writers[turn % count].0.settle().is_err() && result.error.is_none() {
@@ -1213,6 +1313,8 @@ fn write_behind(mut ring: Consumer<f32>, mut gaps: Consumer<(u64, u64)>, mut wri
     if result.error.is_some() {
         trouble.store(true, Release);
     }
+    notes.gather();
+    notes.papers.iter_mut().for_each(|paper| drop(paper.finish(result.frames)));
     let mut frames = u64::MAX;
     for (writer, path, _) in writers {
         let whole = if result.error.is_some() { drop(writer); repair(&path) } else { writer.finish().or_else(|_| repair(&path)) };
@@ -1235,6 +1337,9 @@ struct Roll {
     trouble: Arc<AtomicBool>,
     shift: i64,
     ahead: i64, // the elapsed time of the first recorded frame
+    notes: Option<mpsc::Sender<(u64, Said)>>,
+    voices: Vec<Voice>, // how the keys were set since it began
+    begun: bool, // it is written down how the KORG was set
 }
 
 struct Recording {
@@ -1308,10 +1413,12 @@ pub struct Engine {
     said: Instant,
     keys: Keys,
     own: [OwnSounds; 2], // of the keys and of the drums
+    named: Option<String>, // the number of the instrument that the keys play, when it is an own one
     used: Vec<Arc<Loaded>>, // all that the sound card's thread may still hold
     loads: (mpsc::Sender<Ready>, mpsc::Receiver<Ready>),
     band: bool, // it goes with what is played now
     wires: Option<Wires>,
+    korg: BTreeMap<(u8, u8), Vec<u8>>, // what its channels were told last, besides notes
     ticks: Option<Consumer<Tick>>, // of the card that was opened last, until the wires follow them
     racks: Racks,
     placed: Vec<Placed>, // as the card's thread was told last
@@ -1353,10 +1460,12 @@ impl Engine {
             said: Instant::now(),
             keys: Keys::default(),
             own: Default::default(),
+            named: None,
             used: vec![],
             loads: mpsc::channel(),
             band: false,
             wires: None,
+            korg: BTreeMap::new(),
             ticks: None,
             racks: Racks::default(),
             placed: vec![None],
@@ -1364,17 +1473,67 @@ impl Engine {
         }
     }
 
-    /// What came in from a MIDI device.
-    fn midi(&mut self, from: &str, bytes: &[u8]) {
+    /// What came in from a MIDI device, and when.
+    fn midi(&mut self, from: &str, bytes: &[u8], time: u64) {
         let Some(wires) = &self.wires else { return };
         let (plays, korg, channel) = (wires.plays(from), wires.is_korg(from), wires.channel());
         if plays && let Some(touch) = Touch::from_midi(bytes, channel) {
             self.tell(Tell::Play(touch.play()));
         }
+        if korg {
+            self.write_down(bytes, time);
+        }
         // Notes of the KORG are its own; what it chooses and what it says about itself is shown.
         if korg && !matches!(bytes[0] & 0xF0, 0x80 | 0x90 | 0xA0 | 0xD0 | 0xE0) {
             (self.say)(json!({"is": "korg", "bytes": bytes}));
         }
+    }
+
+    /// What the KORG plays while its sound is recorded, at the place where it is heard in the recording.
+    fn write_down(&mut self, bytes: &[u8], time: u64) {
+        let whole = bytes.len() == if matches!(bytes[0] & 0xF0, 0xC0 | 0xD0) { 2 } else { 3 };
+        if !(0x80..0xF0).contains(&bytes[0]) || !whole {
+            return;
+        }
+        self.begin_notes();
+        let rate = self.device.as_ref().map_or(0.0, |device| device.wish.rate as f64);
+        let began = self.starts().map(|starts| starts[0]);
+        let roll = self.recording.as_ref().and_then(|recording| recording.rolls.iter().find(|roll| roll.begun));
+        if let (Some(roll), Some(began)) = (roll, began) {
+            let frame = ((time as f64 - began) * rate / 1e9).round() as i64 - roll.first.load(Acquire) as i64;
+            if let (Ok(frame), Some(notes)) = (u64::try_from(frame), &roll.notes) {
+                let _ = notes.send((frame, Said::Message(bytes.into())));
+            }
+        }
+        // Its sounds, its volumes and its pedals hold until it says something else.
+        match bytes[0] & 0xF0 {
+            0xB0 if bytes[1] < 120 => drop(self.korg.insert((bytes[0], bytes[1]), bytes.into())),
+            0xC0..=0xE0 => drop(self.korg.insert((bytes[0], 0), bytes.into())),
+            _ => {}
+        }
+    }
+
+    /// As soon as the recording of a KORG has begun, it is written down how the KORG was set.
+    fn begin_notes(&mut self) {
+        for roll in self.recording.iter_mut().flat_map(|recording| &mut recording.rolls).filter(|roll| !roll.own && !roll.begun && roll.first.load(Acquire) != u64::MAX) {
+            roll.begun = true;
+            for bytes in self.korg.values() {
+                let _ = roll.notes.as_ref().map(|notes| notes.send((0, Said::Message(bytes.clone()))));
+            }
+        }
+    }
+
+    /// While the keys are recorded, it is written down when they are set anew.
+    fn mark(&mut self) {
+        let voice = self.keys.voice(self.named.clone());
+        let Some(roll) = self.recording.iter_mut().flat_map(|recording| &mut recording.rolls).find(|roll| roll.own) else { return };
+        if roll.voices.last() == Some(&voice) || roll.voices.len() > u16::MAX as usize {
+            return;
+        }
+        let _ = roll.notes.as_ref().map(|notes| notes.send((0, Said::Voice(voice.clone()))));
+        roll.voices.push(voice);
+        let number = (roll.voices.len() - 1) as u16;
+        self.tell(Tell::Mark(number));
     }
 
     pub fn ask(&mut self, ask: Ask) {
@@ -1384,6 +1543,7 @@ impl Engine {
                     self.tell(tell);
                 }
                 self.keys = keys;
+                self.mark();
                 Ok(())
             }
             Ask::Own { keys, kit } => {
@@ -1506,13 +1666,22 @@ impl Engine {
         own.asked = asked.clone();
         let Some(asked) = asked else {
             own.ready = None;
-            return self.tell(Tell::Play(chosen(slot, None)));
+            self.tell(Tell::Play(chosen(slot, None)));
+            return self.name(slot, None);
         };
         let (number, known, ready) = (own.number, self.used.clone(), self.loads.0.clone());
         std::thread::spawn(move || {
             let (loaded, missing) = Loaded::new(&asked, &known);
             let _ = ready.send(Ready { slot, number, loaded, missing });
         });
+    }
+
+    /// The keys play another instrument from now on.
+    fn name(&mut self, slot: usize, own: Option<String>) {
+        if slot == 0 {
+            self.named = own;
+            self.mark();
+        }
     }
 
     fn loaded(&mut self) {
@@ -1524,6 +1693,7 @@ impl Engine {
             self.used.push(loaded.clone());
             (self.own[slot].ready, self.own[slot].loading) = (Some(loaded.clone()), false);
             self.tell(Tell::Play(chosen(slot, Some(loaded))));
+            self.name(slot, self.keys.own.clone());
             if missing > 0 {
                 (self.say)(json!({"is": "sounds_missing", "count": missing}));
             }
@@ -1764,6 +1934,13 @@ impl Engine {
     /// By how much the frames of the input are ahead of those of the output that were in the air together, by the
     /// card's own clock. Both are counted from the card's first call.
     fn shift(&mut self) -> Option<i64> {
+        let starts = self.starts()?;
+        let device = self.device.as_ref()?;
+        Some(((starts[1] - starts[0]) * device.wish.rate as f64 / 1e9).round() as i64 + device.extra)
+    }
+
+    /// When the first frame of the input was at the microphone, and that of the output at the headphones.
+    fn starts(&mut self) -> Option<[f64; 2]> {
         let device = self.device.as_mut()?;
         let rate = device.wish.rate as f64;
         let mut starts = [0.0; 2];
@@ -1782,7 +1959,7 @@ impl Engine {
             offsets.sort_by(f64::total_cmp);
             starts[side] = offsets[offsets.len() / 2];
         }
-        Some(((starts[1] - starts[0]) * rate / 1e9).round() as i64 + device.extra)
+        Some(starts)
     }
 
     /// How long a voice takes from the microphone through the studio to the headphones, in milliseconds.
@@ -1832,7 +2009,12 @@ impl Engine {
         for which in [false, true] {
             let chosen: Vec<usize> = (0..reels.len()).filter(|index| own(&reels[*index]) == which).collect();
             if !chosen.is_empty() {
-                let (roll, catch) = roll(&reels, chosen, which, rate, faster.ceil().min(4.0) as usize)?;
+                let (mut roll, catch) = roll(&reels, chosen, which, rate, faster.ceil().min(4.0) as usize, &self.song)?;
+                if let (true, Some(notes)) = (which, &roll.notes) {
+                    let voice = self.keys.voice(self.named.clone());
+                    let _ = notes.send((0, Said::Voice(voice.clone())));
+                    roll.voices.push(voice);
+                }
                 rolls.push(roll);
                 catches.push(catch);
             }
@@ -1910,6 +2092,7 @@ impl Engine {
 
     /// As soon as all sides run, it is known where in the song the recording begins.
     fn rolling(&mut self) {
+        self.begin_notes();
         let Some(recording) = &mut self.recording else { return };
         let began = recording.began.load(Acquire);
         if recording.told || began == u64::MAX || recording.rolls.iter().any(|roll| roll.first.load(Acquire) == u64::MAX) {
@@ -2042,6 +2225,11 @@ impl Engine {
                 wires.follow(ticks);
             }
             if let Some(event) = wires.tick() {
+                if event["korg"][0] != true {
+                    // Its plug came out, and nobody hears any more when its keys are let go.
+                    self.korg.clear();
+                    (0..16).for_each(|channel| self.write_down(&[0xB0 | channel, 123, 0], card::now()));
+                }
                 (self.say)(event);
             }
         }
@@ -2103,7 +2291,7 @@ const PARTS: [Part; 8] = [Part::Intro, Part::One, Part::Two, Part::Three, Part::
 /// Makes the files of a recording, and starts the thread that writes them. Half a minute of sound may wait in memory for a
 /// disk that stands still, and less, but never under ten seconds, when that is more than a quarter of a gigabyte.
 /// faster: how much faster than time a test card is.
-fn roll(reels: &[Reel], chosen: Vec<usize>, own: bool, rate: u32, faster: usize) -> Result<(Roll, Box<Catch>), &'static str> {
+fn roll(reels: &[Reel], chosen: Vec<usize>, own: bool, rate: u32, faster: usize, song: &Song) -> Result<(Roll, Box<Catch>), &'static str> {
     let mut inputs: Vec<u16> = chosen.iter().flat_map(|index| reels[*index].inputs.clone()).collect();
     inputs.sort();
     inputs.dedup();
@@ -2118,10 +2306,17 @@ fn roll(reels: &[Reel], chosen: Vec<usize>, own: bool, rate: u32, faster: usize)
     let (ring, consumer) = RingBuffer::new(room * width);
     let (gaps, gaps_out) = RingBuffer::new(1024);
     let trouble = Arc::new(AtomicBool::new(false));
-    let catch = Box::new(Catch::new(inputs, ring, gaps));
+    let mut catch = Box::new(Catch::new(inputs, ring, gaps));
+    // The band has no notes of its own: it plays a rhythm, which has them.
+    let written = |reel: &&Reel| if own { reel.inputs[0] == OWN } else { reel.notes };
+    let papers: Vec<Paper> = chosen.iter().map(|index| &reels[*index]).filter(written).map(|reel| Paper::new(Path::new(&reel.path), rate, song.tempo, song.beats)).collect();
+    let wanted = !papers.is_empty();
+    let (sheets, pressed, notes) = Notes::new(papers);
+    let notes = wanted.then_some(notes);
+    catch.keys = (own && wanted).then_some(pressed);
     let told = trouble.clone();
-    let writer = std::thread::spawn(move || write_behind(consumer, gaps_out, writers, width, told));
-    Ok((Roll { own, reels: chosen, first: catch.first.clone(), taken: catch.taken.clone(), slow: catch.slow.clone(), writer, trouble, shift: 0, ahead: 0 }, catch))
+    let writer = std::thread::spawn(move || write_behind(consumer, gaps_out, writers, sheets, width, told));
+    Ok((Roll { own, reels: chosen, first: catch.first.clone(), taken: catch.taken.clone(), slow: catch.slow.clone(), writer, trouble, shift: 0, ahead: 0, notes, voices: vec![], begun: false }, catch))
 }
 
 /// Leaves a part of a track silent, for playing only.
@@ -2162,8 +2357,8 @@ pub fn main() {
         let _ = sender.send(Order::End);
     });
     std::thread::spawn(move || {
-        for (from, bytes) in notes {
-            if from_midi.send(Order::Midi(from, bytes)).is_err() {
+        for (from, bytes, time) in notes {
+            if from_midi.send(Order::Midi(from, bytes, time)).is_err() {
                 return;
             }
         }
@@ -2184,7 +2379,7 @@ pub fn main() {
                 Ok(ask) => engine.ask(ask),
                 Err(_) => (engine.say)(json!({"is": "refused", "error": "internal"})),
             },
-            Ok(Order::Midi(from, bytes)) => engine.midi(&from, &bytes),
+            Ok(Order::Midi(from, bytes, time)) => engine.midi(&from, &bytes, time),
             Ok(Order::End) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
@@ -2201,7 +2396,7 @@ pub fn main() {
 
 enum Order {
     Line(String),
-    Midi(String, Vec<u8>),
+    Midi(String, Vec<u8>, u64), // from which device, what, and when
     End,
 }
 
@@ -2329,7 +2524,7 @@ mod tests {
             let (line, sound) = bench.music(rate, 4);
             let master = Master { limit, ..Master::default() };
             bench.engine.ask(Ask::Song(Song { tracks: vec![line], master, ..Song::default() }));
-            let reels = vec![Reel { track: 7, path: bench.path("take.wav"), inputs: vec![0] }];
+            let reels = vec![Reel { track: 7, path: bench.path("take.wav"), inputs: vec![0], notes: false }];
             let from = -(rate as i64) / 2;
             bench.engine.ask(Ask::Play { from, counted: -1_000_000_000, around: None, until: None, reels });
             let ahead = bench.until("rolling", 3.0)["ahead"][0].as_i64().unwrap();
@@ -2358,7 +2553,7 @@ mod tests {
             let mut bench = Bench::new(&format!("thrown{buffer}"), 1.0, 48000, buffer);
             let (line, sound) = bench.music(48000, 5);
             bench.engine.ask(Ask::Song(Song { tracks: vec![line], master: Master { limit: false, ..Master::default() }, ..Song::default() }));
-            let reels = vec![Reel { track: 7, path: bench.path("take.wav"), inputs: vec![0] }];
+            let reels = vec![Reel { track: 7, path: bench.path("take.wav"), inputs: vec![0], notes: false }];
             bench.engine.ask(Ask::Play { from: 0, counted: -1_000_000_000, around: None, until: None, reels });
             let ahead = bench.until("rolling", 3.0)["ahead"][0].as_i64().unwrap();
             for place in [48000, 72000, 74000] {
@@ -2382,7 +2577,7 @@ mod tests {
             let mut bench = Bench::new(&format!("loop{round}"), 2.0 * pace, 48000, 256);
             let (line, sound) = bench.music(48000, 4);
             bench.engine.ask(Ask::Song(Song { tracks: vec![line], ..Song::default() }));
-            let reels = vec![Reel { track: 5, path: bench.path("take.wav"), inputs: vec![0] }];
+            let reels = vec![Reel { track: 5, path: bench.path("take.wav"), inputs: vec![0], notes: false }];
             bench.engine.ask(Ask::Play { from: 0, counted: 0, around: Some((24000, 48000)), until: None, reels });
             let ahead = bench.until("rolling", 3.0)["ahead"][0].as_i64().unwrap();
             std::thread::sleep(Duration::from_millis(1300).div_f64(pace));
@@ -2419,7 +2614,7 @@ mod tests {
         let (line, _) = bench.music(48000, 4);
         let tracks = (0..8).map(|_| line.clone()).collect();
         bench.engine.ask(Ask::Song(Song { tracks, ..Song::default() }));
-        let reels = (0..8).map(|index| Reel { track: index, path: bench.path(&format!("take{index}.wav")), inputs: vec![if index == 0 { 1 } else { index as u16 }] }).collect();
+        let reels = (0..8).map(|index| Reel { track: index, path: bench.path(&format!("take{index}.wav")), inputs: vec![if index == 0 { 1 } else { index as u16 }], notes: false }).collect();
         bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels });
         let frames = minutes * 60 * 48000;
         bench.run_to(frames as i64);
@@ -2446,7 +2641,7 @@ mod tests {
     #[test]
     fn a_card_that_is_unplugged_leaves_a_whole_recording_and_is_found_again() {
         let mut bench = Bench::new("unplug", 4.0, 48000, 256);
-        let reels = vec![Reel { track: 0, path: bench.path("take.wav"), inputs: vec![1] }];
+        let reels = vec![Reel { track: 0, path: bench.path("take.wav"), inputs: vec![1], notes: false }];
         bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels });
         bench.run_to(96000);
         bench.engine.ask(Ask::Unplug);
@@ -2454,7 +2649,7 @@ mod tests {
         count(&bench.path("take.wav"), 90000);
         bench.until("lost", 1.0);
         bench.until("opened", 5.0); // by itself
-        let reels = vec![Reel { track: 0, path: bench.path("again.wav"), inputs: vec![1] }];
+        let reels = vec![Reel { track: 0, path: bench.path("again.wav"), inputs: vec![1], notes: false }];
         bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: Some(48000), reels });
         assert_eq!(bench.until("recorded", 5.0)["error"], Value::Null); // it stops by itself too
         count(&bench.path("again.wav"), 48000);
@@ -2494,7 +2689,7 @@ mod tests {
             ring.push(sample as f32 / 8192.0).unwrap();
         }
         drop((ring, gaps));
-        let written = write_behind(consumer, gaps_out, vec![(writer, path.clone(), vec![0])], 1, Default::default());
+        let written = write_behind(consumer, gaps_out, vec![(writer, path.clone(), vec![0])], Notes::new(vec![]).0, 1, Default::default());
         assert_eq!((written.frames, written.error), (6500, None));
         let samples = whole(path.to_str().unwrap());
         assert_eq!((samples[999], samples[1000], samples[5999], samples[6000]), (999.0 / 8192.0, 0.0, 0.0, 6000.0 / 8192.0));
@@ -2528,6 +2723,25 @@ mod tests {
         assert_eq!((missing.pop(), slow.load(Relaxed)), (Ok((9600, 5 * 480)), 5 * 480));
     }
 
+    /// Its place is counted in the file, where silence stands for what the card lost, and so is the end of the recording.
+    #[test]
+    fn a_note_after_a_gap_stays_with_its_sound() {
+        let ((ring, _disk), (gaps, mut missing), (keys, mut pressed)) = (RingBuffer::new(1 << 10), RingBuffer::new(8), RingBuffer::new(8));
+        let mut catch = Catch { keys: Some(keys), ..Catch::new(vec![0], ring, gaps) };
+        let sounds = |catch: &mut Catch| catch.push(100, [0.5; 100].into_iter());
+        sounds(&mut catch);
+        catch.note([0x90, 60, 100]);
+        for lost in [5000, 300] {
+            catch.pending += lost;
+            catch.note([0x80, 60, 64]);
+            sounds(&mut catch);
+            catch.note([0x90, 60, 100]);
+        }
+        assert_eq!(std::iter::from_fn(|| missing.pop().ok()).collect::<Vec<_>>(), [(100, 5000), (200, 300)]);
+        assert_eq!(std::iter::from_fn(|| pressed.pop().ok()).map(|(place, _)| place).collect::<Vec<_>>(), [100, 5100, 5200, 5500, 5600]);
+        assert_eq!(catch.taken.load(Acquire), 5600);
+    }
+
     /// Every tick for the KORG is due when its place in the song is heard: from the beginning, in a loop and after a jump.
     #[test]
     fn the_korg_ticks_when_the_beat_is_heard() {
@@ -2547,7 +2761,7 @@ mod tests {
         };
         // At 125 beats a minute a tick has 960 frames. A recording knows at which frame of the card it began.
         let path = bench.path("take");
-        bench.engine.play(-9600, 0, None, None, vec![Reel { track: 0, inputs: vec![0], path }]).unwrap();
+        bench.engine.play(-9600, 0, None, None, vec![Reel { track: 0, inputs: vec![0], path, notes: false }]).unwrap();
         let (began, delay) = (bench.engine.recording.as_ref().unwrap().began.clone(), Mixer::new(48000, &[], Master::default(), 125.0).delay() as u64);
         let first = taken(&mut bench, 96000);
         let stamp = *bench.engine.device.as_ref().unwrap().recent[1].back().unwrap();
@@ -2649,7 +2863,7 @@ mod tests {
             assert!(bench.engine.own.iter().all(|own| !own.loading));
         };
         ready(&mut bench);
-        let reel = || vec![Reel { track: 0, path: bench.path("keys.wav"), inputs: vec![OWN] }];
+        let reel = || vec![Reel { track: 0, path: bench.path("keys.wav"), inputs: vec![OWN], notes: false }];
         let reels = reel();
         bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels });
         bench.engine.ask(Ask::Touch { touch: Touch::On { key: 69, strength: 1.0 } });
@@ -2686,7 +2900,7 @@ mod tests {
         }
         // Creating is refused already, because nothing at all fits.
         let mut bench = Bench::new("full", 4.0, 48000, 256);
-        let reels = vec![Reel { track: 0, path: "/dev/full".into(), inputs: vec![1] }];
+        let reels = vec![Reel { track: 0, path: "/dev/full".into(), inputs: vec![1], notes: false }];
         bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels });
         assert_eq!(bench.until("refused", 2.0)["error"], "disk");
     }
@@ -2720,9 +2934,9 @@ mod tests {
             let tracks = vec![Line { inputs: vec![OWN + 2, OWN + 3], monitor: true, ..Line::default() }, Line::default()];
             bench.engine.ask(Ask::Song(Song { tracks, tempo: 100.0, master: Master { limit, ..Master::default() }, ..Song::default() }));
             let reels = vec![
-                Reel { track: 0, path: bench.path("band.wav"), inputs: vec![OWN + 2, OWN + 3] },
-                Reel { track: 1, path: bench.path("heard.wav"), inputs: vec![0] },
-                Reel { track: 2, path: bench.path("keys.wav"), inputs: vec![OWN, OWN + 1] },
+                Reel { track: 0, path: bench.path("band.wav"), inputs: vec![OWN + 2, OWN + 3], notes: false },
+                Reel { track: 1, path: bench.path("heard.wav"), inputs: vec![0], notes: false },
+                Reel { track: 2, path: bench.path("keys.wav"), inputs: vec![OWN, OWN + 1], notes: false },
             ];
             bench.engine.ask(Ask::Play { from: -24000, counted: 0, around: None, until: None, reels });
             let rolling = bench.until("rolling", 3.0);
@@ -2746,6 +2960,107 @@ mod tests {
         }
     }
 
+    /// What a MIDI file beside a recording says. At 100 a step of it is 30 frames of 48000.
+    fn notes(path: &str) -> crate::smf::Midi {
+        crate::smf::read(&std::fs::read(crate::played::beside(Path::new(path))).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn what_the_keys_play_is_written_down_where_it_is_heard() {
+        let mut bench = Bench::new("notes", 2.0, 48000, 256);
+        bench.engine.ask(Ask::Song(Song { tracks: vec![Line::default(); 2], tempo: 100.0, beats: 3, ..Song::default() }));
+        // A plucked string, a whole tone higher, and one key a quarter of a tone lower.
+        let mut keys = Keys { sound: 1, transpose: 2, tuning: std::array::from_fn(|key| if key == 4 { -50.0 } else { 0.0 }), ..Keys::default() };
+        bench.engine.ask(Ask::Keys(keys.clone()));
+        bench.engine.ask(Ask::Touch { touch: Touch::Bend { cents: -100.0 } });
+        let (sound, band) = (bench.path("keys.wav"), bench.path("band.wav"));
+        let reels = vec![
+            Reel { track: 0, path: sound.clone(), inputs: vec![OWN, OWN + 1], notes: false },
+            Reel { track: 1, path: band.clone(), inputs: vec![OWN + 2, OWN + 3], notes: true },
+        ];
+        bench.engine.ask(Ask::Play { from: -24000, counted: 0, around: None, until: None, reels });
+        bench.until("rolling", 3.0);
+        for (place, key) in [(10_000, 60), (40_000, 64), (70_000, 67)] {
+            bench.run_to(place);
+            bench.engine.ask(Ask::Touch { touch: Touch::On { key, strength: 1.0 } });
+            if key == 64 {
+                keys.sound = 10;
+                bench.engine.ask(Ask::Keys(keys.clone()));
+                bench.engine.ask(Ask::Keys(Keys { band_volume: -9.0, ..keys.clone() })); // nothing that is heard in the keys
+            }
+            bench.run_to(place + 15_000);
+            if key != 67 {
+                bench.engine.ask(Ask::Touch { touch: Touch::Off { key } });
+            }
+        }
+        // It is on the disk already, in case the power goes out.
+        std::thread::sleep(Duration::from_millis(1200));
+        assert_eq!(notes(&sound).notes.len(), 3);
+        bench.engine.ask(Ask::Stop);
+        assert_eq!(bench.until("recorded", 3.0)["error"], Value::Null);
+        let (midi, sound) = (notes(&sound), whole(&sound));
+        assert!(!crate::played::beside(Path::new(&band)).exists());
+        assert_eq!((midi.division, midi.meter, midi.tempo), (960, Some((3, 4)), Some(100.0)));
+        assert_eq!(midi.notes.iter().map(|note| (note.channel, note.key, note.strength)).collect::<Vec<_>>(), [(1, 62, 127), (1, 66, 127), (1, 69, 127)]);
+        assert_eq!(midi.rest.iter().filter(|(_, bytes)| bytes[0] != 0xC0).collect::<Vec<_>>(), [&(0, vec![0xE0, 0, 32])]);
+        // Every one of them begins in the sound where it does in the file, to one step.
+        for note in &midi.notes {
+            let place = note.at as usize * 30;
+            let strongest = |from: usize| sound[from..from + 60].iter().fold(0f32, |most, sample| most.max(sample.abs()));
+            assert!(strongest(place - 90) < 0.02 && strongest(place + 15) > 0.02, "{} {} {}", note.key, strongest(place - 90), strongest(place + 15));
+        }
+        assert!(midi.notes[..2].iter().all(|note| (15_000 / 30..15_000 / 30 + 200).contains(&note.length)), "{:?}", midi.notes);
+        assert_eq!((midi.notes[2].at + midi.notes[2].length, midi.end), (midi.end, (sound.len() as f64 / 30.0).round() as u32));
+        // How the keys were set, for those that sound and not for those that were pressed.
+        let voices: Vec<Voice> = midi.own.iter().map(|(_, own)| serde_json::from_slice(&own[8..]).unwrap()).collect();
+        assert_eq!(voices.iter().map(|voice| (voice.sound.as_str(), voice.tuning[6], voice.tuning[4])).collect::<Vec<_>>(), [("kanun", -50.0, 0.0), ("piano", -50.0, 0.0)]);
+        assert_eq!((midi.own[0].0, midi.own[1].0), (0, midi.notes[1].at));
+    }
+
+    #[test]
+    fn what_a_korg_plays_is_written_down_where_its_sound_is() {
+        let mut bench = Bench::new("korg", 1.0, 48000, 256);
+        bench.engine.ask(Ask::Song(Song { tracks: vec![Line::default(); 2], tempo: 100.0, ..Song::default() }));
+        let says = |bench: &mut Bench, bytes: &[u8]| {
+            let time = card::now();
+            bench.engine.write_down(bytes, time);
+            time
+        };
+        bench.until("now", 1.0);
+        // Before the recording: a sound with its bank, a volume that changes, and a note that is held.
+        for bytes in [&[0xB3, 0, 121][..], &[0xB3, 32, 5], &[0xC3, 40], &[0xB3, 7, 50], &[0xB3, 7, 90], &[0x93, 60, 100], &[0xF8], &[0xC3]] {
+            says(&mut bench, bytes);
+        }
+        let paths = [bench.path("korg.wav"), bench.path("voice.wav")];
+        let reels = vec![Reel { track: 0, path: paths[0].clone(), inputs: vec![2, 3], notes: true }, Reel { track: 1, path: paths[1].clone(), inputs: vec![0], notes: false }];
+        bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels });
+        bench.until("rolling", 3.0);
+        let mut times = vec![];
+        for (place, bytes) in [(5000, [0x83, 60, 64]), (10_000, [0x93, 62, 80]), (20_000, [0xE3, 0, 80]), (30_000, [0x83, 62, 0]), (40_000, [0x99, 36, 127])] {
+            bench.run_to(place);
+            times.push(says(&mut bench, &bytes));
+        }
+        bench.run_to(50_000);
+        let first = bench.engine.recording.as_ref().unwrap().rolls[0].first.load(Acquire) as f64;
+        let began = bench.engine.starts().unwrap()[0];
+        // The cable comes out, and a key was down.
+        for channel in 0..16 {
+            says(&mut bench, &[0xB0 | channel, 123, 0]);
+        }
+        bench.engine.ask(Ask::Stop);
+        assert_eq!(bench.until("recorded", 3.0)["error"], Value::Null);
+        assert!(!crate::played::beside(Path::new(&paths[1])).exists());
+        let midi = notes(&paths[0]);
+        assert_eq!(midi.rest.iter().take(4).map(|(at, bytes)| (*at, &bytes[..])).collect::<Vec<_>>(), [(0, &[0xB3, 0, 121][..]), (0, &[0xB3, 7, 90]), (0, &[0xB3, 32, 5]), (0, &[0xC3, 40])]);
+        assert_eq!(midi.notes.iter().map(|note| (note.channel, note.key, note.strength)).collect::<Vec<_>>(), [(4, 62, 80), (10, 36, 127)]);
+        let place = |time: u64| ((time as f64 - began) * 48e-6 - first) / 30.0;
+        let found = [midi.notes[0].at, midi.rest[4].0, midi.notes[0].at + midi.notes[0].length, midi.notes[1].at];
+        for (found, time) in found.iter().zip(&times[1..]) {
+            assert!((*found as f64 - place(*time)).abs() < 5.0, "{found} {}", place(*time));
+        }
+        assert!(midi.notes[1].length < 600, "{:?}", midi.notes[1]);
+    }
+
     #[test]
     fn the_singer_hears_an_own_mix_in_the_same_place() {
         for (limit, name) in [(true, "own-late"), (false, "own")] {
@@ -2756,7 +3071,7 @@ mod tests {
             let alone = Line { cue: Some(-60.0), strip: Strip { solo: true, ..Strip::default() }, ..Line::default() };
             bench.engine.ask(Ask::Phones(Phones { output: Some(2), only_click: true, talk: Some(2), ..Phones::default() }));
             bench.engine.ask(Ask::Song(Song { tracks: vec![music, alone], master: Master { limit, ..Master::default() }, ..Song::default() }));
-            let reels = [0, 7].map(|input| Reel { track: 7, path: bench.path(&format!("{input}.wav")), inputs: vec![input] }).to_vec();
+            let reels = [0, 7].map(|input| Reel { track: 7, path: bench.path(&format!("{input}.wav")), inputs: vec![input], notes: false }).to_vec();
             bench.engine.ask(Ask::Play { from: -48000, counted: 0, around: None, until: None, reels });
             let ahead = bench.until("rolling", 3.0)["ahead"][1].as_i64().unwrap();
             bench.run_to(60000);
@@ -2793,7 +3108,7 @@ mod tests {
     fn without_outputs_for_the_singer_the_desk_speaks_through_the_mix() {
         let mut bench = Bench::new("through", 2.0, 48000, 256);
         bench.engine.ask(Ask::Phones(Phones { talk: Some(2), talk_volume: -6.0, ..Phones::default() }));
-        bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels: vec![Reel { track: 7, path: bench.path("0.wav"), inputs: vec![0] }] });
+        bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels: vec![Reel { track: 7, path: bench.path("0.wav"), inputs: vec![0], notes: false }] });
         bench.until("rolling", 3.0);
         bench.engine.ask(Ask::Talk { on: true });
         bench.run_to(48000);
@@ -2849,7 +3164,7 @@ mod tests {
                 let song = Song { tracks: tracks.into_iter().map(strip).collect(), master, plugs: vec![shelf.set(4, &[(GAIN, -30.0), (DELAY, 500.0)])], states: shelf.0.clone(), ..Song::default() };
                 bench.engine.ask(Ask::Song(song));
                 bench.fitted(3);
-                let reels = vec![Reel { track: 7, path: bench.path("take.wav"), inputs: vec![0] }, Reel { track: 8, path: bench.path("count.wav"), inputs: vec![1] }];
+                let reels = vec![Reel { track: 7, path: bench.path("take.wav"), inputs: vec![0], notes: false }, Reel { track: 8, path: bench.path("count.wav"), inputs: vec![1], notes: false }];
                 bench.engine.ask(Ask::Play { from: -24000, counted: -1_000_000_000, around: None, until: None, reels });
                 let ahead = bench.until("rolling", 3.0)["ahead"][0].as_i64().unwrap();
                 bench.run_to(96000);
@@ -2962,7 +3277,7 @@ mod tests {
                 let waited = last.unwrap() - first.unwrap() - 105_000;
                 assert!((1500..1500 + 1024 + 600).contains(&waited), "{waited}");
 
-                let reels = vec![Reel { track: 7, path: bench.path("take.wav"), inputs: vec![0] }, Reel { track: 8, path: bench.path("count.wav"), inputs: vec![1] }];
+                let reels = vec![Reel { track: 7, path: bench.path("take.wav"), inputs: vec![0], notes: false }, Reel { track: 8, path: bench.path("count.wav"), inputs: vec![1], notes: false }];
                 bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels });
                 let ahead = bench.until("rolling", 3.0)["ahead"][0].as_i64().unwrap();
                 bench.run_to(48000);
@@ -3006,7 +3321,7 @@ mod tests {
                 bench.fitted(2);
                 let after = bench.latency();
                 assert!((after - before - (512.0 + 48.0) / 48.0).abs() < 0.1, "{before} {after}");
-                let reels = vec![Reel { track: 0, path: bench.path("voice.wav"), inputs: vec![2] }, Reel { track: 1, path: bench.path("heard.wav"), inputs: vec![0] }];
+                let reels = vec![Reel { track: 0, path: bench.path("voice.wav"), inputs: vec![2], notes: false }, Reel { track: 1, path: bench.path("heard.wav"), inputs: vec![0], notes: false }];
                 bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels });
                 bench.run_to(48000);
                 bench.engine.ask(Ask::Stop);

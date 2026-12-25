@@ -388,7 +388,7 @@ mod tests {
             writer.write(&(0..72000).map(sound).collect::<Vec<_>>()).unwrap();
             writer.finish().unwrap();
             let track = |id: u32| Track {
-                takes: vec![Take { id: 10, file: "tone.wav".into(), from: 0, length: 72000, at: 0, created: 0, tuned: None }],
+                takes: vec![Take { id: 10, file: "tone.wav".into(), from: 0, length: 72000, at: 0, created: 0, tuned: None, played: None }],
                 clips: vec![Clip { id: 11, take: 10, at: 0, from: 0, length: 72000, fade_in: 0, fade_out: 0 }],
                 ..Track::new(id, format!("Track {id}"))
             };

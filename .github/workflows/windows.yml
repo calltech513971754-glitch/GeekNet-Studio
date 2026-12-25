@@ -3,7 +3,7 @@ name: Windows
 on:
   push:
     branches: [claude/project-thread-98ux75]
-    paths: [".github/windows/**", ".github/workflows/windows.yml"]
+    paths: [".github/workflows/windows.yml"]
 
 permissions:
   contents: read
@@ -24,8 +24,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: git apply .github/windows/changes.diff && git status --short
-        working-directory: .
       # A sound card of software, of which only the list of its files is signed anew, or Windows would ask a person.
       - name: A sound card
         continue-on-error: true
@@ -47,7 +45,15 @@ jobs:
           Get-PnpDevice -Class MEDIA, AudioEndpoint -ErrorAction SilentlyContinue | Format-Table Status, Problem, FriendlyName, InstanceId
       - run: rustup update stable --no-self-update && cargo build --release --locked && ls -l target/release/geeknet-recording.exe
       - run: echo "PROGRAM=$(cygpath -w "$PWD/target/release/geeknet-recording.exe")" >> "$GITHUB_ENV"
+      - name: The whole program
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        run: python -B -m unittest discover -s tests 2>&1 | grep -v ResourceWarning | tail -200; exit "${PIPESTATUS[0]}"
       - name: With a sound card
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: python -B tests/windows.py "$PROGRAM"
+      - name: Every page
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: python -B tests/pages.py chrome "$RUNNER_TEMP/pages"
