@@ -111,7 +111,7 @@ impl Name {
 }
 
 /// The time as the clock on the wall of the studio shows it, for names that people read.
-fn clock(time: u64) -> [i64; 6] {
+pub fn clock(time: u64) -> [i64; 6] {
     #[cfg(unix)]
     {
         // SAFETY: both point to values of this function, and a tm of zeroes is a valid one.

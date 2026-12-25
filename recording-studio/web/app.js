@@ -177,6 +177,12 @@ function dialog(title, content, buttons = [], className = "") {
       buttons.length > 0 && h("div", { className: "actions" }, buttons)));
   document.body.append(box);
   box.showModal();
+  // One can write at once. Only on a tablet its keyboard would come up over the page, so it waits for a finger.
+  if (!matchMedia("(pointer: coarse)").matches) {
+    const first = box.querySelector("form :is(input, select, textarea):not([hidden])");
+    first?.focus();
+    first?.select?.();
+  }
   return box;
 }
 
@@ -186,7 +192,7 @@ function stayInSight({ height, offsetTop, scale } = visualViewport) {
   for (const [name, value] of [["--above", offsetTop], ["--below", all - height - offsetTop]]) document.documentElement.style.setProperty(name, `${covered ? Math.max(0, Math.round(value)) : 0}px`);
   if (covered && document.activeElement?.closest("dialog")) document.activeElement.scrollIntoView({ block: "nearest" });
 }
-for (const event of ["resize", "scroll"]) window.visualViewport?.addEventListener(event, () => stayInSight());
+for (const event of ["resize", "scroll"]) globalThis.visualViewport?.addEventListener(event, () => stayInSight());
 
 /** The button says again what will happen. */
 function confirmed(title, text, label, action) {
@@ -810,10 +816,10 @@ function activitySettings() {
     part("div", "list scroll-x", () => settingsData.activity, () => h("table", { className: "data" },
       h("thead", {}, h("tr", {}, ["when", "user", "what", "address"].map((name) => h("th", { scope: "col" }, t(`activity_${name}`))))),
       h("tbody", {}, (settingsData.activity ?? []).map((row) => h("tr", {}, h("td", {}, date(row.time)), h("td", {}, ltr(row.user || "—")),
-        h("td", {}, t(`did_${row.what}`), row.more !== null && row.what !== "signed_in" && [" · ", h("bdi", {}, row.what === "sign_in_failed" ? problem(row.more) : String(row.more))]), h("td", {}, ltr(row.address)))))))];
+        h("td", {}, t(`did_${row.what}`), row.more !== null && row.what !== "signed_in" && [" · ", h("bdi", {}, row.what === "sign_in_failed" ? problem(row.more) : String(row.more))]), h("td", {}, ["127.0.0.1", "::1"].includes(row.address) ? t("activity_here") : ltr(row.address)))))))];
 }
 
-const aboutSettings = () => [h("h2", {}, t("settings_about")), h("div", { className: "card" }, h("p", {}, "GeekNet Recording Studio ", ltr(me.version)), h("p", {}, t("about_local")), h("p", {}, t("about_korg")), h("p", {}, t("about_vst")), h("p", { className: "muted" }, t("about_sounds")),
+const aboutSettings = () => [h("h2", {}, t("settings_about")), h("div", { className: "card" }, h("p", {}, ltr(`GeekNet Recording Studio ${me.version}`)), h("p", {}, t("about_local")), h("p", {}, t("about_korg")), h("p", {}, t("about_vst")), h("p", { className: "muted" }, t("about_sounds")),
   h("p", { className: "muted" }, t("about_others")), h("div", { className: "actions" }, h("a", { className: "button", href: "/licenses.txt", target: "_blank", rel: "noopener noreferrer" }, icon("link"), t("about_licenses"))))];
 
 // ---------------------------------------------------------------- the guide

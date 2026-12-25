@@ -512,7 +512,7 @@ class Song(unittest.TestCase):
             name = self.export(format=kind)[0]
             data = self.file(name)
             self.assertTrue(data.startswith(first) if first else data[:3] == b"ID3" or data[0] == 0xFF, kind)
-            self.assertNotRegex(name, r"[/:]")
+            self.assertRegex(name, rf"^שיר מיקס 1 - {time.strftime('%Y-%m-%d')} \d\d\.\d\d\.\d\d\.{kind}$")
             status, headers, part = self.client.send("GET", "/api/exports/" + __import__("urllib.parse").parse.quote(name), headers={"Range": "bytes=10-19"})
             self.assertEqual((status, part, headers["Content-Range"]), (206, data[10:20], f"bytes 10-19/{len(data)}"))
             if kind == "mp3":

@@ -67,11 +67,17 @@ function korgConnection() {
 
 // ---------------------------------------------------------------- backups
 
-function korgSets() {
+/** The buttons that bring a backup here, for those who may. */
+function addSets() {
+  if (!is("engineer")) return null;
   const folder = h("input", { type: "file", webkitdirectory: true, multiple: true, hidden: true, onchange: () => { const files = [...folder.files]; folder.value = ""; bringSets(files); } });
   const zip = h("input", { type: "file", accept: ".zip", hidden: true, onchange: () => { const [file] = zip.files; zip.value = ""; if (file) bringZip(file); } });
+  return [button(t("set_add_folder"), () => folder.click(), "main", { symbol: "upload" }), button(t("set_add_zip"), () => zip.click(), "", { symbol: "upload" }), folder, zip];
+}
+
+function korgSets() {
   const may = is("engineer");
-  return [h("div", { className: "toolbar" }, h("h2", {}, t("korg_sets")), may && [button(t("set_add_folder"), () => folder.click(), "main", { symbol: "upload" }), button(t("set_add_zip"), () => zip.click(), "", { symbol: "upload" })], folder, zip),
+  return [h("div", { className: "toolbar" }, h("h2", {}, t("korg_sets")), addSets()),
     h("p", {}, t("sets_help")),
     part("div", "part", () => [korg?.sets, setOpen, setsAbout[setOpen], compared, me.role], () => {
       if (!korg) return h("p", { className: "empty" }, t("loading"));
@@ -163,7 +169,7 @@ function korgBuild() {
   const body = () => ({ name: plan.name, model: plan.model, base: plan.base || null, pieces: plan.pieces.map(({ set, path, to }) => ({ set, path, to })) });
   return [h("h2", {}, t("korg_build")), h("p", {}, t("build_help")), part("div", "part", () => [korg?.sets.map((set) => [set.id, set.name]), plan, setsAbout, planned, me.role], () => {
     if (!korg) return h("p", { className: "empty" }, t("loading"));
-    if (!korg.sets.length) return h("p", { className: "empty" }, t("no_sets"));
+    if (!korg.sets.length) return [h("p", { className: "empty" }, t("no_sets")), h("div", { className: "actions" }, addSets())];
     const from = plan.source ?? korg.sets[0].id;
     if (!setsAbout[from]) ask(`korg/${from}`).then((about) => { setsAbout = { ...setsAbout, [from]: about }; refresh(); }).catch((error) => toast(error.message));
     const chosenFile = (file) => plan.pieces.find((piece) => piece.set === from && piece.path === file.path);
@@ -252,8 +258,11 @@ const korgSeconds = (frames) => (frames / 48000).toFixed(1);
 
 // ---------------------------------------------------------------- rhythms, models and links
 
+/** The meter and the tempo as the KORG will show them, by the rule of smf.rs: where a beat is an eighth, the tempo counts quarters. */
+const meterOf = ({ beats, steps, tempo }) => steps === 2 && beats > 4 ? `${beats}/8 · ${tempo / 2} BPM` : `${beats}/4 · ${tempo} BPM`;
+
 const korgRhythms = () => [h("h2", {}, t("korg_styles")), h("p", {}, t("korg_styles_help")),
-  part("ul", "list", () => [korgStyles.length, whole.styles], () => allStyles().map((style) => h("li", {}, h("div", { className: "what" }, h("b", {}, h("bdi", {}, styleName(style))), h("span", { className: "muted" }, ltr(`${style.beats} × ${style.steps} · ${style.tempo} BPM`))), is("musician") && button(t("rhythm_korg"), () => saveRhythm(style), "small", { symbol: "download" })))),
+  part("ul", "list", () => [korgStyles.length, whole.styles], () => allStyles().map((style) => h("li", {}, h("div", { className: "what" }, h("b", {}, h("bdi", {}, styleName(style))), h("span", { className: "muted" }, ltr(meterOf(style)))), is("musician") && button(t("rhythm_korg"), () => saveRhythm(style), "small", { symbol: "download" })))),
   h("h3", {}, t("korg_import_title")), h("ol", {}, t("korg_import_steps").split("\n").map((line) => h("li", {}, line))), h("p", { className: "muted" }, t("korg_import_models"))];
 
 const korgModels = () => [h("h2", {}, t("korg_models")), h("p", {}, t("korg_models_help")),

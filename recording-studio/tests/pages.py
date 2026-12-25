@@ -51,17 +51,22 @@ FAULTS = """() => {
       const [number, unit] = [match.index, match.index + match[0].length - match[1].length].map((at) => box(texts.currentNode, at));
       if (number.width && unit.width && Math.abs(number.top - unit.top) < 4 && number.left > unit.left) found.push(`turned round: ${match[0]}`);
     }
+    // The sign stands after its name, and a Hebrew prefix on the line of its English word.
+    for (texts.currentNode = place; texts.nextNode();) for (const match of texts.currentNode.data.matchAll(/[A-Za-z]®|[א-ת]-\u2060?[A-Za-z]/g)) {
+      const [first, last] = [match.index, match.index + match[0].length - 1].map((at) => box(texts.currentNode, at));
+      if (first.width && last.width && (match[0].endsWith("®") ? last.left < first.left : Math.abs(first.top - last.top) > 4)) found.push(`torn apart: ${texts.currentNode.data.slice(match.index, match.index + 12)}`);
+    }
   }
   for (const one of all("select option")) if (getComputedStyle(one.closest("select")).direction === "rtl" && /^[−-]?\\d.*[a-z]/i.test(one.textContent)) found.push(`turned round: ${one.textContent}`);
   for (const row of all(".toolbar, .actions, .transport, .head, .columns")) {
     const parts = [...row.children].map((one) => [one, one.getBoundingClientRect()]).filter(([, box]) => box.width && box.height);
     parts.forEach(([one, a], index) => { for (const [other, b] of parts.slice(index + 1)) if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2) found.push(`on each other: ${name(one)} and ${name(other)}`); });
   }
-  // A second is at the same place in the ruler, in every track and under the line that moves.
+  // A second is at the same place in the ruler, in every track, in the notes under them and under the line that moves.
   const ruler = document.querySelector(".ruler canvas")?.getBoundingClientRect(), lanes = document.querySelector(".lanes"), line = document.querySelector(".lanes .playhead:not([hidden])");
-  for (const lane of document.querySelectorAll(".lane canvas")) {
+  for (const lane of document.querySelectorAll(`.lane canvas${innerWidth > 760 ? ", .tune .notes canvas" : ""}`)) {
     const box = lane.getBoundingClientRect(), off = [box.left - ruler.left, box.right - ruler.right].map(Math.round);
-    if (off.some(Boolean)) found.push(`a track beside its ruler: ${off}`);
+    if (off.some(Boolean)) found.push(`${lane.closest(".lane") ? "a track" : "the notes"} beside the ruler: ${off}`);
   }
   if (lanes?.scrollWidth > lanes?.clientWidth) found.push(`the tracks move sideways by ${lanes.scrollWidth - lanes.clientWidth}`);
   if (line && document.querySelector(".clock").textContent.startsWith("00:00.000") && document.querySelector(".song .scroll input").value === "0" && Math.abs(line.getBoundingClientRect().left - ruler.left) > 1) found.push(`the line beside its place: ${line.getBoundingClientRect().left - ruler.left}`);

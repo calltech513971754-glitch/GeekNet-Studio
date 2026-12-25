@@ -2340,7 +2340,8 @@ pub fn export(studio: &Shared, stems: bool, format: String, peak: Option<f32>) -
             vec![None]
         };
         let (count, done, mut made) = (parts.len(), AtomicU32::new(0), vec![]);
-        let stamp = now();
+        let [year, month, day, hour, minute, second] = crate::copies::clock(now());
+        let stamp = format!("{year:04}-{month:02}-{day:02} {hour:02}.{minute:02}.{second:02}");
         let fitted = |plug: &Plug| shelf.fitted(plug, plug.state.as_ref().map(|name| folder.join(PLUGS).join(name)), 0);
         let mut work = || -> Result<(), Fault> {
             for part in &parts {

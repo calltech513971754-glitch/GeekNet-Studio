@@ -529,9 +529,7 @@ function drawVoice(context, voice, clip, { up, across, degrees, tall, height, wi
 function moveTuneLine() {
   const { canvas, line } = tunePanel;
   if (!canvas?.isConnected || !project()) return;
-  const x = (inSeconds(position()) - view.from) * view.scale;
-  line.hidden = x < 0 || x > canvas.clientWidth;
-  line.style.left = `${x}px`;
+  placeLine(line, canvas.clientWidth);
 }
 
 // ---------------------------------------------------------------- the hand

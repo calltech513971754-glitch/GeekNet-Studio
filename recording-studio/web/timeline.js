@@ -320,6 +320,13 @@ function drawClip(context, lane, source, clip, height, width) {
 }
 const handles = (clip, from, wide) => [from + Math.max(8, inSeconds(clip.fade_in) * view.scale), from + wide - Math.max(8, inSeconds(clip.fade_out) * view.scale)];
 
+/** Where the song is. The line never stands out over the edge, or what is under it could be moved sideways. */
+function placeLine(line, width) {
+  const x = (inSeconds(position()) - view.from) * view.scale;
+  line.hidden = x < 0 || x > width;
+  line.style.left = `${Math.min(Math.max(x - 1, 0), width - 2)}px`;
+}
+
 function movePlayhead() {
   if (!songArea.line?.isConnected || !project()) return;
   const width = songArea.ruler.clientWidth;
@@ -336,9 +343,7 @@ function movePlayhead() {
     }
   }
   if (!now.recording && rolled) { rolled = null; requestAnimationFrame(drawSong); }
-  const x = (inSeconds(position()) - view.from) * view.scale;
-  songArea.line.hidden = x < 0 || x > width;
-  songArea.line.style.left = `${Math.min(Math.max(x - 1, 0), width - 2)}px`;       // never over the edge, or the tracks could be moved sideways
+  placeLine(songArea.line, width);
   songArea.line.style.height = `${songArea.lanes.scrollHeight}px`;
   moveTuneLine();
 }
@@ -698,6 +703,9 @@ function masterPanel() {
 
 // ---------------------------------------------------------------- export
 
+/** Of "Song - 2026-12-25 10.28.22.wav" only the song. When it was made, and which kind it is, stand beside it. Before 0.4.3 it was a number. */
+const exportName = (file) => file.replace(/ - (\d{4}-\d\d-\d\d \d\d\.\d\d\.\d\d|\d{10})\.\w+$/, "");
+
 async function exportDialog() {
   const list = h("div", { className: "part" }), state = h("div", { className: "part" });
   const box = dialog(t("export"), [
@@ -711,8 +719,8 @@ async function exportDialog() {
     const { exports } = await ask("exports");
     list.replaceChildren(exports.length ? h("ul", { className: "list" }, exports.map((item) => {
       const address = `/api/exports/${encodeURIComponent(item.file)}`;
-      return h("li", {}, h("div", { className: "what" }, h("b", {}, h("bdi", {}, item.file)), h("span", { className: "muted" }, ltr(size(item.size)), " · ", date(item.time))),
-        h("audio", { controls: true, preload: "none", src: address }), h("a", { className: "button small", href: address, download: item.file }, icon("download"), t("download")),
+      return h("li", {}, h("div", { className: "what" }, h("b", {}, h("bdi", {}, exportName(item.file))), h("span", { className: "muted" }, ltr(`${item.file.split(".").at(-1).toUpperCase()} · ${size(item.size)}`), " · ", date(item.time))),
+        h("audio", { controls: true, preload: "metadata", src: address }), h("a", { className: "button small", href: address, download: item.file }, icon("download"), t("download")),
         is("engineer") && small("remove", t("export_remove"), async () => { if (await act("remove_export", { file: item.file })) read(); }, "small quiet"));
     })) : h("p", { className: "muted" }, t("export_none")));
   };
@@ -829,7 +837,7 @@ function tempoDialog() {
       if (taps.length && time - taps.at(-1) > 2500) taps.length = 0;
       taps.push(time);
       if (taps.length > 2) tempo.value = (60000 * (taps.length - 1) / (time - taps[0])).toFixed(1);
-    })), h("p", { className: "muted" }, t("tempo_help"))], t("save"), async (data) => { await ask("do", { do: "tempo", tempo: Number(data.get("tempo")), beats: Number(data.get("beats")) }); box.close(); }));
+    })), h("p", { className: "muted" }, t("tempo_help"))], t("tempo_change"), async (data) => { await ask("do", { do: "tempo", tempo: Number(data.get("tempo")), beats: Number(data.get("beats")) }); box.close(); }));
 }
 
 // ---------------------------------------------------------------- the keyboard of the computer
