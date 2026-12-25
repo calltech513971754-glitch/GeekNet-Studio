@@ -1,10 +1,10 @@
+# Temporary: only the tests, on this branch.
 # Tests every change. A change to main with a new VERSION becomes a release that waits for GeekNet's
 # signature. publish.yml gives it to the studios, which take the latest signed release at night.
 name: Test and release
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [claude/signed-update-check]
 
 permissions:
   contents: read
@@ -21,26 +21,15 @@ jobs:
       - name: Keep the test studios away from the makers' servers
         run: grep -oh "https://[a-z0-9.-]*workers\.dev" studio/*.py | sort -u | sed "s,https://,0.0.0.0 ," | sudo tee -a /etc/hosts
       - run: /usr/bin/python3 -B -m unittest discover -s tests -v
-      - name: Install, update, and go back from a broken update
-        run: sudo bash tests/update.sh
-
-  release:
-    needs: test
-    if: github.event_name == 'push'
+  computer:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    concurrency: release
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Put a new version up for signing
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(sh release.sh out 2> code.txt) || { cat code.txt; exit 1; }
-          if gh release view "v$version" >/dev/null 2>&1; then echo "v$version is out already"; exit 0; fi
-          gh release create "v$version" out/* --target "$GITHUB_SHA" --title "GeekNet Studio $version" --generate-notes --prerelease --latest=false
-          sed 's/^check code/**&**/' code.txt >> "$GITHUB_STEP_SUMMARY"
+      - run: sudo apt-get update
+      - run: grep -oh "https://[a-z0-9.-]*workers\.dev" studio/*.py | sort -u | sed "s,https://,0.0.0.0 ," | sudo tee -a /etc/hosts
+      - name: Install, update, and go back from a broken update
+        run: sudo bash tests/update.sh
+
