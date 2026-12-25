@@ -28,6 +28,7 @@ pub struct Place {
 pub struct Wants {
     pub again: bool, // to be stopped and started, because its delay changes
     pub fresh: bool, // to have its knobs read again
+    pub gone: bool,  // it is not there any more: macOS ran it in a program of its own, and that one fell
 }
 
 /// The half of a plug-in that is spoken to: its settings.

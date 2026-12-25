@@ -2,7 +2,10 @@
 tests: it changes its delay, falls and hangs whenever it is told to. `cargo test` builds it from examples/testplug.rs."""
 
 import json
+import os
 import shutil
+import signal
+import subprocess
 import sys
 import time
 import unittest
@@ -312,9 +315,11 @@ class Plugs(Songs):
 class AudioUnits(Songs):
     """The Mac's own kind, with those that come with macOS."""
 
+    PORT, MORE = 18572, {}
+
     @classmethod
     def setUpClass(cls):
-        cls.studio = Studio(18572, GEEKNET_PLUG_FOLDERS="/Components")      # it stands for all that macOS knows of
+        cls.studio = Studio(cls.PORT, GEEKNET_PLUG_FOLDERS="/Components", **cls.MORE)      # it stands for all that macOS knows of
         cls.client = cls.studio.administrator()
         cls.client.until(lambda state: state["looking"] is None and state["whole"]["shelf"]["working"], 300, "the Audio Units")
 
@@ -329,11 +334,15 @@ class AudioUnits(Songs):
         self.assertNotIn("aufx nsnd appl", plugs)       # it would offer the sound to the whole network
         self.assertEqual({folder["kind"] for folder in found["folders"]}, {"au"})
 
-    def test_a_low_pass_takes_the_tone_away(self):
+    def low_pass(self):
+        """In a new song, with its knob, and how loud the song is without it."""
         self.song()
         whole = self.loud()
         plug = self.add(code="aufx lpas appl", kind="au")
-        knob = next(knob for knob in self.knobs(plug).values() if knob["text"].endswith(" Hz"))
+        return whole, plug, next(knob for knob in self.knobs(plug).values() if knob["text"].endswith(" Hz"))
+
+    def test_a_low_pass_takes_the_tone_away(self):
+        whole, plug, knob = self.low_pass()
         first = self.client.until(lambda _: self.settings(plug), 10, "how it is when it is new")
         self.assertEqual((knob["least"], knob["most"]), (0, 1))
         self.turn(plug, knob["id"], 1)          # everything goes through
@@ -349,6 +358,28 @@ class AudioUnits(Songs):
         self.start_again()
         self.ready(plug)
         self.assertEqual((self.settings(plug), self.knobs(plug)[knob["id"]]["value"]), (low, 0))
+        self.assertLess(self.loud(), whole / 100)
+
+
+class AudioUnitsApart(AudioUnits):
+    """The same as macOS runs those of version 3: in programs of their own, that can fall without the studio's."""
+
+    PORT, MORE = 18573, {"GEEKNET_PLUGS_APART": "1"}
+
+    def programs(self):
+        return {int(number) for number in subprocess.run(["pgrep", "-f", "AUHostingService"], capture_output=True, text=True).stdout.split()}
+
+    def test_one_that_falls_is_started_again(self):
+        before = self.programs()
+        whole, plug, knob = self.low_pass()
+        self.turn(plug, knob["id"], 0)
+        programs, said = self.programs() - before, len(codes(self.client))
+        self.assertTrue(programs, "macOS started no program for it")
+        for program in programs:
+            os.kill(program, signal.SIGKILL)
+        self.client.until(lambda state: "plug_fell" in codes(self.client)[said:], 20, "the word about it")
+        self.ready(plug)
+        self.assertEqual(self.knobs(plug)[knob["id"]]["value"], 0)
         self.assertLess(self.loud(), whole / 100)
 
 

@@ -20,6 +20,9 @@ const NETWORK: &str = "aufx nsnd appl";
 /// The knob for what the maker has set up under a name, such as the halls of a reverb. It is the studio's own, and no
 /// plug-in gives this number to one of its knobs.
 const PRESETS: u32 = u32::MAX;
+/// With this variable every one runs in a program of its own, as those of version 3 do. That is for the tests: Apple's are
+/// of version 2.
+const APART: &str = "GEEKNET_PLUGS_APART";
 const EVERYWHERE: AudioUnitScope = kAudioUnitScope_Global;
 const IN: AudioUnitScope = kAudioUnitScope_Input;
 const OUT: AudioUnitScope = kAudioUnitScope_Output;
@@ -82,7 +85,7 @@ fn about(component: AudioComponent) -> Option<(AudioComponentDescription, u32)> 
 /// What an effect does. Audio Units do not say so, but their names mostly do.
 fn does(name: &str) -> Vec<String> {
     const KNOWN: [(&str, &[&str]); 8] = [
-        ("reverb", &["reverb", "verb"]),
+        ("reverb", &["verb"]),
         ("delay", &["delay", "echo"]),
         ("equalizer", &["eq", "equalizer", "filter", "bandpass", "hipass", "lowpass", "highpass"]),
         ("compressor", &["compressor", "limiter", "dynamics", "gate", "expander", "deesser", "de-esser", "maximizer"]),
@@ -130,26 +133,25 @@ impl Library {
         let place = feed as *const Feed as *mut c_void;
         unit.set(kAudioUnitProperty_HostCallbacks, EVERYWHERE, 0, &HostCallbackInfo { hostUserData: place, beatAndTempoProc: Some(tell_beat), musicalTimeLocationProc: Some(tell_bar), transportStateProc: Some(tell_state), transportStateProc2: Some(tell_more) });
         let sides = started(unit, rate, place)?;
-        let fresh: &'static AtomicBool = Box::leak(Box::default());
         for property in [kAudioUnitProperty_ParameterList, kAudioUnitProperty_ParameterInfo] {
             // SAFETY: the place that it is given stays for as long as this process.
-            unsafe { AudioUnitAddPropertyListener(unit.0, property, Some(changed), fresh as *const AtomicBool as *mut c_void) };
+            unsafe { AudioUnitAddPropertyListener(unit.0, property, Some(changed), place) };
         }
         // SAFETY: the array holds places of presets.
         let presets = unit.array(kAudioUnitProperty_FactoryPresets, 0, |place| unsafe { place.cast::<AUPreset>().as_ref().map_or((-1, String::new()), |preset| (preset.presetNumber, text(preset.presetName))) });
         let presets = presets.into_iter().filter(|preset| !preset.1.is_empty()).collect();
-        let mut desk = UnitDesk { unit, rate, delay: 0, fresh, dials: HashMap::new(), presets };
+        let mut desk = UnitDesk { unit, feed, rate, delay: 0, dials: HashMap::new(), presets };
         desk.delay = desk.latency();
         let sound = UnitSound { unit, feed, input: Port::new(sides.inputs as usize), output: Port::new(sides.outputs as usize), rate, time: 0 };
         Ok(Made { desk: Box::new(desk), sound: Box::new(sound), sides })
     }
 }
 
-/// Those in a program of their own are started by macOS while this thread goes on.
+/// Those of version 3 run in a program of their own. macOS starts it while this thread goes on.
 fn instance(component: AudioComponent) -> Result<AudioUnit, Trouble> {
     let failed = |said: i32| Err(("plug_not_loaded", format!("OSStatus {said}")));
-    let waits = about(component).is_some_and(|(about, _)| AudioComponentFlags(about.componentFlags).contains(AudioComponentFlags::RequiresAsyncInstantiation));
-    if !waits {
+    let apart = about(component).is_some_and(|(about, _)| AudioComponentFlags(about.componentFlags).contains(AudioComponentFlags::RequiresAsyncInstantiation));
+    if !apart && std::env::var_os(APART).is_none() {
         let mut unit = null_mut();
         // SAFETY: loading runs the code of the plug-in. That is what this process is for.
         let said = unsafe { AudioComponentInstanceNew(component, NonNull::from(&mut unit)) };
@@ -160,7 +162,7 @@ fn instance(component: AudioComponent) -> Result<AudioUnit, Trouble> {
         let _ = sender.send((unit as usize, said));
     });
     // SAFETY: as above, and the block lives until it was called.
-    unsafe { AudioComponentInstantiate(component, AudioComponentInstantiationOptions(0), &done) };
+    unsafe { AudioComponentInstantiate(component, AudioComponentInstantiationOptions::LoadOutOfProcess, &done) };
     let began = Instant::now();
     while began.elapsed() < Duration::from_secs(20) {
         match answer.recv_timeout(Duration::from_millis(5)) {
@@ -234,11 +236,16 @@ struct Unit(AudioUnit);
 unsafe impl Send for Unit {}
 
 impl Unit {
-    fn get<T: Copy>(self, property: AudioUnitPropertyID, scope: AudioUnitScope, element: u32, mut value: T) -> Option<T> {
+    /// Gives back what macOS says, too.
+    fn ask<T: Copy>(self, property: AudioUnitPropertyID, scope: AudioUnitScope, element: u32, mut value: T) -> (i32, Option<T>) {
         let mut size = size_of::<T>() as u32;
         // SAFETY: it writes no more than the size that it is told.
         let said = unsafe { AudioUnitGetProperty(self.0, property, scope, element, NonNull::from(&mut value).cast(), NonNull::from(&mut size)) };
-        (said == 0 && size as usize == size_of::<T>()).then_some(value)
+        (said, (said == 0 && size as usize == size_of::<T>()).then_some(value))
+    }
+
+    fn get<T: Copy>(self, property: AudioUnitPropertyID, scope: AudioUnitScope, element: u32, value: T) -> Option<T> {
+        self.ask(property, scope, element, value).1
     }
 
     fn list<T: Copy>(self, property: AudioUnitPropertyID, scope: AudioUnitScope, element: u32, empty: T) -> Vec<T> {
@@ -330,21 +337,22 @@ fn unit_name(unit: AudioUnitParameterUnit) -> &'static str {
 
 struct UnitDesk {
     unit: Unit,
+    feed: &'static Feed,
     rate: u32,
     delay: usize,
-    fresh: &'static AtomicBool,
     dials: HashMap<u32, Dial>,
     presets: Vec<(i32, String)>,
 }
 
-unsafe extern "C-unwind" fn changed(fresh: NonNull<c_void>, _: AudioUnit, _: AudioUnitPropertyID, _: AudioUnitScope, _: AudioUnitElement) {
-    unsafe { fresh.cast::<AtomicBool>().as_ref() }.store(true, Relaxed);
+unsafe extern "C-unwind" fn changed(feed: NonNull<c_void>, _: AudioUnit, _: AudioUnitPropertyID, _: AudioUnitScope, _: AudioUnitElement) {
+    unsafe { feed.cast::<Feed>().as_ref() }.fresh.store(true, Relaxed);
 }
 
 impl UnitDesk {
     fn latency(&self) -> usize {
-        let seconds = self.unit.get(kAudioUnitProperty_Latency, EVERYWHERE, 0, 0f64).unwrap_or(0.0);
-        if (0.0..60.0).contains(&seconds) { (seconds * self.rate as f64).round() as usize } else { 0 }
+        let (said, seconds) = self.unit.ask(kAudioUnitProperty_Latency, EVERYWHERE, 0, 0f64);
+        self.feed.hears(said);
+        seconds.filter(|seconds| (0.0..60.0).contains(seconds)).map_or(0, |seconds| (seconds * self.rate as f64).round() as usize)
     }
 
     /// Where a value lies on its way, from 0 to 1.
@@ -478,11 +486,11 @@ impl Desk for UnitDesk {
 
     fn tick(&mut self) -> Wants {
         self.delay = self.latency();
-        let fresh = self.fresh.swap(false, Relaxed);
+        let fresh = self.feed.fresh.swap(false, Relaxed);
         if fresh {
             self.dials.clear();
         }
-        Wants { again: false, fresh }
+        Wants { again: false, fresh, gone: self.feed.gone.load(Relaxed) }
     }
 
     fn restart(&mut self) -> Result<(), Trouble> {
@@ -498,7 +506,7 @@ impl Desk for UnitDesk {
 
 // ---------------------------------------------------------------- the sound
 
-/// What a plug-in comes for while it works: the sound that goes in, and the place in the song.
+/// What a plug-in comes for while it works: the sound that goes in, and the place in the song. And what is known of it.
 #[derive(Default)]
 struct Feed {
     sides: [AtomicPtr<f32>; 2],
@@ -509,6 +517,16 @@ struct Feed {
     rate: AtomicU64,
     bar: AtomicU32,
     plays: AtomicBool,
+    fresh: AtomicBool, // its knobs are others now
+    gone: AtomicBool,  // the program that macOS ran it in fell
+}
+
+impl Feed {
+    fn hears(&self, said: i32) {
+        if said == kAudioComponentErr_InstanceInvalidated {
+            self.gone.store(true, Relaxed);
+        }
+    }
 }
 
 fn number(place: &AtomicU64) -> f64 {
@@ -631,7 +649,9 @@ impl Sound for UnitSound {
         self.time += frames as u64;
         let mut flags = AudioUnitRenderActionFlags(0);
         // SAFETY: the sheet and what it points to have room for so many frames.
-        if unsafe { AudioUnitRender(self.unit.0, &mut flags, NonNull::from(&time), 0, frames as u32, NonNull::from(&mut sheet).cast()) } != 0 {
+        let said = unsafe { AudioUnitRender(self.unit.0, &mut flags, NonNull::from(&time), 0, frames as u32, NonNull::from(&mut sheet).cast()) };
+        if said != 0 {
+            feed.hears(said);
             return false;
         }
         for (index, side) in block.iter_mut().enumerate() {

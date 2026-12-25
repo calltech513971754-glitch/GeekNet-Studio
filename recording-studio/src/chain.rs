@@ -154,6 +154,9 @@ impl Front {
         self.looked = Instant::now();
         let (Some(desk), Some(sound)) = (&mut self.desk, &mut link.sound) else { return false };
         let wants = desk.tick();
+        if wants.gone {
+            leave(); // as if it had fallen in this process: the studio starts it again
+        }
         if wants.again {
             sound.stop();
             if desk.restart().is_err() || !sound.start() {
@@ -240,9 +243,9 @@ pub fn main() {
     let mut delay: usize = fronts.iter().map(Front::delay).sum();
     let plugs: Vec<Value> = fronts.iter().map(|front| json!({"id": front.id, "delay": front.delay(), "mono": front.mono, "error": front.error.as_ref().map(|error| error.0), "why": front.error.as_ref().map(|error| &error.1)})).collect();
     say(json!({"is": "ready", "delay": delay, "plugs": plugs}));
-    let chain = Arc::new(Mutex::new(Chain { links, tempo: fit.tempo, beats: fit.beats }));
-    let theirs = chain.clone();
-    std::thread::spawn(move || work(&wire, wake, &theirs, fit.rate, fit.offline));
+    let (wire, chain) = (Arc::new(wire), Arc::new(Mutex::new(Chain { links, tempo: fit.tempo, beats: fit.beats })));
+    let theirs = (wire.clone(), chain.clone());
+    std::thread::spawn(move || work(&theirs.0, wake, &theirs.1, fit.rate, fit.offline));
 
     loop {
         let heard = orders.recv_timeout(Duration::from_millis(if cfg!(target_os = "macos") { 2 } else { 10 }));
@@ -291,6 +294,7 @@ pub fn main() {
             let mut fresh = false;
             if since.is_some_and(|since| since > Duration::from_millis(100)) || front.looked.elapsed() > Duration::from_millis(100) {
                 let mut chain = lock(&chain);
+                wire.set_works(at + 1); // the sound waits meanwhile
                 let link = &mut chain.links[at];
                 if since.is_some() && !link.turns.is_empty() && let Some(sound) = &mut link.sound {
                     // No sound came that would have brought them along.
@@ -298,6 +302,7 @@ pub fn main() {
                 }
                 fresh = front.look_after(link);
                 let bad = std::mem::take(&mut link.bad);
+                wire.set_works(0);
                 drop(chain);
                 if bad != front.bad {
                     front.bad = bad;

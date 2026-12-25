@@ -649,7 +649,7 @@ impl Desk for Vst3Desk {
         // The rule is that it says so, is started again, and has the new delay from then on. Many have it at once, say so
         // some time later, and also say so whenever a knob is turned. For those the sound does not stop every time.
         self.delay = self.latency();
-        Wants { again: self.told && !self.vain || flags & (kReloadComponent | kIoChanged) as i32 != 0, fresh: flags != 0 }
+        Wants { again: self.told && !self.vain || flags & (kReloadComponent | kIoChanged) as i32 != 0, fresh: flags != 0, gone: false }
     }
 
     fn restart(&mut self) -> Result<(), Trouble> {

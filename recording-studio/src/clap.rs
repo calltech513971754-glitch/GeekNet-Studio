@@ -378,7 +378,7 @@ impl Desk for ClapDesk {
         }
         // The rule is that it changes only while the plug-in is started. Some have a new one while they work.
         self.delay = self.latency();
-        Wants { again: self.asked.again.swap(false, Relaxed), fresh: self.asked.fresh.swap(false, Relaxed) }
+        Wants { again: self.asked.again.swap(false, Relaxed), fresh: self.asked.fresh.swap(false, Relaxed), gone: false }
     }
 
     fn restart(&mut self) -> Result<(), Trouble> {
