@@ -107,15 +107,32 @@ pub const RATES: [u32; 3] = [44100, 48000, 96000];
 
 pub fn list(test: bool) -> Vec<Found> {
     let mut found = real();
+    #[cfg(target_os = "macos")]
+    prefer(&mut found, crate::apple::plugged);
     if test {
         found.push(Found { id: TEST_CARD.into(), name: "Test card (no sound)".into(), inputs: 8, outputs: 4, rates: RATES.to_vec(), least: 32, most: 2048, first_input: found.is_empty(), first_output: found.is_empty() });
     }
     found
 }
 
+/// The card that a singer would choose, when nobody has chosen one yet: one that was plugged in and both hears and is
+/// heard, because it has one clock for both. Without such a card it is what the computer uses for itself.
+#[cfg(any(target_os = "macos", test))]
+fn prefer(found: &mut [Found], plugged: impl Fn(&str) -> bool) {
+    let best = found.iter().filter(|card| card.inputs > 0 && card.outputs > 0 && plugged(&card.id)).max_by_key(|card| card.inputs + card.outputs).map(|card| card.id.clone());
+    if let Some(best) = best {
+        found.iter_mut().for_each(|card| (card.first_input, card.first_output) = (card.id == best, card.id == best));
+    }
+}
+
 /// Changes when a card is plugged in or pulled out, where that can be seen without asking every card.
 pub fn there() -> String {
-    if cfg!(target_os = "linux") { std::fs::read_to_string("/proc/asound/pcm").unwrap_or_default() } else { String::new() }
+    #[cfg(target_os = "linux")]
+    return std::fs::read_to_string("/proc/asound/pcm").unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    return crate::apple::changes().to_string();
+    #[cfg(windows)]
+    String::new()
 }
 
 #[cfg(target_os = "linux")]
@@ -382,6 +399,12 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
     let (rate, size, closing) = (wish.rate as u64, wish.buffer as usize, Arc::new(AtomicBool::new(false)));
     let stop = closing.clone();
     let thread = std::thread::spawn(move || {
+        // As the thread of a real card on a Mac, or it would be woken late and ask for many buffers at once. One that never
+        // rests would leave nothing for the others.
+        #[cfg(target_os = "macos")]
+        if faster <= 8.0 {
+            crate::foreign::come_first(rate as u32);
+        }
         let (began, base) = (Instant::now(), now());
         let mut air = std::collections::VecDeque::from(vec![[0f32; 2]; (TEST_OUT + TEST_IN) as usize]);
         let outs = outputs as usize;
@@ -425,4 +448,23 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
         }
     });
     Open { _streams: vec![], test: Some((closing, thread)), inputs, outputs }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_that_was_plugged_in_and_has_both_sides_comes_first() {
+        let card = |id: &str, inputs, outputs, first| Found { id: id.into(), name: id.into(), inputs, outputs, rates: vec![48000], least: 32, most: 4096, first_input: first && inputs > 0, first_output: first && outputs > 0 };
+        let first = |plugged: &[&str]| {
+            let mut found = vec![card("loudspeaker", 0, 2, true), card("microphone", 1, 0, true), card("interface", 2, 4, false), card("mixer", 18, 20, false)];
+            prefer(&mut found, |id| plugged.contains(&id));
+            [|card: &&Found| card.first_input, |card: &&Found| card.first_output].map(|side| found.iter().filter(side).map(|card| card.id.clone()).collect::<Vec<_>>().join(" "))
+        };
+        assert_eq!(first(&[]), ["microphone", "loudspeaker"]);
+        assert_eq!(first(&["microphone"]), ["microphone", "loudspeaker"]);
+        assert_eq!(first(&["microphone", "interface"]), ["interface", "interface"]);
+        assert_eq!(first(&["interface", "mixer"]), ["mixer", "mixer"]);
+    }
 }

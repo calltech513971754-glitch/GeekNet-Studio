@@ -1,6 +1,6 @@
 # Master checklist
 
-What the specification asks for, and how it stands on 25 December 2026, version 0.4.0.
+What the specification asks for, and how it stands on 25 December 2026, version 0.4.1.
 
 - **Works**: built, and a test did it from end to end. Where the test ran is in [qa.md](qa.md).
 - **Needs a device**: built, and tested as far as a computer without that device can. It is not called finished before it was tried on the real one.
@@ -54,8 +54,8 @@ What the specification asks for, and how it stands on 25 December 2026, version 
 
 | | State | Note |
 | --- | --- | --- |
-| Finding the instrument, asking for model and firmware | Needs a device | With the standard identity request. A program that played the KORG answered it, through the MIDI plugs of Linux itself |
-| Notes, controllers, program change, clock, start and stop | Needs a device | They went through the same plugs, also after these were pulled out and put back. Every tick of the clock leaves when its beat is heard |
+| Finding the instrument, asking for model and firmware | Needs a device | With the standard identity request. A program that played the KORG answered it, through the MIDI plugs of Linux itself and through Core MIDI on a Mac. It may be switched on before the studio or after it |
+| Notes, controllers, program change, clock, start and stop | Needs a device | They went through the same plugs, also after these were pulled out and put back, and after a loose cable. Every tick of the clock leaves when its beat is heard |
 | Models and what fits together | Works | 26 models. All are marked "not tested" until one was. See [compatibility.md](compatibility.md) |
 | Backup of the user data | Works | As SET folders or a ZIP from the USB stick, with a checksum for every file |
 | Seeing which files will change; adding apart from replacing; confirming; going back | Works | On the files. Loading into the KORG is done on its own screen |

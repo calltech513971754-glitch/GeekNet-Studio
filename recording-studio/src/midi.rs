@@ -38,14 +38,28 @@ impl Wish {
 /// When a tick is due, by the clock of the sound cards, and its number in the song. None: the music stopped.
 pub type Tick = (u64, Option<i64>);
 
-type Out = Arc<Mutex<Option<(String, MidiOutputConnection)>>>;
+/// A port, and what tells it from the one that had its name before. After a loose cable everything looks as it was, but
+/// who holds on to the port of before hears nothing any more and is not heard.
+#[derive(Clone, PartialEq)]
+struct Port {
+    name: String,
+    mark: String,
+}
+
+struct Line {
+    port: Port,
+    to: MidiOutputConnection,
+    fresh: bool, // whoever keeps the time does not know yet that it is a new one
+}
+
+type Out = Arc<Mutex<Option<Line>>>;
 
 pub struct Wires {
     wish: Wish,
     heard: Sender<(String, Vec<u8>)>,
-    ins: Vec<(String, MidiInputConnection<()>)>,
+    ins: Vec<(Port, MidiInputConnection<()>)>,
     out: Out,
-    known: [Vec<String>; 2],
+    said: Value, // what is plugged in and connected, as it was told last
     looked: Option<Instant>,
     clock: Arc<AtomicBool>,
     cards: Sender<Consumer<Tick>>,
@@ -59,12 +73,36 @@ fn plain(name: &str) -> String {
     }
 }
 
+/// On Linux a card that is back has the same numbers as before, but it is a new one among the devices of the kernel. The
+/// first sixteen clients of its MIDI belong to no card, and every card has four after them.
+#[cfg(target_os = "linux")]
+fn mark(id: String) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let client = id.split(':').next().and_then(|client| client.parse::<u32>().ok()).filter(|client| (16..128).contains(client));
+    let card = client.and_then(|client| std::fs::metadata(format!("/sys/class/sound/card{}", (client - 16) / 4)).ok());
+    card.map_or(id.clone(), |card| format!("{id} {}", card.ino()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mark(id: String) -> String {
+    id
+}
+
+/// macOS tells a program what was plugged in and pulled out only while the thread that asked first listens to it.
+#[cfg(target_os = "macos")]
+fn hear_news() {
+    use crate::foreign::mac::{CFRunLoopRunInMode, kCFRunLoopDefaultMode};
+    const HANDLED: i32 = 4;
+    // SAFETY: this thread does what is waiting for it already, and waits for nothing.
+    let _ = (0..1000).find(|_| unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) } != HANDLED);
+}
+
 impl Wires {
     pub fn new(heard: Sender<(String, Vec<u8>)>) -> Self {
         let (out, clock) = (Out::default(), Arc::new(AtomicBool::new(false)));
         let (to, on, (cards, next)) = (out.clone(), clock.clone(), channel());
         std::thread::spawn(move || keep_time(to, on, next));
-        Wires { wish: Wish::default(), heard, ins: vec![], out, known: Default::default(), looked: None, clock, cards }
+        Wires { wish: Wish::default(), heard, ins: vec![], out, said: Value::Null, looked: None, clock, cards }
     }
 
     /// Another sound card was opened, and the ticks come from it.
@@ -95,72 +133,72 @@ impl Wires {
 
     pub fn send(&self, bytes: &[u8]) -> Result<(), &'static str> {
         let mut out = self.out.lock().map_err(|_| "internal")?;
-        let (_, connection) = out.as_mut().ok_or("no_korg")?;
-        connection.send(bytes).map_err(|_| "no_korg")
+        out.as_mut().ok_or("no_korg")?.to.send(bytes).map_err(|_| "no_korg")
     }
 
-    /// Looks every two seconds what is plugged in. Gives back the list when it is not what it was.
+    /// Looks every two seconds what is plugged in. Tells it when it is not what it was.
     pub fn tick(&mut self) -> Option<Value> {
         if self.looked.is_some_and(|looked| looked.elapsed() < Duration::from_secs(2)) {
             return None;
         }
         let first = self.looked.is_none();
         self.looked = Some(Instant::now());
-        let list = |ports: Vec<Option<String>>| -> Vec<String> { ports.into_iter().flatten().map(|name| plain(&name)).filter(|name| !name.starts_with(NAME) && !name.starts_with("Midi Through")).collect() };
+        let port = |name: Option<String>, id: String| name.map(|name| Port { name: plain(&name), mark: mark(id) });
+        let list = |ports: Vec<Option<Port>>| -> Vec<Port> { ports.into_iter().flatten().filter(|port| !port.name.starts_with(NAME) && !port.name.starts_with("Midi Through")).collect() };
+        #[cfg(target_os = "macos")]
+        hear_news();
         // Without it, asking would only fill the journal of the computer.
         let there = !cfg!(target_os = "linux") || std::path::Path::new("/dev/snd/seq").exists();
         let ins = there.then(|| MidiInput::new(NAME).ok()).flatten();
         let outs = there.then(|| MidiOutput::new(NAME).ok()).flatten();
         let known = [
-            ins.as_ref().map_or(vec![], |midi| list(midi.ports().iter().map(|port| midi.port_name(port).ok()).collect())),
-            outs.as_ref().map_or(vec![], |midi| list(midi.ports().iter().map(|port| midi.port_name(port).ok()).collect())),
+            ins.as_ref().map_or(vec![], |midi| list(midi.ports().iter().map(|one| port(midi.port_name(one).ok(), one.id())).collect())),
+            outs.as_ref().map_or(vec![], |midi| list(midi.ports().iter().map(|one| port(midi.port_name(one).ok(), one.id())).collect())),
         ];
         let wanted: Vec<&String> = [&self.wish.keyboard, &self.wish.korg_in].into_iter().flatten().collect();
-        self.ins.retain(|(name, _)| {
-            let there = known[0].contains(name);
-            if !there && self.wish.keyboard.as_ref() == Some(name) {
+        self.ins.retain(|(port, _)| {
+            let there = known[0].contains(port);
+            if !there && self.wish.keyboard.as_ref() == Some(&port.name) {
                 // It was pulled out, maybe under somebody's hands. This is what it would say to let go of all keys.
-                let _ = self.heard.send((name.clone(), vec![0xB0 | self.wish.channel.map_or(0, |channel| channel - 1), 123, 0]));
+                let _ = self.heard.send((port.name.clone(), vec![0xB0 | self.wish.channel.map_or(0, |channel| channel - 1), 123, 0]));
             }
-            there && wanted.contains(&name)
+            there && wanted.contains(&&port.name)
         });
         for name in wanted {
-            if known[0].contains(name) && !self.ins.iter().any(|(open, _)| open == name) && let Some(connection) = self.listen(name) {
-                self.ins.push((name.clone(), connection));
+            if !self.ins.iter().any(|(open, _)| open.name == *name) && let Some(port) = known[0].iter().find(|port| port.name == *name) && let Some(connection) = self.listen(port) {
+                self.ins.push((port.clone(), connection));
             }
         }
         if let Ok(mut out) = self.out.lock() {
-            if let Some((name, connection)) = out.as_mut() && (!known[1].contains(name) || self.wish.korg_out.as_ref() != Some(name)) {
+            if let Some(line) = out.as_mut() && (!known[1].contains(&line.port) || self.wish.korg_out.as_ref() != Some(&line.port.name)) {
                 if self.clock.load(Relaxed) {
-                    let _ = connection.send(&[0xFC]); // it would wait for the next tick
+                    let _ = line.to.send(&[0xFC]); // it would wait for the next tick
                 }
                 *out = None;
             }
-            if out.is_none() && let (Some(name), Some(midi)) = (&self.wish.korg_out, outs) {
-                let port = midi.ports().into_iter().find(|port| midi.port_name(port).is_ok_and(|found| plain(&found) == *name));
-                *out = port.and_then(|port| midi.connect(&port, "to KORG").ok()).map(|connection| (name.clone(), connection));
+            if out.is_none() && let (Some(name), Some(midi)) = (&self.wish.korg_out, outs) && let Some(wanted) = known[1].iter().find(|port| port.name == *name) {
+                let found = midi.ports().into_iter().find(|one| port(midi.port_name(one).ok(), one.id()).as_ref() == Some(wanted));
+                *out = found.and_then(|found| midi.connect(&found, "to KORG").ok()).map(|to| Line { port: wanted.clone(), to, fresh: true });
             }
         }
-        if !first && known == self.known {
-            return None;
-        }
-        self.known = known;
-        let connected = [self.wish.keyboard.as_ref(), self.wish.korg_in.as_ref()].map(|name| name.is_some_and(|name| self.ins.iter().any(|(open, _)| open == name)));
+        let connected = [self.wish.keyboard.as_ref(), self.wish.korg_in.as_ref()].map(|name| name.is_some_and(|name| self.ins.iter().any(|(open, _)| open.name == *name)));
         let out = self.out.lock().is_ok_and(|out| out.is_some());
-        Some(json!({"is": "midi", "inputs": self.known[0], "outputs": self.known[1], "keyboard": connected[0], "korg": [connected[1], out]}))
+        let [inputs, outputs] = known.map(|ports| ports.into_iter().map(|port| port.name).collect::<Vec<_>>());
+        let now = json!({"is": "midi", "inputs": inputs, "outputs": outputs, "keyboard": connected[0], "korg": [connected[1], out]});
+        (std::mem::replace(&mut self.said, now.clone()) != now || first).then_some(now)
     }
 
-    fn listen(&self, name: &str) -> Option<MidiInputConnection<()>> {
+    fn listen(&self, port: &Port) -> Option<MidiInputConnection<()>> {
         let mut midi = MidiInput::new(NAME).ok()?;
         midi.ignore(Ignore::TimeAndActiveSense);
-        let port = midi.ports().into_iter().find(|port| midi.port_name(port).is_ok_and(|found| plain(&found) == name))?;
-        let (heard, from) = (self.heard.clone(), name.to_string());
+        let found = midi.ports().into_iter().find(|one| midi.port_name(one).is_ok_and(|name| plain(&name) == port.name) && mark(one.id()) == port.mark)?;
+        let (heard, from) = (self.heard.clone(), port.name.clone());
         let hear = move |_: u64, bytes: &[u8], _: &mut ()| {
             if !bytes.is_empty() && bytes.len() <= LONGEST {
                 let _ = heard.send((from.clone(), bytes.to_vec()));
             }
         };
-        midi.connect(&port, "keys", hear, ()).ok()
+        midi.connect(&found, "keys", hear, ()).ok()
     }
 }
 
@@ -196,11 +234,11 @@ impl Baton {
 /// Sends the ticks when they are due. The sound card's thread counts them, so they are as even as the music, and the
 /// KORG plays together with what is heard, however long the buffer is.
 fn keep_time(out: Out, on: Arc<AtomicBool>, cards: Receiver<Consumer<Tick>>) {
-    #[cfg(target_os = "linux")]
-    crate::linux::come_first(60);
+    #[cfg(unix)]
+    crate::foreign::come_first(48_000);
     let (mut ticks, mut waiting, mut baton, mut ready) = (None::<Consumer<Tick>>, VecDeque::new(), Baton::default(), 0);
     // Gives back whether there is a KORG that hears it.
-    let send = |bytes: &[u8]| out.lock().is_ok_and(|mut out| out.as_mut().is_some_and(|(_, connection)| connection.send(bytes).is_ok()));
+    let send = |bytes: &[u8]| out.lock().is_ok_and(|mut out| out.as_mut().is_some_and(|line| line.to.send(bytes).is_ok()));
     loop {
         let (wanted, card) = (on.load(Relaxed), cards.try_recv().ok());
         let closed = card.is_some() || ticks.as_ref().is_some_and(Consumer::is_abandoned);
@@ -222,7 +260,9 @@ fn keep_time(out: Out, on: Arc<AtomicBool>, cards: Receiver<Consumer<Tick>>) {
                 }
             }
         }
-        if stops && baton.next.take().is_some() {
+        // After a loose cable, what the KORG was told meanwhile went nowhere. It is told the place anew.
+        let fresh = out.lock().is_ok_and(|mut out| out.as_mut().is_some_and(|line| std::mem::take(&mut line.fresh)));
+        if (stops || fresh) && baton.next.take().is_some() {
             send(&[0xFC]);
         }
         while let Some((time, tick)) = waiting.front().copied() {

@@ -5,8 +5,10 @@ use crate::card::{Level, Setting};
 use objc2_core_audio::*;
 use objc2_core_audio_types::AudioValueTranslation;
 use objc2_core_foundation::{CFRetained, CFString};
-use std::ptr::{NonNull, null};
-use std::sync::mpsc;
+use std::ffi::c_void;
+use std::ptr::{NonNull, null, null_mut};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Once, mpsc};
 use std::time::Duration;
 
 /// A volume with its decibels, and a switch with what it says while there is sound.
@@ -110,6 +112,28 @@ fn card(id: &str) -> Result<AudioObjectID, &'static str> {
     if said == 0 && card != kAudioObjectUnknown { Ok(card) } else { Err("card_gone") }
 }
 
+/// How often a card came or went. macOS tells it by itself, so nobody waits for an answer here.
+pub fn changes() -> u64 {
+    static CHANGES: AtomicU64 = AtomicU64::new(0);
+    static ASKED: Once = Once::new();
+    unsafe extern "C-unwind" fn changed(_: AudioObjectID, _: u32, _: NonNull<AudioObjectPropertyAddress>, _: *mut c_void) -> i32 {
+        CHANGES.fetch_add(1, Relaxed);
+        0
+    }
+    ASKED.call_once(|| {
+        let address = AudioObjectPropertyAddress { mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain };
+        // SAFETY: what macOS calls from then on is there for as long as the program, and only counts.
+        unsafe { AudioObjectAddPropertyListener(kAudioObjectSystemObject as AudioObjectID, NonNull::from(&address), Some(changed), null_mut()) };
+    });
+    CHANGES.load(Relaxed)
+}
+
+/// Whether somebody plugged it in: it is not built in, no screen, no loudspeaker in the air, and not made by a program.
+pub fn plugged(id: &str) -> bool {
+    let kind = card(id).ok().and_then(|card| Spot { card, scope: kAudioObjectPropertyScopeGlobal, plug: kAudioObjectPropertyElementMain }.get(kAudioDevicePropertyTransportType, 0u32));
+    [kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypeThunderbolt, kAudioDeviceTransportTypeFireWire, kAudioDeviceTransportTypePCI].map(Some).contains(&kind)
+}
+
 /// The service of macOS behind all of this may hang. The studio does not wait for it.
 fn soon<T: Send + 'static>(job: impl FnOnce() -> Result<T, &'static str> + Send + 'static) -> Result<T, &'static str> {
     let (sender, answer) = mpsc::channel();
@@ -178,6 +202,7 @@ mod tests {
             return;
         };
         println!("{before:#?}");
+        assert!(!plugged(CARD) && !plugged("coreaudio:nothing"));
         // Core Audio may tell for a moment what it was before.
         let becomes = |name: &str, input: bool, right: &dyn Fn(&Level) -> bool| {
             let find = || levels(CARD).unwrap().into_iter().find(|level| (level.name.as_str(), level.input) == (name, input)).unwrap_or_else(|| panic!("{name} {input}"));

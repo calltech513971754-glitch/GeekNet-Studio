@@ -44,6 +44,7 @@ for _ in range(300):
         time.sleep(0.2)
 code = re.search(r"Setup code: (\S+)", (FOLDER / "output.txt").read_text())[1]
 admin.set_up(code, "admin", PASSWORD)
+admin.until(lambda state: "test" in [card["id"] for card in state["whole"]["cards"] or []], 120, "the list of cards")
 admin.do("card", input="test", output="test", buffer=256)
 admin.until(lambda state: (state["whole"]["card"] or {}).get("output") == "test", 60, "the card for tests")
 admin.do("phones", phones={**admin.whole()["phones"], "output": 2, "talk": 3})

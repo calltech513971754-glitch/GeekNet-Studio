@@ -275,7 +275,8 @@ pub mod mac {
     }
 }
 
-/// The sound of the plug-ins comes before other work, but after the sound card's own.
+/// The sound of the plug-ins and the clock of the KORG come before other work, but after the sound card's own. A Mac
+/// wakes any other thread that waits when it suits it: up to 150 ms late, by what was measured.
 pub fn come_first(rate: u32) {
     #[cfg(target_os = "linux")]
     crate::linux::come_first(60);

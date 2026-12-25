@@ -21,7 +21,7 @@ from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).parent))
 from client import Client, Refused
-from test_sounds import share
+from test_midi import Plug, speaks_midi
 from test_whole import PASSWORD, RATE, codes, left_side, sound
 
 PORT = 18590
@@ -131,15 +131,15 @@ class Computer:
         return [tuple(line.rsplit(" ", 2)) for line in said.splitlines() if "cpal" in line]
 
 
-class Plug:
-    """What stands at the other end of a MIDI cable: it hears every byte that the studio sends, and can say something."""
+class Cable(Plug):
+    """A MIDI plug of the small computer's kernel."""
 
     def __init__(self, computer, port):
+        super().__init__()
         device = f"/dev/snd/midiC$(readlink /proc/asound/VirMIDI | tr -dc 0-9)D{port - KEYBOARD}"
         computer.shell(f"nc -l -p {port} < {device} > {device} 2>/dev/null & true")
         computer.until_shell(f"netstat -ltn | grep -c :{port}", "1")
         self.socket = socket.create_connection(("127.0.0.1", port + 11600))
-        self.heard = bytearray()
         threading.Thread(target=self.listen, daemon=True).start()
 
     def listen(self):
@@ -149,34 +149,28 @@ class Plug:
     def say(self, *data):
         self.socket.sendall(bytes(data))
 
-    def until(self, check, what, seconds=10):
-        end = time.monotonic() + seconds
-        while not (found := check(messages(self.heard))):
-            assert time.monotonic() < end, f"not within {seconds} seconds: {what}; heard: {self.heard.hex(' ')}"
-            time.sleep(0.02)
-        return found
 
+class Cables:
+    """A keyboard and a KORG at the small computer, whose plugs are put in and pulled out."""
 
-def messages(data):
-    """The bytes of a MIDI cable as messages. A status that is the same as the one before may be left out."""
-    found, status, waits = [], None, []
-    for byte in data:
-        if byte >= 0xF8:
-            found.append((byte,))
-        elif byte == 0xF7 and waits[:1] == [0xF0]:
-            found.append((*waits, byte))
-            waits = []
-        elif byte & 0x80:
-            status, waits = byte, [byte]
-            if byte in (0xF0,):
-                continue
-        else:
-            waits = waits or [status]
-            waits.append(byte)
-        if waits and waits[0] != 0xF0 and len(waits) == {0xC0: 2, 0xD0: 2}.get(waits[0] & 0xF0, 3):
-            found.append(tuple(waits))
-            waits = []
-    return found
+    def __init__(self, computer):
+        self.computer, self.driver = computer, "/sys/bus/platform/drivers/snd_virmidi"
+        self.device = computer.shell("basename $(readlink -f /sys/class/sound/card$(readlink /proc/asound/VirMIDI | tr -dc 0-9)/device)")
+        self.there = True
+
+    def names(self, inputs):
+        return inputs[:2] if len(inputs) >= 2 else None
+
+    def put_in(self):
+        if not self.there:
+            self.computer.shell(f"echo {self.device} > {self.driver}/bind")
+            self.there = True
+        return [Cable(self.computer, port) for port in (KEYBOARD, KORG)]
+
+    def pull_out(self):
+        self.computer.shell("killall nc")    # the kernel waits until nobody uses it
+        self.computer.shell(f"echo {self.device} > {self.driver}/unbind")
+        self.there = False
 
 
 def song(client, name, rate=RATE):
@@ -323,97 +317,10 @@ def is_pulled_out(client, computer):
     return f"{kept:.2f} seconds were kept, and the song was at {song_at:.2f}, after {gaps} gaps"
 
 
-def speaks_midi(client, computer):
-    """A keyboard plays the studio's sounds and is recorded. A KORG is asked what it is, gets a sound and the clock of the
-    song. Both are pulled out under a hand that plays, and are there again. All of it goes through the MIDI plugs of the
-    kernel."""
+def plays_with_devices(client, computer):
+    """All of it goes through the MIDI plugs of the kernel."""
     choose(client, BACK, CABLE, 256)
-    keyboard, korg = Plug(computer, KEYBOARD), Plug(computer, KORG)
-    names = client.until(lambda state: len(state["whole"]["midi"]["inputs"]) >= 2 and state["whole"]["midi"]["inputs"], 20, "the MIDI plugs")
-    here, there = names[:2]
-    wires = {"keyboard": here, "channel": None, "korg_in": there, "korg_out": there, "clock": False}
-    client.do("wires", wires=wires)
-    connected = lambda state: state["whole"]["midi"]["korg"] == [True, True] and state["whole"]["midi"]["keyboard"]
-    client.until(connected, 20, "both are connected")
-
-    def asks(korg):
-        korg.heard.clear()
-        client.do("korg", ask={"what": "who"})
-        korg.until(lambda heard: (0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7) in heard, "the question what it is")
-        answer = [0xF0, 0x7E, 0x00, 0x06, 0x02, 0x42, 0x5E, 0x00, 0x04, 0x00, 0x00, 0x02, 0x01, 0x03, 0xF7]
-        korg.say(*answer)
-        client.until(lambda state: state["whole"]["korg"] and state["whole"]["korg"][-1]["bytes"] == answer, 10, "its answer")
-    asks(korg)
-    korg.heard.clear()
-    client.do("korg", ask={"what": "choose", "channel": 4, "high": 121, "low": 5, "program": 24})
-    korg.until(lambda heard: heard == [(0xB3, 0, 121), (0xB3, 32, 5), (0xC3, 24)], "a sound")
-
-    # The keyboard plays an A, and a track records it.
-    client.do("create", name="keyboard", client="", rate=RATE, tempo=120, beats=4)
-    client.do("keys", keys={**client.whole()["keys"], "sound": 11, "own": None, "split": None})
-    client.do("add_track", name="keys")
-    client.do("track", track=1, name="keys", inputs=[100, 101], armed=True, monitor=False)
-    client.until(lambda state: (state["whole"]["card"] or {}).get("rate") == RATE, 10, "the card")
-    client.do("record", **{"from": 0})
-    client.until(lambda state: state["now"]["recording"] and state["now"]["position"] > RATE // 2, 20, "recording")
-    keyboard.say(0x90, 69, 100)
-    time.sleep(1)
-    keyboard.say(0x80, 69, 0)
-    time.sleep(0.5)
-    client.do("stop")
-    client.until(lambda state: not state["now"]["recording"] and client.project()["tracks"][0]["takes"], 20, "the take")
-    client.do("export", stems=False, format="wav", peak=None)
-    done = client.until(lambda state: state["exports"] and state["exports"][-1]["state"] == "done" and state["exports"][-1], 60, "the export")
-    samples, _ = left_side(client.ask("GET", f"/api/exports/{quote(done['files'][0])}"))
-    first = next(at for at, sample in enumerate(samples) if abs(sample) > 0.02)
-    tone = samples[first + 4800:first + 4800 + RATE // 2]
-    key = max(range(57, 81), key=lambda key: share(tone, RATE, 440 * 2 ** ((key - 69) / 12)))
-    assert key == 69, f"the A is key 69, and not {key}"
-
-    # Twenty-four ticks in a beat, from the start of the song and from the middle of it.
-    client.do("wires", wires={**wires, "clock": True})
-    counted = []
-    for start, begins in ((0, [(0xFA,)]), (RATE * 3, [(0xF2, 24, 0), (0xFB,)])):
-        korg.heard.clear()
-        client.do("play", **{"from": start})
-        client.until(lambda state: state["now"]["position"] > start + 4 * RATE, 30, "four seconds")
-        client.do("stop")
-        heard = korg.until(lambda heard: heard[-1:] == [(0xFC,)] and heard, "the end")
-        heard = heard[1:] if heard[0] == (0xFC,) else heard
-        ticks = heard.count((0xF8,))
-        assert [one for one in heard if one != (0xF8,)] == [*begins, (0xFC,)] and heard[:len(begins)] == begins, heard[:4]
-        counted.append(ticks)
-        assert 4 * 48 - 2 <= ticks <= 4 * 48 + 48, f"{ticks} ticks in a little more than four seconds"
-
-    # When it is connected while the song plays, it goes on from there.
-    korg.heard.clear()
-    client.do("play", **{"from": 0})
-    korg.until(lambda heard: heard.count((0xF8,)) > 48, "a beat or two")
-    client.do("wires", wires={**wires, "clock": True, "korg_out": None})
-    korg.until(lambda heard: heard[-1:] == [(0xFC,)], "that it goes on alone")
-    korg.heard.clear()
-    client.do("wires", wires={**wires, "clock": True})
-    korg.until(lambda heard: [message[0] for message in heard[:3]] == [0xF2, 0xFB, 0xF8] and heard[0][1] >= 8, "the place in the song")
-    client.do("stop")
-
-    # They are pulled out and are back again, without anybody choosing them anew. The key that was held then ends.
-    device = computer.shell("basename $(readlink -f /sys/class/sound/card$(readlink /proc/asound/VirMIDI | tr -dc 0-9)/device)")
-    keyboard.say(0x90, 57, 100)
-    client.until(lambda state: state["now"]["mix"][0] > 0.01, 10, "the key that is held")
-    computer.shell("killall nc")    # the kernel waits until nobody uses it
-    computer.shell(f"echo {device} > /sys/bus/platform/drivers/snd_virmidi/unbind")
-    client.until(lambda state: state["whole"]["midi"]["korg"] == [False, False] and not state["whole"]["midi"]["inputs"], 20, "the loss of the KORG")
-    client.until(lambda state: state["now"]["mix"][0] < 0.001, 10, "the end of the key")
-    try:
-        client.do("korg", ask={"what": "who"})
-        client.until(lambda state: "no_korg" in str(state["whole"]["notes"]), 5, "that there is no KORG")
-    except Refused as error:
-        assert error.code == "no_korg", error
-    computer.shell(f"echo {device} > /sys/bus/platform/drivers/snd_virmidi/bind")
-    client.until(connected, 20, "the KORG again")
-    asks(Plug(computer, KORG))
-    client.do("wires", wires={"keyboard": None, "channel": None, "korg_in": None, "korg_out": None, "clock": False})
-    return f"{here} and {there}, {counted} ticks in four seconds"
+    return speaks_midi(client, Cables(computer))
 
 
 def main():
@@ -432,7 +339,7 @@ def main():
         assert not any(word in card for card in cards for word in ("plug", "null", "default", "dmix", "surround")), "only cards that exist"
         assert (cards[BUILT_IN]["inputs"], cards[BUILT_IN]["outputs"]) == (2, 2), "as many channels as the card has"
 
-        for check in (records_in_place, measures, stumbles, sets_levels, knows_odd_cards, speaks_midi, is_pulled_out):
+        for check in (records_in_place, measures, stumbles, sets_levels, knows_odd_cards, plays_with_devices, is_pulled_out):
             for _ in range(sys.argv[3:].count(check.__name__) if sys.argv[3:] else 1):
                 began = time.monotonic()
                 print(f"{check.__name__}: {check(client, computer)} ({time.monotonic() - began:.0f} seconds)", flush=True)

@@ -928,6 +928,9 @@ pub mod tests {
             };
             let ended = (0..200).find_map(|round| run().err().map(|fault| (round, fault)));
             assert!(ended.is_some_and(|(round, fault)| round >= least && fault == (FAILED, Some(2))), "{ended:?}");
+            // However late somebody asks, it is known which one it was.
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(patient.fault(), (FAILED, Some(2)));
         }
     }
 }

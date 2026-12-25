@@ -1,0 +1,237 @@
+"""A keyboard and a KORG at the studio, from the cable to the sound and back. They are made of software, but everything
+between them and the studio goes through the MIDI of the computer: through Core MIDI on a Mac, here, and through the
+kernel on Linux, in tests/soundcard.py."""
+
+import ctypes
+import platform
+import struct
+import sys
+import time
+import unittest
+from urllib.parse import quote
+
+from client import Refused
+from test_sounds import share
+from test_whole import RATE, Studio, left_side
+
+
+class Plug:
+    """What stands at the other end of a MIDI cable: it hears every byte that the studio sends, and can say something."""
+
+    def __init__(self):
+        self.heard = bytearray()
+
+    def until(self, check, what, seconds=10):
+        end = time.monotonic() + seconds
+        while not (found := check(messages(self.heard))):
+            assert time.monotonic() < end, f"not within {seconds} seconds: {what}; heard: {self.heard.hex(' ')}"
+            time.sleep(0.02)
+        return found
+
+
+def messages(data):
+    """The bytes of a MIDI cable as messages. A status that is the same as the one before may be left out."""
+    found, status, waits = [], None, []
+    for byte in data:
+        if byte >= 0xF8:
+            found.append((byte,))
+        elif byte == 0xF7 and waits[:1] == [0xF0]:
+            found.append((*waits, byte))
+            waits = []
+        elif byte & 0x80:
+            status, waits = byte, [byte]
+            if byte in (0xF0,):
+                continue
+        else:
+            waits = waits or [status]
+            waits.append(byte)
+        if waits and waits[0] != 0xF0 and len(waits) == {0xC0: 2, 0xD0: 2}.get(waits[0] & 0xF0, 3):
+            found.append(tuple(waits))
+            waits = []
+    return found
+
+
+def speaks_midi(client, plugs):
+    """A keyboard plays the studio's sounds and is recorded. A KORG is asked what it is, gets a sound and the clock of the
+    song. Both are pulled out under a hand that plays, and are there again."""
+    keyboard, korg = plugs.put_in()
+    here, there = client.until(lambda state: plugs.names(state["whole"]["midi"]["inputs"]), 20, "the MIDI plugs")
+    wires = {"keyboard": here, "channel": None, "korg_in": there, "korg_out": there, "clock": False}
+    client.do("wires", wires=wires)
+    connected = lambda state: state["whole"]["midi"]["korg"] == [True, True] and state["whole"]["midi"]["keyboard"]
+    client.until(connected, 20, "both are connected")
+
+    def asks(korg):
+        korg.heard.clear()
+        client.do("korg", ask={"what": "who"})
+        korg.until(lambda heard: (0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7) in heard, "the question what it is")
+        answer = [0xF0, 0x7E, 0x00, 0x06, 0x02, 0x42, 0x5E, 0x00, 0x04, 0x00, 0x00, 0x02, 0x01, 0x03, 0xF7]
+        korg.say(*answer)
+        client.until(lambda state: state["whole"]["korg"] and state["whole"]["korg"][-1]["bytes"] == answer, 10, "its answer")
+    asks(korg)
+    korg.heard.clear()
+    client.do("korg", ask={"what": "choose", "channel": 4, "high": 121, "low": 5, "program": 24})
+    korg.until(lambda heard: heard == [(0xB3, 0, 121), (0xB3, 32, 5), (0xC3, 24)], "a sound")
+
+    # The keyboard plays an A, and a track records it.
+    client.do("create", name="keyboard", client="", rate=RATE, tempo=120, beats=4)
+    client.do("keys", keys={**client.whole()["keys"], "sound": 11, "own": None, "split": None})
+    client.do("add_track", name="keys")
+    client.do("track", track=1, name="keys", inputs=[100, 101], armed=True, monitor=False)
+    client.until(lambda state: (state["whole"]["card"] or {}).get("rate") == RATE, 10, "the card")
+    client.do("record", **{"from": 0})
+    client.until(lambda state: state["now"]["recording"] and state["now"]["position"] > RATE // 2, 20, "recording")
+    keyboard.say(0x90, 69, 100)
+    time.sleep(1)
+    keyboard.say(0x80, 69, 0)
+    time.sleep(0.5)
+    client.do("stop")
+    client.until(lambda state: not state["now"]["recording"] and client.project()["tracks"][0]["takes"], 20, "the take")
+    client.do("export", stems=False, format="wav", peak=None)
+    done = client.until(lambda state: state["exports"] and state["exports"][-1]["state"] == "done" and state["exports"][-1], 60, "the export")
+    samples, _ = left_side(client.ask("GET", f"/api/exports/{quote(done['files'][0])}"))
+    first = next(at for at, sample in enumerate(samples) if abs(sample) > 0.02)
+    tone = samples[first + 4800:first + 4800 + RATE // 2]
+    key = max(range(57, 81), key=lambda key: share(tone, RATE, 440 * 2 ** ((key - 69) / 12)))
+    assert key == 69, f"the A is key 69, and not {key}"
+
+    # Twenty-four ticks in a beat, from the start of the song and from the middle of it.
+    client.do("wires", wires={**wires, "clock": True})
+    counted = []
+    for start, begins in ((0, [(0xFA,)]), (RATE * 3, [(0xF2, 24, 0), (0xFB,)])):
+        korg.heard.clear()
+        client.do("play", **{"from": start})
+        client.until(lambda state: state["now"]["position"] > start + 4 * RATE, 30, "four seconds")
+        client.do("stop")
+        heard = korg.until(lambda heard: heard[-1:] == [(0xFC,)] and heard, "the end")
+        heard = heard[1:] if heard[0] == (0xFC,) else heard
+        ticks = heard.count((0xF8,))
+        assert [one for one in heard if one != (0xF8,)] == [*begins, (0xFC,)] and heard[:len(begins)] == begins, heard[:4]
+        counted.append(ticks)
+        assert 4 * 48 - 2 <= ticks <= 4 * 48 + 48, f"{ticks} ticks in a little more than four seconds"
+
+    # When it is connected while the song plays, it goes on from there.
+    goes_on = lambda heard: [message[0] for message in heard[:3]] == [0xF2, 0xFB, 0xF8] and heard[0][1] >= 8
+    korg.heard.clear()
+    client.do("play", **{"from": 0})
+    korg.until(lambda heard: heard.count((0xF8,)) > 48, "a beat or two")
+    client.do("wires", wires={**wires, "clock": True, "korg_out": None})
+    korg.until(lambda heard: heard[-1:] == [(0xFC,)], "that it goes on alone")
+    korg.heard.clear()
+    client.do("wires", wires={**wires, "clock": True})
+    korg.until(goes_on, "the place in the song")
+
+    # A loose cable: the plugs are back before anybody looked. It takes the studio two seconds.
+    for _ in range(3):
+        plugs.pull_out()
+        keyboard, korg = plugs.put_in()
+        korg.until(lambda heard: goes_on([message for message in heard if message != (0xFC,)]), "the place in the song after a loose cable")
+    client.do("stop")
+    client.until(connected, 20, "both are still connected")
+    asks(korg)
+
+    # They are pulled out and are back again, without anybody choosing them anew. The key that was held then ends.
+    keyboard.say(0x90, 57, 100)
+    client.until(lambda state: state["now"]["mix"][0] > 0.01, 10, "the key that is held")
+    plugs.pull_out()
+    client.until(lambda state: state["whole"]["midi"]["korg"] == [False, False] and not plugs.names(state["whole"]["midi"]["inputs"]), 20, "the loss of the KORG")
+    client.until(lambda state: state["now"]["mix"][0] < 0.001, 10, "the end of the key")
+    try:
+        client.do("korg", ask={"what": "who"})
+        client.until(lambda state: "no_korg" in str(state["whole"]["notes"]), 5, "that there is no KORG")
+    except Refused as error:
+        assert error.code == "no_korg", error
+    _, korg = plugs.put_in()
+    client.until(connected, 20, "the KORG again")
+    asks(korg)
+    client.do("wires", wires={"keyboard": None, "channel": None, "korg_in": None, "korg_out": None, "clock": False})
+    return f"{here} and {there}, {counted} ticks in four seconds"
+
+
+# ---------------------------------------------------------------- Core MIDI
+
+HEARS = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+
+
+class Virtual(Plug):
+    """A device that every program on this Mac sees, as if its plug were in."""
+
+    def __init__(self, plugs, name):
+        super().__init__()
+        self.plugs, self.ticks, self.ears = plugs, [], HEARS(self.listen)      # Core MIDI calls it for as long as it is there
+        self.source, self.target = ctypes.c_uint32(), ctypes.c_uint32()
+        plugs.does("MIDISourceCreate", plugs.client, plugs.text(name), ctypes.byref(self.source))
+        plugs.does("MIDIDestinationCreate", plugs.client, plugs.text(name), self.ears, None, ctypes.byref(self.target))
+
+    def listen(self, packets, *_):
+        place, now = packets + 4, time.monotonic()
+        for _ in range(ctypes.c_uint32.from_address(packets).value):
+            data = ctypes.string_at(place + 10, ctypes.c_uint16.from_address(place + 8).value)
+            self.heard += data
+            self.ticks += [now] * data.count(0xF8)
+            place += 10 + len(data)
+            if platform.machine() == "arm64":
+                place = (place + 3) & ~3
+
+    def say(self, *data):
+        self.plugs.does("MIDIReceived", self.source, struct.pack("=IQH", 1, 0, len(data)) + bytes(data))
+
+    def end(self):
+        for one in (self.source, self.target):
+            self.plugs.does("MIDIEndpointDispose", one)
+
+
+class CoreMidi:
+    """A keyboard and a KORG at a Mac, whose plugs are put in and pulled out."""
+
+    NAMES = ["A keyboard", "A KORG"]
+
+    def __init__(self):
+        self.midi, core = (ctypes.CDLL(f"/System/Library/Frameworks/{name}.framework/{name}") for name in ("CoreMIDI", "CoreFoundation"))
+        core.CFStringCreateWithCString.restype = ctypes.c_void_p
+        self.text = lambda words: ctypes.c_void_p(core.CFStringCreateWithCString(None, words.encode(), 0x08000100))
+        self.client, self.there = ctypes.c_uint32(), []
+        self.does("MIDIClientCreate", self.text("the tests"), None, None, ctypes.byref(self.client))
+
+    def does(self, what, *more):
+        error = getattr(self.midi, what)(*more)
+        assert not error, f"{what}: {error}"
+
+    def names(self, inputs):
+        return self.NAMES if set(self.NAMES) <= set(inputs) else None
+
+    def put_in(self):
+        self.there = [Virtual(self, name) for name in self.NAMES]
+        return self.there
+
+    def pull_out(self):
+        for one in self.there:
+            one.end()
+
+
+@unittest.skipUnless(sys.platform == "darwin", "on Linux tests/soundcard.py does this")
+class Midi(unittest.TestCase):
+    def test_a_keyboard_and_a_korg_that_are_plugged_in_later(self):
+        studio = Studio(18521, faster=1)
+        self.addCleanup(studio.end)
+        client, plugs = studio.administrator(), CoreMidi()
+        client.until(lambda state: state["whole"]["midi"], 20, "that it looked what is there")
+        print(speaks_midi(client, plugs))
+
+        # The clock is as even as the music.
+        _, korg = plugs.there
+        client.do("wires", wires={"keyboard": None, "channel": None, "korg_in": None, "korg_out": plugs.NAMES[1], "clock": True})
+        client.until(lambda state: state["whole"]["midi"]["korg"] == [False, True], 20, "the KORG")
+        korg.heard.clear()
+        korg.ticks.clear()
+        client.do("play", **{"from": 0})
+        korg.until(lambda heard: heard.count((0xF8,)) > 48 * 5, "five seconds of the clock", 20)
+        client.do("stop")
+        gaps = [(later - tick) * 1000 for tick, later in zip(korg.ticks, korg.ticks[1:])]
+        even = sum(abs(gap - 1000 / 48) < 8 for gap in gaps) / len(gaps)
+        print(f"from tick to tick {min(gaps):.1f} to {max(gaps):.1f} ms, {even:.0%} of them within 8 ms of what they should be")
+        self.assertGreater(even, 0.9, [round(gap, 1) for gap in gaps])
+
+
+if __name__ == "__main__":
+    unittest.main()

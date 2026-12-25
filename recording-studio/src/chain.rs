@@ -93,8 +93,10 @@ fn work(wire: &Wire, mut wake: File, chain: &Mutex<Chain>, rate: u32, offline: b
                     wire.set_works(index + 1);
                     link.run(&mut block, frames, place);
                     if offline && link.bad {
-                        // Who listens hears the sound without it. An export has to know, and ends with this.
-                        return wire.put(done, &mut [[f32::NAN; MOST]; 2], frames);
+                        // Who listens hears the sound without it. An export has to know, and ends with this. The one that is
+                        // at fault stays written on the wire, because nobody works here any more.
+                        wire.put(done, &mut [[f32::NAN; MOST]; 2], frames);
+                        leave();
                     }
                 }
                 wire.set_works(0);
