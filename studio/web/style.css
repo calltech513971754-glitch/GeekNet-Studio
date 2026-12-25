@@ -356,12 +356,12 @@ legend { padding: 0; font-size: 13px; }
 
 /* fault reports and updates */
 .fault { display: grid; gap: 16px; }
-.fault .shot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.fault .shot:empty { display: none; }
-.fault .shot img { max-width: 220px; max-height: 140px; border-radius: 8px; }
-.fault .shot p { flex-basis: 100%; }
+.shots { display: grid; gap: 12px; }
+.shots:empty { display: none; }
+.shots .shot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.shots .shot img { width: 180px; max-height: 140px; object-fit: contain; border-radius: 8px; background: #000; }
+.shots .shot .field { flex: 1; min-width: 180px; }
 .fault .details { max-height: 220px; overflow: auto; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-dialog.aside, dialog.aside::backdrop { opacity: 0; }
 .about { display: grid; gap: 16px; }
 .days { display: flex; flex-wrap: wrap; gap: 4px 14px; border: 0; padding: 0; margin: 0; }
 .days legend { padding: 0; margin-bottom: 4px; }
