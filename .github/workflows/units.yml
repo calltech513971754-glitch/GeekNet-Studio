@@ -28,8 +28,11 @@ jobs:
       - run: git -C .. apply .github/units/bench.patch && git -C .. diff --stat
       - run: rustup update stable --no-self-update
       - run: cargo build --release --locked
-      - name: A keyboard and a KORG, as it was before
+      - name: A keyboard and a KORG, with the clock as it was before
         continue-on-error: true
-        run: GEEKNET_BEFORE=1 PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_midi.py -v
+        run: for _ in 1 2; do GEEKNET_BEFORE=c PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_midi.py -v || true; done
       - name: A keyboard and a KORG
-        run: for _ in 1 2 3; do PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_midi.py -v; done
+        run: for _ in 1 2 3 4; do PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_midi.py -v || touch failed; done; [ ! -f failed ]
+      - name: A keyboard and a KORG that come later, as it was before
+        continue-on-error: true
+        run: GEEKNET_BEFORE=n PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_midi.py -v

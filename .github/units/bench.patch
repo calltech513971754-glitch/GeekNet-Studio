@@ -72,7 +72,7 @@ index bab4077..a5376ba 100644
      #[cfg(target_os = "linux")]
      crate::linux::come_first(60);
 diff --git a/recording-studio/src/midi.rs b/recording-studio/src/midi.rs
-index 5331b67..f4d65a3 100644
+index 5331b67..933aa9e 100644
 --- a/recording-studio/src/midi.rs
 +++ b/recording-studio/src/midi.rs
 @@ -38,14 +38,28 @@ impl Wish {
@@ -166,7 +166,7 @@ index 5331b67..f4d65a3 100644
 +        let port = |name: Option<String>, id: String| name.map(|name| Port { name: plain(&name), mark: mark(id) });
 +        let list = |ports: Vec<Option<Port>>| -> Vec<Port> { ports.into_iter().flatten().filter(|port| !port.name.starts_with(NAME) && !port.name.starts_with("Midi Through")).collect() };
 +        #[cfg(target_os = "macos")]
-+        if std::env::var_os("GEEKNET_BEFORE").is_none() {
++        if !std::env::var("GEEKNET_BEFORE").is_ok_and(|before| before.contains('n')) {
 +            hear_news();
 +        }
          // Without it, asking would only fill the journal of the computer.
@@ -255,7 +255,7 @@ index 5331b67..f4d65a3 100644
 -    #[cfg(target_os = "linux")]
 -    crate::linux::come_first(60);
 +    #[cfg(unix)]
-+    if std::env::var_os("GEEKNET_BEFORE").is_none() {
++    if !std::env::var("GEEKNET_BEFORE").is_ok_and(|before| before.contains('c')) {
 +        crate::foreign::come_first(48_000);
 +    }
      let (mut ticks, mut waiting, mut baton, mut ready) = (None::<Consumer<Tick>>, VecDeque::new(), Baton::default(), 0);
@@ -489,10 +489,10 @@ index 39d90ae..c0188ae 100644
                  print(f"{check.__name__}: {check(client, computer)} ({time.monotonic() - began:.0f} seconds)", flush=True)
 diff --git a/recording-studio/tests/test_midi.py b/recording-studio/tests/test_midi.py
 new file mode 100644
-index 0000000..94c6747
+index 0000000..343174b
 --- /dev/null
 +++ b/recording-studio/tests/test_midi.py
-@@ -0,0 +1,236 @@
+@@ -0,0 +1,237 @@
 +"""A keyboard and a KORG at the studio, from the cable to the sound and back. They are made of software, but everything
 +between them and the studio goes through the MIDI of the computer: through Core MIDI on a Mac, here, and through the
 +kernel on Linux, in tests/soundcard.py."""
@@ -714,10 +714,11 @@ index 0000000..94c6747
 +        print(speaks_midi(client, plugs))
 +
 +        # The clock is as even as the music.
-+        _, korg = plugs.put_in()
-+        here, there = client.until(lambda state: plugs.names(state["whole"]["midi"]["inputs"]), 20, "the MIDI plugs")
-+        client.do("wires", wires={"keyboard": here, "channel": None, "korg_in": there, "korg_out": there, "clock": True})
-+        client.until(lambda state: state["whole"]["midi"]["korg"] == [True, True], 20, "the KORG")
++        _, korg = plugs.there
++        client.do("wires", wires={"keyboard": None, "channel": None, "korg_in": None, "korg_out": plugs.NAMES[1], "clock": True})
++        client.until(lambda state: state["whole"]["midi"]["korg"] == [False, True], 20, "the KORG")
++        korg.heard.clear()
++        korg.ticks.clear()
 +        client.do("play", **{"from": 0})
 +        korg.until(lambda heard: heard.count((0xF8,)) > 48 * 5, "five seconds of the clock", 20)
 +        client.do("stop")
