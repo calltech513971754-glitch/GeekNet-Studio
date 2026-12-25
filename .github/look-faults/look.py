@@ -17,7 +17,7 @@ const shot = async (color, w, hh) => { const c = h("canvas", { width: w, height:
 const files = [new File([await shot("#285", 1600, 900)], "a.png", { type: "image/png" }), new File([await shot("#a43", 700, 1000)], "b.png", { type: "image/png" })];
 const f = document.querySelector("input[type=file]"), d = new DataTransfer(); files.forEach((x) => d.items.add(x)); f.files = d.files; f.dispatchEvent(new Event("change"));
 await new Promise((r) => setTimeout(r, 600));
-if (q.get("send")) { const w = document.querySelector("textarea"); w.value = "x y z"; w.dispatchEvent(new Event("input")); document.querySelector("form.fault").requestSubmit(); await new Promise((r) => setTimeout(r, 1500));
+if (q.get("send")) { const w = document.querySelector("textarea"); w.value = "x y z"; w.dispatchEvent(new Event("input")); document.querySelector("form.fault").requestSubmit(); await new Promise((r) => setTimeout(r, 4000));
   try { const i = new Image(); i.src = "data:image/jpeg;base64," + window.sent.shot; await i.decode(); i.style.height = "680px"; const p = document.createElement("p"); p.textContent = `${window.sent.text} / ${window.sent.shot.length} / ${i.naturalWidth}x${i.naturalHeight}`; document.documentElement.innerHTML = "<body style='background:#777'></body>"; document.body.append(p, i); }
   catch (e) { document.title = String(e); document.querySelector("h1").textContent = `${e} ${JSON.stringify(window.sent).slice(0, 300)}`; } }
 })();
@@ -29,7 +29,7 @@ server = subprocess.Popen([sys.executable, "-m", "http.server", "8123", "-d", st
 try:
     for name, query, size in (("he", "l=he&t=dark", "1280,1000"), ("en-light", "l=en&t=light", "1280,1000"), ("ar-phone", "l=ar&t=dark", "500,1100"), ("joined", "l=en&t=dark&send=1", "900,900")):
         out = f"/tmp/{name}.png"
-        subprocess.run(["google-chrome", "--headless=new", "--no-sandbox", "--hide-scrollbars", f"--window-size={size}", "--virtual-time-budget=20000", f"--screenshot={out}", f"http://127.0.0.1:8123/look.html?{query}"], check=False, stderr=subprocess.DEVNULL, timeout=60)
+        subprocess.run(["google-chrome", "--headless=new", "--no-sandbox", "--hide-scrollbars", f"--window-size={size}", "--virtual-time-budget=90000", f"--screenshot={out}", f"http://127.0.0.1:8123/look.html?{query}"], check=False, stderr=subprocess.DEVNULL, timeout=60)
         subprocess.run(["convert", out, "-resize", "900x900", "-quality", "70", out[:-3] + "jpg"], check=False)
         data = pathlib.Path(out[:-3] + "jpg")
         print(f"PICTURE {name}", base64.b64encode((data if data.exists() else pathlib.Path(out)).read_bytes()).decode(), flush=True)
