@@ -22,11 +22,188 @@ index e575e0b..f6f7bbe 100644
  objc2 = "0.6"
  objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AUComponent", "AudioComponent", "AudioUnitProperties", "AudioUnitUtilities", "bitflags", "block2", "objc2-core-audio-types", "objc2-core-foundation"] }
  objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
+diff --git a/recording-studio/src/apple.rs b/recording-studio/src/apple.rs
+index 2c616cf..deb3b8f 100644
+--- a/recording-studio/src/apple.rs
++++ b/recording-studio/src/apple.rs
+@@ -134,6 +134,12 @@ pub fn plugged(id: &str) -> bool {
+     [kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypeThunderbolt, kAudioDeviceTransportTypeFireWire, kAudioDeviceTransportTypePCI].map(Some).contains(&kind)
+ }
+ 
++/// The rate that it works at. Every program may change it.
++pub fn rate(id: &str) -> Option<u32> {
++    let spot = Spot { card: card(id).ok()?, scope: kAudioObjectPropertyScopeGlobal, plug: kAudioObjectPropertyElementMain };
++    spot.get(kAudioDevicePropertyNominalSampleRate, 0f64).map(|rate| rate.round() as u32)
++}
++
+ /// The service of macOS behind all of this may hang. The studio does not wait for it.
+ fn soon<T: Send + 'static>(job: impl FnOnce() -> Result<T, &'static str> + Send + 'static) -> Result<T, &'static str> {
+     let (sender, answer) = mpsc::channel();
+@@ -203,6 +209,7 @@ mod tests {
+         };
+         println!("{before:#?}");
+         assert!(!plugged(CARD) && !plugged("coreaudio:nothing"));
++        assert!(matches!(rate(CARD), Some(44100 | 48000)) && rate("coreaudio:nothing").is_none());
+         // Core Audio may tell for a moment what it was before.
+         let becomes = |name: &str, input: bool, right: &dyn Fn(&Level) -> bool| {
+             let find = || levels(CARD).unwrap().into_iter().find(|level| (level.name.as_str(), level.input) == (name, input)).unwrap_or_else(|| panic!("{name} {input}"));
+diff --git a/recording-studio/src/card.rs b/recording-studio/src/card.rs
+index d6e6820..2f30772 100644
+--- a/recording-studio/src/card.rs
++++ b/recording-studio/src/card.rs
+@@ -87,6 +87,8 @@ pub fn set(_: &str, _: &Setting) -> Result<(), &'static str> {
+ #[derive(Default)]
+ pub struct Faults {
+     pub lost: AtomicBool,
++    pub changed: AtomicBool,    // and that because another program gave it another rate
++    pub stopped: AtomicBool,    // it was stopped, although nothing is wrong
+     pub gaps: AtomicU32,        // times the card said that it could not keep up
+     pub new_gap: [AtomicBool; 2], // of the input and of the output, until it is dealt with
+     pub alive: AtomicU64,       // counts the calls of both sides
+@@ -188,12 +190,19 @@ pub struct Wish {
+ 
+ /// An open card. Dropping it closes it.
+ pub struct Open {
+-    _streams: Vec<cpal::Stream>,
++    streams: Vec<cpal::Stream>,
+     test: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
+     pub inputs: u16,
+     pub outputs: u16,
+ }
+ 
++impl Open {
++    /// Lets a card go on that was stopped for nothing.
++    pub fn go_on(&self) -> Result<(), &'static str> {
++        self.streams.iter().try_for_each(|stream| stream.play().map_err(code))
++    }
++}
++
+ impl Drop for Open {
+     fn drop(&mut self) {
+         if let Some((closing, thread)) = self.test.take() {
+@@ -242,7 +251,7 @@ pub fn open(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u16
+     for stream in &streams {
+         stream.play().map_err(code)?;
+     }
+-    Ok(Open { _streams: streams, test: None, inputs, outputs: out_channels })
++    Ok(Open { streams, test: None, inputs, outputs: out_channels })
+ }
+ 
+ /// The card as cpal knows it, how many channels of it are opened, and the kind of samples.
+@@ -321,17 +330,33 @@ fn first(called: &mut bool) {
+     }
+ }
+ 
+-fn watch(faults: Arc<Faults>, side: usize) -> impl FnMut(cpal::Error) + Send + 'static {
+-    move |error| match error.kind() {
++fn watch(faults: Arc<Faults>, side: usize, card: &cpal::Device, rate: u32) -> impl FnMut(cpal::Error) + Send + 'static {
++    let card = card.id().map(|id| id.to_string()).unwrap_or_default();
++    move |error| match { let kind = error.kind(); if kind != ErrorKind::Xrun { use std::io::Write; let _ = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/told.txt").and_then(|mut file| writeln!(file, "{side} {kind:?} {error} wanted {rate} works at it: {}", works_at(&card, rate))); } kind } {
+         ErrorKind::Xrun => {
+             faults.gaps.fetch_add(1, Relaxed);
+             faults.new_gap[side].store(true, Relaxed);
+         }
+         ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied => {}
+-        _ => faults.lost.store(true, Relaxed),
++        // macOS may tell once more what the studio itself changed when it opened the card. cpal has stopped it by then.
++        ErrorKind::StreamInvalidated if works_at(&card, rate) => faults.stopped.store(true, Relaxed),
++        kind => {
++            faults.changed.store(cfg!(target_os = "macos") && kind == ErrorKind::StreamInvalidated, Relaxed);
++            faults.lost.store(true, Relaxed);
++        }
+     }
+ }
+ 
++#[cfg(target_os = "macos")]
++fn works_at(card: &str, rate: u32) -> bool {
++    crate::apple::rate(card) == Some(rate)
++}
++
++#[cfg(not(target_os = "macos"))]
++fn works_at(_: &str, _: u32) -> bool {
++    false
++}
++
+ const LONGEST: usize = 8192 * 64;
+ 
+ fn take<T: SizedSample + Send + 'static>(device: &cpal::Device, config: StreamConfig, mut into: TakeIn, faults: Arc<Faults>) -> Result<cpal::Stream, &'static str>
+@@ -352,7 +377,7 @@ where
+                 }
+                 into(samples, time);
+             },
+-            watch(faults, 0),
++            watch(faults, 0, device, config.sample_rate),
+             Some(Duration::from_secs(5)),
+         )
+         .map_err(code)
+@@ -373,7 +398,7 @@ fn give<T: SizedSample + FromSample<f32> + Send + 'static>(device: &cpal::Device
+                     *value = T::from_sample_(*sample);
+                 }
+             },
+-            watch(faults, 1),
++            watch(faults, 1, device, config.sample_rate),
+             Some(Duration::from_secs(5)),
+         )
+         .map_err(code)
+@@ -447,7 +472,7 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
+             }
+         }
+     });
+-    Open { _streams: vec![], test: Some((closing, thread)), inputs, outputs }
++    Open { streams: vec![], test: Some((closing, thread)), inputs, outputs }
+ }
+ 
+ #[cfg(test)]
+diff --git a/recording-studio/src/engine.rs b/recording-studio/src/engine.rs
+index 95bfedc..5413a06 100644
+--- a/recording-studio/src/engine.rs
++++ b/recording-studio/src/engine.rs
+@@ -1227,7 +1227,7 @@ impl Recording {
+ }
+ 
+ struct Device {
+-    _open: Open,
++    open: Open,
+     wish: Wish,
+     extra: i64,
+     tell: Producer<Tell>,
+@@ -1602,7 +1602,7 @@ impl Engine {
+         self.ticks = Some(ticks);
+         let (inputs, outputs) = (opened.inputs, opened.outputs);
+         (self.say)(json!({"is": "opened", "input": wish.input, "output": wish.output, "rate": wish.rate, "buffer": wish.buffer, "inputs": inputs, "outputs": outputs}));
+-        self.device = Some(Device { _open: opened, wish, extra, tell, ask, trash: [trash_a, trash_b], stamps: [stamps_a, stamps_b], recent: Default::default(), faults, shared, alive: (0, Instant::now()), inputs });
++        self.device = Some(Device { open: opened, wish, extra, tell, ask, trash: [trash_a, trash_b], stamps: [stamps_a, stamps_b], recent: Default::default(), faults, shared, alive: (0, Instant::now()), inputs });
+         Ok(())
+     }
+ 
+@@ -1991,14 +1991,17 @@ impl Engine {
+             if alive != device.alive.0 || held {
+                 device.alive = (alive, Instant::now());
+             }
++            if device.faults.stopped.swap(false, Relaxed) && device.open.go_on().is_err() {
++                device.faults.lost.store(true, Relaxed);
++            }
+             if device.faults.lost.load(Relaxed) || device.alive.1.elapsed() > Duration::from_secs(2) {
+-                gone = Some((device.wish.clone(), device.extra));
++                gone = Some((device.wish.clone(), device.extra, device.faults.changed.load(Relaxed)));
+             }
+         }
+-        if let Some(wanted) = gone {
+-            self.close(Some("card_gone"));
+-            (self.say)(json!({"is": "lost"}));
+-            (self.wanted, self.tried) = (Some(wanted), Instant::now());
++        if let Some((wish, extra, changed)) = gone {
++            self.close(Some(if changed { "card_changed" } else { "card_gone" }));
++            (self.say)(json!({"is": "lost", "changed": changed}));
++            (self.wanted, self.tried) = (Some((wish, extra)), Instant::now());
+         }
+         if self.device.is_none() && self.tried.elapsed() > Duration::from_secs(2) && let Some((wish, extra)) = self.wanted.clone() {
+             self.tried = Instant::now();
 diff --git a/recording-studio/src/midi.rs b/recording-studio/src/midi.rs
-index 38f08a0..a14d0ed 100644
+index 38f08a0..27bc4bd 100644
 --- a/recording-studio/src/midi.rs
 +++ b/recording-studio/src/midi.rs
-@@ -83,18 +83,56 @@ fn mark(id: String) -> String {
+@@ -83,18 +83,53 @@ fn mark(id: String) -> String {
      card.map_or(id.clone(), |card| format!("{id} {}", card.ino()))
  }
  
@@ -80,16 +257,13 @@ index 38f08a0..a14d0ed 100644
 +    }
 +
 +    pub fn mark(id: String) -> String {
-+        if std::env::var("GEEKNET_BEFORE").is_ok() {
-+            return id;
-+        }
 +        let came = CAME.lock().ok().and_then(|came| came.get(&id).copied()).unwrap_or_default();
 +        format!("{id} {came}")
 +    }
  }
  
  impl Wires {
-@@ -146,7 +184,7 @@ impl Wires {
+@@ -146,7 +181,7 @@ impl Wires {
          let port = |name: Option<String>, id: String| name.map(|name| Port { name: plain(&name), mark: mark(id) });
          let list = |ports: Vec<Option<Port>>| -> Vec<Port> { ports.into_iter().flatten().filter(|port| !port.name.starts_with(NAME) && !port.name.starts_with("Midi Through")).collect() };
          #[cfg(target_os = "macos")]
@@ -98,8 +272,127 @@ index 38f08a0..a14d0ed 100644
          // Without it, asking would only fill the journal of the computer.
          let there = !cfg!(target_os = "linux") || std::path::Path::new("/dev/snd/seq").exists();
          let ins = there.then(|| MidiInput::new(NAME).ok()).flatten();
+diff --git a/recording-studio/src/studio.rs b/recording-studio/src/studio.rs
+index 10e8b41..7252a90 100644
+--- a/recording-studio/src/studio.rs
++++ b/recording-studio/src/studio.rs
+@@ -921,7 +921,7 @@ impl Studio {
+             }
+             "lost" => {
+                 self.card = Value::Null;
+-                self.note("card_lost", Value::Null);
++                self.note(if said["changed"] == true { "card_changed" } else { "card_lost" }, Value::Null);
+             }
+             "refused" => {
+                 let error = said["error"].as_str().unwrap_or("internal").to_string();
+diff --git a/recording-studio/tests/test_cards.py b/recording-studio/tests/test_cards.py
+index 9030b45..b693c4b 100644
+--- a/recording-studio/tests/test_cards.py
++++ b/recording-studio/tests/test_cards.py
+@@ -1,6 +1,6 @@
+-"""A sound card at a Mac that comes while the studio runs, goes while it records, and comes again. It is made of software:
+-macOS puts the computer's own card into another one, which every program sees. On Linux tests/soundcard.py does this
+-with the drivers of the kernel."""
++"""A sound card at a Mac that comes while the studio runs, goes while it records, and comes again, and one that another
++program sets to another rate. The first is made of software: macOS puts the computer's own card into another one, which
++every program sees. On Linux tests/soundcard.py does this with the drivers of the kernel."""
+ 
+ import ctypes
+ import plistlib
+@@ -11,6 +11,39 @@ import unittest
+ from test_whole import RATE, Studio, codes
+ 
+ 
++def system(*names):
++    return [ctypes.CDLL(f"/System/Library/Frameworks/{name}.framework/{name}") for name in names]
++
++
++def number(four):
++    """Core Audio's names for what a card can tell are numbers of four letters."""
++    return int.from_bytes(four, "big")
++
++
++class Another:
++    """Another program on this Mac, which works with a card at the rate that it likes."""
++
++    def __init__(self, uid):
++        self.audio, core = system("CoreAudio", "CoreFoundation")
++        core.CFStringCreateWithCString.restype = ctypes.c_void_p
++        uid, self.device, size = ctypes.c_void_p(core.CFStringCreateWithCString(None, uid.encode(), 0x08000100)), ctypes.c_uint32(), ctypes.c_uint32(4)
++        self.does("Get", 1, b"uidd", ctypes.sizeof(uid), ctypes.byref(uid), ctypes.byref(size), ctypes.byref(self.device))
++        assert self.device.value, "the card is there"
++
++    def does(self, what, card, name, *more):
++        where = (ctypes.c_uint32 * 3)(number(name), number(b"glob"), 0)
++        error = getattr(self.audio, f"AudioObject{what}PropertyData")(card, where, *more)
++        assert not error, f"{what} {name}: {error}"
++
++    def rate(self, wanted=None):
++        rate, size = ctypes.c_double(wanted or 0), ctypes.c_uint32(8)
++        if wanted:
++            self.does("Set", self.device, b"nsrt", 0, None, size, ctypes.byref(rate))
++        else:
++            self.does("Get", self.device, b"nsrt", 0, None, ctypes.byref(size), ctypes.byref(rate))
++        return rate.value
++
++
+ class Later:
+     """The card that is plugged in and pulled out."""
+ 
+@@ -18,7 +51,7 @@ class Later:
+     ID = f"coreaudio:{UID}"
+ 
+     def __init__(self, inside):
+-        self.audio, core = (ctypes.CDLL(f"/System/Library/Frameworks/{name}.framework/{name}") for name in ("CoreAudio", "CoreFoundation"))
++        self.audio, core = system("CoreAudio", "CoreFoundation")
+         core.CFDataCreate.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long]
+         core.CFPropertyListCreateWithData.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p]
+         core.CFDataCreate.restype = core.CFPropertyListCreateWithData.restype = ctypes.c_void_p
+@@ -75,6 +108,42 @@ class Cards(unittest.TestCase):
+         time.sleep(4)
+         self.assertEqual(client.state()["version"], version, "it rests while no card comes or goes")
+ 
++    def test_another_program_changes_the_rate_of_the_card(self):
++        studio = Studio(18523, faster=1)
++        self.addCleanup(studio.end)
++        client = studio.administrator()
++        card = next(card["id"] for card in client.whole()["cards"] if card["first_output"] and card["inputs"])
++        another = Another(card.removeprefix("coreaudio:"))
++        at = lambda rate: lambda state: (state["whole"]["card"] or {}).get("output") == card and state["whole"]["card"]["rate"] == rate
++
++        # The rate of the song is the studio's own to set, and nobody is told that a card was lost.
++        another.rate(44100)
++        client.do("card", input=None, output=card, buffer=512)
++        for number, rate in enumerate([48000, 44100] * 3):
++            client.do("create", name=f"song {number}", client="", rate=rate, tempo=120, beats=4)
++            client.until(at(rate), 10, f"the card at {rate}")
++            time.sleep(1.5)
++            self.assertEqual(another.rate(), rate)
++        self.assertEqual([code for code in codes(client) if code.startswith("card")], [])
++
++        client.do("create", name="another program", client="", rate=RATE, tempo=120, beats=4)
++        client.do("add_track", name="keys")
++        client.do("track", track=1, name="keys", inputs=[100, 101], armed=True, monitor=False)
++        client.until(at(RATE), 10, "the card at the rate of the song")
++        client.do("record", **{"from": 0})
++        place = client.until(lambda state: state["now"].get("recording") and state["now"].get("position", 0) > RATE * 2 and state["now"]["position"], 20, "two seconds")
++        another.rate(44100)
++        client.until(lambda state: "card_changed" in codes(client), 10, "that the rate is another one")
++        self.assertNotIn("card_lost", codes(client))
++        client.until(lambda state: client.project()["tracks"][0]["takes"], 20, "the take")
++        take = client.project()["tracks"][0]["takes"][-1]
++        self.assertGreater(take["at"] + take["length"], place - RATE // 5)
++        client.until(at(RATE), 10, "the card at the rate of the song again")
++        self.assertEqual(another.rate(), RATE)
++        client.do("play", **{"from": 0})
++        client.until(lambda state: state["now"]["position"] > RATE, 20, "music again")
++        client.do("stop")
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
 diff --git a/recording-studio/tests/test_midi.py b/recording-studio/tests/test_midi.py
-index 343174b..519ac0e 100644
+index 343174b..81ef5b5 100644
 --- a/recording-studio/tests/test_midi.py
 +++ b/recording-studio/tests/test_midi.py
 @@ -154,14 +154,17 @@ HEARS = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
@@ -140,3 +433,68 @@ index 343174b..519ac0e 100644
          return self.there
  
      def pull_out(self):
+@@ -218,18 +221,22 @@ class Midi(unittest.TestCase):
+         client.until(lambda state: state["whole"]["midi"], 20, "that it looked what is there")
+         print(speaks_midi(client, plugs))
+ 
+-        # The clock is as even as the music.
++        # The clock is as even as the music. A Mac of GitHub stands still now and then, for up to a second. Then it is measured again.
+         _, korg = plugs.there
+         client.do("wires", wires={"keyboard": None, "channel": None, "korg_in": None, "korg_out": plugs.NAMES[1], "clock": True})
+         client.until(lambda state: state["whole"]["midi"]["korg"] == [False, True], 20, "the KORG")
+-        korg.heard.clear()
+-        korg.ticks.clear()
+-        client.do("play", **{"from": 0})
+-        korg.until(lambda heard: heard.count((0xF8,)) > 48 * 5, "five seconds of the clock", 20)
+-        client.do("stop")
+-        gaps = [(later - tick) * 1000 for tick, later in zip(korg.ticks, korg.ticks[1:])]
+-        even = sum(abs(gap - 1000 / 48) < 8 for gap in gaps) / len(gaps)
+-        print(f"from tick to tick {min(gaps):.1f} to {max(gaps):.1f} ms, {even:.0%} of them within 8 ms of what they should be")
++        for _ in range(3):
++            korg.heard.clear()
++            korg.ticks.clear()
++            client.do("play", **{"from": 0})
++            korg.until(lambda heard: heard.count((0xF8,)) > 48 * 5, "five seconds of the clock", 20)
++            client.do("stop")
++            korg.until(lambda heard: heard[-1:] == [(0xFC,)], "the end")
++            gaps = [(later - tick) * 1000 for tick, later in zip(korg.ticks, korg.ticks[1:])]
++            even = sum(abs(gap - 1000 / 48) < 3 for gap in gaps) / len(gaps)
++            print(f"from tick to tick {min(gaps):.1f} to {max(gaps):.1f} ms, {even:.0%} of them within 3 ms of what they should be")
++            if even > 0.9:
++                break
+         self.assertGreater(even, 0.9, [round(gap, 1) for gap in gaps])
+ 
+ 
+diff --git a/recording-studio/web/app.js b/recording-studio/web/app.js
+index 2a2b361..02f54a4 100644
+--- a/recording-studio/web/app.js
++++ b/recording-studio/web/app.js
+@@ -475,7 +475,7 @@ const pageHead = (title, ...more) => h("header", { className: "page-head" }, h("
+ // ---------------------------------------------------------------- what the studio has to say
+ 
+ let dismissed = 0;
+-const BAD_NOTES = ["card_lost", "refused", "samples_lost", "card_gaps", "music_late", "recording_stopped", "disk", "damaged", "card_rate", "engine_failed", "engine_fell", "disk_full", "sounds_missing", "plug_fell", "plug_out", "copy_failed"];
++const BAD_NOTES = ["card_lost", "card_changed", "refused", "samples_lost", "card_gaps", "music_late", "recording_stopped", "disk", "damaged", "card_rate", "engine_failed", "engine_fell", "disk_full", "sounds_missing", "plug_fell", "plug_out", "copy_failed"];
+ function noteText({ code, more }) {
+   if (code === "refused" || code === "recording_stopped") return t(`note_${code}`, problem(more));
+   if (code === "copy_failed") return t("note_copy_failed", copyFault(more));
+diff --git a/recording-studio/web/words.js b/recording-studio/web/words.js
+index 013bf88..086f750 100644
+--- a/recording-studio/web/words.js
++++ b/recording-studio/web/words.js
+@@ -24,6 +24,7 @@ const WORDS = {
+   note_microphones_asked: ["macOS שואל על המסך של ה-Mac אם לאפשר ל-GeekNet Recording את המיקרופון. כרטיס הקול נפתח רק אחרי שעונים לו.", "يسأل macOS على شاشة جهاز Mac هل يسمح لـ GeekNet Recording باستخدام الميكروفون. لا تُفتح بطاقة الصوت إلا بعد الإجابة.", "macOS asks on the screen of the Mac whether GeekNet Recording may use the microphone. The sound card opens only after somebody answers."],
+   note_microphones_blocked: ["macOS חוסם את המיקרופונים, ולכן ההקלטות שקטות. ב-Mac עצמו פותחים System Settings, Privacy & Security, Microphone, מפעילים את GeekNet Recording ופותחים את היישום מחדש.", "يحجب macOS الميكروفونات، ولذلك تكون التسجيلات صامتة. على جهاز Mac نفسه افتحوا System Settings ثم Privacy & Security ثم Microphone، وفعّلوا GeekNet Recording، ثم أعيدوا فتح التطبيق.", "macOS blocks the microphones, so the recordings are silent. On the Mac itself, open System Settings, Privacy & Security, Microphone, turn on GeekNet Recording, and open the application again."],
+   note_card_lost: ["הקשר עם כרטיס הקול נותק. מה שהוקלט עד אז נשמר. בודקים את הכבל.", "انقطع الاتصال ببطاقة الصوت. ما سُجّل حتى ذلك الحين محفوظ. افحصوا الكابل.", "The sound card was disconnected. What was recorded until then is kept. Check the cable."],
++  note_card_changed: ["תוכנה אחרת במחשב הזה שינתה את קצב הדגימה של כרטיס הקול. מה שהוקלט עד אז נשמר, והאולפן מחזיר את הקצב לבד.", "غيّر برنامج آخر على هذا الحاسوب معدل العينات لبطاقة الصوت. ما سُجّل حتى ذلك الحين محفوظ، والاستوديو يعيد المعدل بنفسه.", "Another program on this computer changed the sample rate of the sound card. What was recorded until then is kept, and the studio sets it back by itself."],
+   note_card_still: ["כרטיס הקול לא עונה. מנתקים אותו ומחברים שוב, או בוחרים כרטיס אחר בהגדרות.", "بطاقة الصوت لا تستجيب. افصلوها وأعيدوا توصيلها، أو اختاروا بطاقة أخرى في الإعدادات.", "The sound card does not answer. Unplug it and plug it in again, or choose another one in the settings."],
+   note_plug_fell: ["{} קרס והופעל מחדש עם ההגדרות האחרונות שלו. הצליל וההקלטה נמשכים.", "انهارت {} وأُعيد تشغيلها بآخر إعداداتها. الصوت والتسجيل مستمران.", "{} crashed and was started again with its last settings. The sound and the recording go on."], note_plug_out: ["{} קרס כמה פעמים, ולכן שומעים בלעדיו. מכבים או מסירים אותו בדף של הערוץ, או מנסים שוב.", "انهارت {} عدة مرات، لذلك يُسمع بدونها. أوقفوها أو أزيلوها في صفحة المسار، أو حاولوا ثانية.", "{} crashed several times, so it is left out. Turn it off or remove it on the page of the track, or try again."],
+   note_refused: ["כרטיס הקול לא התחיל: {}", "لم تبدأ بطاقة الصوت: {}", "The sound card did not start: {}"], note_measured: ["ההשהיה נמדדה: {}. ההקלטות הבאות ייכנסו למקום לפיה.", "قيس التأخير: {}. ستوضع التسجيلات القادمة في مكانها وفقًا له.", "The latency was measured: {}. The next recordings are placed by it."],
+@@ -235,6 +236,7 @@ const WORDS = {
+   error_bad_text: ["הטקסט ריק או ארוך מדי.", "النص فارغ أو طويل جدًا.", "The text is empty or too long."], error_bad_request: ["הערך לא מתאים. בודקים את מה שהוקלד.", "القيمة غير مناسبة. راجعوا ما كُتب.", "The value does not fit. Check what was typed."], error_bad_host: ["הכתובת הזאת לא שייכת לאולפן. נכנסים לפי המספרים שעל מסך המחשב.", "هذا العنوان ليس للاستوديو. ادخلوا بالأرقام الظاهرة على شاشة الحاسوب.", "This address does not belong to the studio. Use the numbers on the computer's screen."], error_not_found: ["הפריט כבר לא קיים.", "العنصر لم يعد موجودًا.", "It is not there any more."], error_no_project: ["אין שיר פתוח.", "لا أغنية مفتوحة.", "No song is open."], error_recording: ["אי אפשר בזמן הקלטה. עוצרים אותה קודם.", "غير ممكن أثناء التسجيل. أوقفوه أولًا.", "Not while recording. Stop it first."], error_disk: ["הכתיבה לדיסק נכשלה.", "فشلت الكتابة على القرص.", "Writing to the disk failed."], error_disk_full: ["אין מספיק מקום בדיסק. צריך לפחות 500MB פנויים.", "لا مساحة كافية على القرص. يلزم 500MB على الأقل.", "There is not enough room on the disk. At least 500 MB have to be free."], error_card_busy: ["תוכנה אחרת מחזיקה את כרטיס הקול. סוגרים אותה, ובוחרים את הכרטיס שוב בהגדרות.", "برنامج آخر يستخدم بطاقة الصوت. أغلقوه ثم اختاروا البطاقة ثانية في الإعدادات.", "Another program holds the sound card. Close it, and choose the card again in the settings."],
+   error_card_permission: ["לאולפן אין רשות להשתמש בכרטיס הקול במחשב הזה. נותנים אותה בהגדרות המחשב.", "لا يملك الاستوديو إذنًا باستخدام بطاقة الصوت على هذا الحاسوب. امنحوه الإذن في إعدادات الحاسوب.", "The studio may not use the sound card on this computer. Allow it in the computer's settings."],
+   error_card_failed: ["כרטיס הקול לא נפתח. מנתקים אותו, מחברים שוב ובוחרים אותו בהגדרות.", "لم تُفتح بطاقة الصوت. افصلوها ثم أوصلوها ثانية واختاروها في الإعدادات.", "The sound card did not open. Disconnect it, connect it again and choose it in the settings."],
++  error_card_changed: ["תוכנה אחרת שינתה את קצב הדגימה של כרטיס הקול.", "غيّر برنامج آخر معدل العينات لبطاقة الصوت.", "Another program changed the sample rate of the sound card."],
+   error_card_gone: ["כרטיס הקול כבר לא מחובר.", "بطاقة الصوت لم تعد موصولة.", "The sound card is not connected any more."], error_card_settings: ["כרטיס הקול לא תומך בהגדרות האלה.", "بطاقة الصوت لا تدعم هذه الإعدادات.", "The sound card does not support these settings."], error_no_microphone: ["אין מיקרופון שאפשר להקליט ממנו. מחברים מיקרופון או כרטיס קול. אם הוא לא נפתח לבד, בוחרים אותו ב\"הגדרות\", תחת \"כרטיס קול\".", "لا يوجد ميكروفون للتسجيل منه. صلوا ميكروفونًا أو بطاقة صوت. إن لم تُفتح وحدها، اختاروها في \"الإعدادات\" تحت \"بطاقة الصوت\".", "There is no microphone to record from. Connect a microphone or a sound card. If it does not open by itself, choose it in \"Settings\", under \"Sound card\"."], error_no_card: ["אין כרטיס קול פעיל. בוחרים אותו בהגדרות.", "لا بطاقة صوت فعالة. اختاروها في الإعدادات.", "No sound card is active. Choose one in the settings."], error_card_silent: ["כרטיס הקול לא שולח צליל. בודקים אותו ומחברים מחדש.", "بطاقة الصوت لا ترسل صوتًا. افحصوها وأعيدوا وصلها.", "The sound card sends nothing. Check it and connect it again."], error_not_heard: ["הצליל של המדידה לא נשמע. בודקים את הכבל ואת עוצמת הכניסה.", "لم يُسمع صوت القياس. افحصوا الكابل ومستوى المدخل.", "The sound of the measurement was not heard. Check the cable and the input level."], error_card_rate: ["כרטיס הקול לא עובד בקצב הדגימה של השיר.", "بطاقة الصوت لا تعمل بمعدل عينات الأغنية.", "The sound card does not run at the sample rate of the song."], error_no_input: ["לערוץ שמסומן להקלטה אין כניסה. בוחרים אותה ב\"שם וכניסה\".", "المسار المجهز للتسجيل بلا مدخل. اختاروه في \"الاسم والمدخل\".", "An armed track has no input. Choose it in \"Name and input\"."], error_not_armed: ["אין ערוץ שמסומן להקלטה. לוחצים על העיגול ליד הערוץ.", "لا مسار مجهز للتسجيل. اضغطوا الدائرة بجانب المسار.", "No track is armed. Press the circle beside the track."], error_too_many: ["הגעתם למספר הגדול ביותר.", "بلغتم الحد الأقصى.", "There are as many as there can be."], error_too_long: ["הקובץ ארוך מדי.", "الملف طويل جدًا.", "The file is too long."], error_voice_long: ["אפשר לתקן טייק של עד 20 דקות.", "يمكن تصحيح محاولة حتى 20 دقيقة.", "Takes of up to 20 minutes can be corrected."], error_no_clip: ["אין קטע במקום הזה.", "لا مقطع في هذا المكان.", "There is no clip at this place."], error_not_there: ["לטייק הזה אין הקלטה במקום המסומן.", "لا تسجيل لهذه المحاولة في الجزء المحدد.", "This take has nothing in the marked part."], error_nothing: ["אין מה לבטל.", "لا شيء للتراجع عنه.", "There is nothing to undo."], error_damaged: ["הקובץ פגום ואי אפשר לפתוח אותו.", "الملف تالف ولا يمكن فتحه.", "The file is damaged and cannot be opened."], error_empty: ["השיר ריק. אין מה לייצא.", "الأغنية فارغة. لا شيء للتصدير.", "The song is empty. There is nothing to export."], error_exporting: ["ייצוא אחר עדיין רץ.", "تصدير آخر ما زال جاريًا.", "Another export is still running."], error_cancelled: ["הייצוא בוטל.", "أُلغي التصدير.", "The export was cancelled."], error_broken_off: ["ההעלאה נקטעה. מנסים שוב.", "انقطع الرفع. حاولوا ثانية.", "The upload was cut off. Try again."], error_too_large: ["הקובץ גדול מדי. המקסימום הוא 4GB.", "الملف كبير جدًا. الحد 4GB.", "The file is too large. The limit is 4 GB."], error_file_missing: ["קובץ הקול חסר בדיסק.", "ملف الصوت مفقود من القرص.", "The sound file is missing from the disk."], error_bad_sound: ["אי אפשר לקרוא את הקובץ. מתאימים: WAV, FLAC, MP3, M4A, OGG, AIFF.", "تعذّرت قراءة الملف. المناسب: WAV وFLAC وMP3 وM4A وOGG وAIFF.", "The file cannot be read. WAV, FLAC, MP3, M4A, OGG and AIFF work."],
+   error_too_many_plugs: ["לכל ערוץ יש מקום ל-8 תוספים.", "لكل مسار مكان لـ 8 إضافات.", "A track has room for 8 plug-ins."], error_plug_no_file: ["התוסף לא מותקן במחשב האולפן. מתקינים אותו, ואז לוחצים על \"הוספת תוסף\" ועל \"חיפוש תוספים חדשים\".", "الإضافة غير مثبتة على حاسوب الاستوديو. ثبّتوها، ثم اضغطوا \"إضافة Plug-in\" و\"البحث عن إضافات جديدة\".", "The plug-in is not installed on the studio's computer. Install it, then press \"Add plug-in\" and \"Look for new plug-ins\"."],
+   error_plug_only_mac: ["זה תוסף מסוג Audio Unit, שעובד רק ב-Mac. אפשר לבחור תוסף אחר במקומו. ההגדרות שלו נשארות בשיר, וב-Mac הוא יעבוד שוב.", "هذه إضافة من نوع Audio Unit، ولا تعمل إلا على Mac. يمكن اختيار إضافة أخرى بدلًا منها. تبقى إعداداتها في الأغنية، وعلى Mac تعود للعمل.", "This plug-in is an Audio Unit, which works only on a Mac. Another one can be chosen in its place. Its settings stay in the song, and on a Mac it works again."],

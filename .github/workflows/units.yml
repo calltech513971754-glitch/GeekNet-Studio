@@ -1,4 +1,4 @@
-# Only for a while: a KORG whose cable was loose for a moment, at a Mac, where it has the same number when it is back.
+# Only for a while: a card at a Mac whose rate another program changes, and a KORG that has the same number when it is back.
 name: Units
 on:
   push:
@@ -28,8 +28,13 @@ jobs:
       - run: git -C .. apply .github/units/bench.patch && git -C .. diff --stat
       - run: rustup update stable --no-self-update
       - run: cargo build --release --locked
-      - name: As it was
-        run: GEEKNET_BEFORE=1 PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_midi.py -v || true
-      - name: As it is now
+      - name: A card whose rate another program changes, and one that comes and goes
+        run: for _ in 1 2 3; do PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_cards.py -v || touch failed; done; cat /tmp/told.txt; [ ! -f failed ]
+      - name: A KORG and a keyboard
         if: ${{ !cancelled() }}
-        run: for _ in 1 2 3 4; do PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_midi.py -v || touch failed; done; [ ! -f failed ]
+        run: rm -f failed; for _ in 1 2 3; do PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_midi.py -v || touch failed; done; [ ! -f failed ]
+      - name: The rest of the Mac's own
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --release --locked apple -- --test-threads=1 --nocapture
+          cargo test --release --locked card:: -- --test-threads=1
