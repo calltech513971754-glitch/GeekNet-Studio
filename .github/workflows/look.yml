@@ -1,0 +1,112 @@
+# Only for a while: every page in Safari, and the studio on a simulated iPad.
+name: Look
+on:
+  push:
+    branches: [claude/project-thread-98ux75]
+    paths: ["recording-studio/**", ".github/look/**", ".github/workflows/look.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: look
+  cancel-in-progress: true
+
+jobs:
+  look:
+    if: contains(github.event.head_commit.message, '[look]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        working-directory: recording-studio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo mdutil -a -i off || true
+      - name: Which iPads there are
+        run: |
+          sw_vers; xcodebuild -version; ls -d /Applications/Xcode*; xcrun simctl list runtimes; xcrun simctl list devices available | grep -E "^--|iPad"
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/devices.json"
+          pad=$(python3 - "$RUNNER_TEMP/devices.json" <<'P'
+          import json, sys
+          found = [(tuple(int(part) for part in runtime.rsplit("iOS-", 1)[1].split("-")), one["name"], one["udid"]) for runtime, devices in json.load(open(sys.argv[1]))["devices"].items() if "iOS-" in runtime for one in devices if one["name"].startswith("iPad")]
+          print(next((udid for _, name, udid in sorted(found, reverse=True) if "Air 11" in name), sorted(found)[-1][2]) if found else "")
+          P
+          )
+          echo "PAD=$pad" >> "$GITHUB_ENV"; echo "the iPad: $pad"
+          if [ -n "$pad" ]; then nohup sh -c "xcrun simctl boot $pad; xcrun simctl bootstatus $pad -b" > "$RUNNER_TEMP/boot.txt" 2>&1 & fi
+      - run: rustup update stable --no-self-update
+      - name: What an earlier run has built
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=built-${{ matrix.os }}&per_page=1" --jq '.artifacts[0].workflow_run.id // empty')
+          if [ -n "$run" ]; then
+            gh run download "$run" -R "$GITHUB_REPOSITORY" -n "built-${{ matrix.os }}" -D "$RUNNER_TEMP/built"
+            tar -C / -xzf "$RUNNER_TEMP/built/built.tar.gz"
+            rm -r "$RUNNER_TEMP/built"
+          fi
+      - run: cargo build --locked --config 'profile.dev.package."*".opt-level=1' --config 'profile.dev.opt-level=0'
+      - name: Keep what was built
+        continue-on-error: true
+        run: tar -czf "$RUNNER_TEMP/built.tar.gz" "$HOME/.cargo/registry" "$PWD/target/debug" && ls -l "$RUNNER_TEMP/built.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: built-${{ matrix.os }}
+          path: ${{ runner.temp }}/built.tar.gz
+          compression-level: 0
+          retention-days: 2
+      - name: A studio with something in it
+        run: |
+          mkdir -p "$RUNNER_TEMP/look"
+          nohup python3 -u -B ../.github/look/prepare.py "$PWD/target/debug/geeknet-recording" "$RUNNER_TEMP/look/studio" > "$RUNNER_TEMP/look/studio.txt" 2>&1 &
+          for _ in $(seq 180); do [ -f "$RUNNER_TEMP/look/studio/ready.json" ] && break; sleep 1; done
+          tail -20 "$RUNNER_TEMP/look/studio.txt"; uptime; tail -3 "$RUNNER_TEMP/boot.txt"
+      - name: Every page in Safari
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          sudo safaridriver --enable
+          nohup safaridriver -p 4444 > "$RUNNER_TEMP/look/driver.txt" 2>&1 &
+          sleep 3
+          node ../.github/look/look.js http://localhost:4444 http://localhost:8490 "$RUNNER_TEMP/look" || true
+          cat "$RUNNER_TEMP/look/driver.txt"
+          for one in "$RUNNER_TEMP"/look/pages/*.png; do
+            name=$(basename "$one" .png); sips -Z 1000 -s format jpeg -s formatOptions 50 "$one" --out "$RUNNER_TEMP/look/pages/$name.jpg" > /dev/null
+            echo "$name.jpg, a JPEG in base64: $(base64 -i "$RUNNER_TEMP/look/pages/$name.jpg")"
+          done
+      - name: The studio on an iPad
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          [ -n "$PAD" ] || { echo "no iPad here"; exit 0; }
+          here=$(ipconfig getifaddr en0 || ipconfig getifaddr en1); echo "this Mac: $here"; pictures="$RUNNER_TEMP/look/ipad"; mkdir -p "$pictures"
+          curl -sk "https://$here:8490/api/setup"; echo
+          nohup python3 -u -B ../.github/look/probe.py "$RUNNER_TEMP/look/studio/data/tls.crt" "$RUNNER_TEMP/look/studio/data/tls.key" 8491 > "$RUNNER_TEMP/look/probe.txt" 2>&1 &
+          for _ in $(seq 60); do grep -q "Device already booted\|Finished" "$RUNNER_TEMP/boot.txt" && break; sleep 5; done; tail -5 "$RUNNER_TEMP/boot.txt"; uptime
+          secret=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["secrets"]["tablet"])' "$RUNNER_TEMP/look/studio/ready.json")
+          export TEST_RUNNER_STUDIO="https://$here:8490" TEST_RUNNER_PROBE="https://$here:8491/" TEST_RUNNER_PICTURES="$pictures" TEST_RUNNER_NAME=tablet TEST_RUNNER_PASSWORD="a password for tests" TEST_RUNNER_SECRET="$secret"
+          cd ../.github/look
+          xcodebuild test -project Look.xcodeproj -scheme Look -destination "id=$PAD" -derivedDataPath "$RUNNER_TEMP/derived" 2>&1 | grep -vE "^\s+(cd|export|/Applications|builtin-)|^$" | cut -c1-1500 | tail -900 || true
+      - name: What was seen and heard
+        if: ${{ !cancelled() }}
+        run: |
+          cat "$RUNNER_TEMP/look/probe.txt"; echo; cat "$RUNNER_TEMP/look/studio.txt"
+          for one in "$RUNNER_TEMP"/look/ipad/*.jpg; do
+            sips -Z 1000 -s formatOptions 50 "$one" > /dev/null; echo "$(basename "$one"), a JPEG in base64: $(base64 -i "$one")"
+          done
+          touch "$RUNNER_TEMP/look/studio/stop"

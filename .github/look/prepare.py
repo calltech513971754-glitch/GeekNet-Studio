@@ -1,0 +1,91 @@
+"""A studio with something in it for somebody who looks at it in Safari and on an iPad, and what it hears meanwhile.
+python3 prepare.py PROGRAM FOLDER"""
+
+import atexit
+import json
+import math
+import os
+import re
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parents[2] / "recording-studio/tests"))
+from client import Client
+
+PROGRAM, FOLDER = sys.argv[1], Path(sys.argv[2])
+PASSWORD, RATE = "a password for tests", 48_000
+
+
+def say(*words):
+    print(time.strftime("%H:%M:%S"), "STUDIO", *words, flush=True)
+
+
+def tone(seconds, *pitches):
+    count = int(seconds * RATE)
+    data = b"".join(struct.pack("<h", int(sum(9000 / len(pitches) * math.sin(index * pitch * 2 * math.pi / RATE) * math.exp(-5 * (index % (RATE // 2)) / RATE) for pitch in pitches))) for index in range(count))
+    return b"RIFF" + struct.pack("<I", 36 + len(data)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, RATE, RATE * 2, 2, 16) + b"data" + struct.pack("<I", len(data)) + data
+
+
+settings = {**os.environ, "GEEKNET_RECORDING_DATA": str(FOLDER / "data"), "GEEKNET_TEST_CARD": "1"}
+FOLDER.mkdir(parents=True, exist_ok=True)
+subprocess.run([PROGRAM, "network", "on"], env=settings, check=True)
+output = open(FOLDER / "output.txt", "wb")
+studio = subprocess.Popen([PROGRAM, "run"], env=settings, stdout=output, stderr=subprocess.STDOUT)
+atexit.register(studio.terminate)
+admin = Client("http://localhost:8490")
+for _ in range(300):
+    try:
+        admin.get("setup")
+        break
+    except OSError:
+        time.sleep(0.2)
+code = re.search(r"Setup code: (\S+)", (FOLDER / "output.txt").read_text())[1]
+admin.set_up(code, "admin", PASSWORD)
+admin.do("card", input="test", output="test", buffer=256)
+admin.until(lambda state: (state["whole"]["card"] or {}).get("output") == "test", 60, "the card for tests")
+secrets = {}
+for name in ("safari", "tablet"):
+    admin.post("users", {"do": "add", "name": name, "password": PASSWORD, "role": "engineer"})
+    secrets[name] = Client(admin.address).sign_in(name, PASSWORD).secret
+admin.upload("library-file", tone(6, 220, 330), name="עוד, לה 3.wav")
+admin.upload("library-file", tone(3, 440), name="Kanun 440 take with a rather long name.wav")
+admin.do("create", name="ליל אהבה", client="להקת הגליל", rate=RATE, tempo=90, beats=4)
+admin.do("desk", desk={**admin.whole()["desk"], "count_in": 0, "click": False})
+for name, inputs in (("סמיר, קול ראשי", [0]), ("עוד", [100, 101]), ("להקה עם שם ארוך במיוחד", [102, 103])):
+    admin.do("add_track", name=name)
+    track = admin.project()["tracks"][-1]
+    admin.do("track", track=track["id"], name=name, inputs=inputs, armed=True, monitor=False)
+line = admin.live()
+line.say({"play": "start", "part": "one"})
+for key in (62, 65, 69):
+    line.say({"play": "on", "key": key, "strength": 0.8})
+admin.record(0, 6)
+line.say({"play": "stop"})
+line.close()
+for track in admin.project()["tracks"]:
+    admin.do("track", track=track["id"], name=track["name"], inputs=track["inputs"], armed=False, monitor=False)
+admin.do("export", stems=False, format="wav", peak=-1)
+admin.until(lambda state: state["exports"] and state["exports"][-1]["state"] != "working", 120, "an export")
+say("notes", admin.whole()["notes"])
+(FOLDER / "ready.json").write_text(json.dumps({"password": PASSWORD, "secrets": secrets}))
+say("ready")
+
+before, loud, said = None, 0.0, 0.0
+while not (FOLDER / "stop").exists():
+    try:
+        now = admin.state()["now"]
+    except OSError as error:
+        say("no answer", error)
+        time.sleep(1)
+        continue
+    loud = max(loud, *now["mix"]) if now.get("mix") else loud
+    if time.monotonic() - said > 1 and round(loud, 3) != before:
+        say("mix", round(loud, 3))
+        before, said = round(loud, 3), time.monotonic()
+        loud = 0.0
+    time.sleep(0.1)
+studio.terminate()
+say("end", studio.wait(30))
