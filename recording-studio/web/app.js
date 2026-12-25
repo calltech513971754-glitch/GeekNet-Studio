@@ -71,6 +71,13 @@ const barChoices = (beats) => options([...new Set([2, 3, 4, 5, 6, 7, 8, 9, 10, 1
 const choice = (label, list, selected, onchange, more = {}) =>
   h("select", { "aria-label": label, onchange: (event) => onchange(event.target.value), ...more }, options(list, selected));
 const ltr = (text) => h("bdi", { className: "ltr" }, text);
+/** "2 / 5" in every language. Between Hebrew and Arabic words it would turn into "5 / 2". */
+const outOf = (done, all) => `\u2066${done} / ${all}\u2069`;
+/** A file's name in parts, or its ending would stand before a Hebrew name, and the time before the day. */
+const fileParts = (file) => {
+  const [, name, made, kind] = /^(.*?)(?: - (\d{4}-\d\d-\d\d \d\d\.\d\d(?:\.\d\d)?))?\.(\w{2,9})$/.exec(file) ?? [file, file];
+  return [h("bdi", {}, name), kind && [" · ", ltr(kind.toUpperCase())], made && [" · ", ltr(made)]];
+};
 
 /** Asks for a file that the studio makes at this moment, and lets the browser keep it. */
 async function keepFile(path, name, body) {
@@ -849,7 +856,7 @@ function activitySettings() {
     part("div", "list scroll-x", () => settingsData.activity, () => h("table", { className: "data" },
       h("thead", {}, h("tr", {}, ["when", "user", "what", "address"].map((name) => h("th", { scope: "col" }, t(`activity_${name}`))))),
       h("tbody", {}, (settingsData.activity ?? []).map((row) => h("tr", {}, h("td", {}, date(row.time)), h("td", {}, ltr(row.user || "—")),
-        h("td", {}, t(`did_${row.what}`), row.more !== null && row.what !== "signed_in" && [" · ", h("bdi", {}, row.what === "sign_in_failed" ? problem(row.more) : String(row.more))]), h("td", {}, ["127.0.0.1", "::1"].includes(row.address) ? t("activity_here") : ltr(row.address)))))))];
+        h("td", {}, t(`did_${row.what}`), row.more !== null && row.what !== "signed_in" && [" · ", ["downloaded", "export_removed"].includes(row.what) ? fileParts(row.more) : h("bdi", {}, row.what === "sign_in_failed" ? problem(row.more) : String(row.more))]), h("td", {}, ["127.0.0.1", "::1"].includes(row.address) ? t("activity_here") : ltr(row.address)))))))];
 }
 
 const aboutSettings = () => [h("h2", {}, t("settings_about")), h("div", { className: "card" }, h("p", {}, ltr(`GeekNet Recording Studio ${me.version}`)), h("p", {}, t("about_local")), h("p", {}, t("about_korg")), h("p", {}, t("about_vst")), h("p", { className: "muted" }, t("about_sounds")),

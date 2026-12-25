@@ -256,7 +256,7 @@ function addPlug(track) {
       button(t("plug_add_this"), () => add(plug), "small", { "aria-label": t("plug_add_named", plug.name), disabled: busy }))));
   });
   const works = part("div", "toolbar", () => [installed?.number, looks, looking], () => [
-    looks ? [looking && h("progress", { value: looking.done, max: Math.max(1, looking.all) }), h("span", { className: "muted", role: "status" }, looking ? t("plugs_looking", `${looking.done} / ${looking.all}`) : t("loading"))]
+    looks ? [looking && h("progress", { value: looking.done, max: Math.max(1, looking.all) }), h("span", { className: "muted", role: "status" }, looking ? t("plugs_looking", outOf(looking.done, looking.all)) : t("loading"))]
       : [button(t("plugs_look"), look, "small", { symbol: "refresh", disabled: recording }), installed && good().some(plays) && h("span", { className: "muted" }, t("plugs_instruments"))]]);
   const broken = part("div", "", () => installed?.number, () => {
     const list = [...installed?.files.map((file) => [file.file.split("/").pop(), file.file, file]) ?? [], ...installed?.plugs.filter((plug) => plug.error).map((plug) => [plug.name, plug.file, plug]) ?? []];

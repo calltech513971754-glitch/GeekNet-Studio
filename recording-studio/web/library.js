@@ -59,7 +59,7 @@ function libraryTable() {
   const head = (name) => h("th", { scope: "col", "aria-sort": librarySort.by === name ? (librarySort.down ? "descending" : "ascending") : null },
     h("button", { type: "button", className: "sort", onclick: () => { librarySort = { by: name, down: librarySort.by === name ? !librarySort.down : ["added", "size"].includes(name) }; refresh(); } }, t(`library_${name}`)));
   const shown = found.slice(0, 500);    // more is slow to draw, and nobody reads it
-  return [h("p", { className: "muted" }, t("library_count", `${shown.length} / ${library.items.length}`), " ", t("library_heard_here")),
+  return [h("p", { className: "muted" }, t("library_count", outOf(shown.length, library.items.length)), " ", t("library_heard_here")),
     !found.length ? h("p", { className: "empty" }, t("nothing_found")) : h("div", { className: "list scroll-x" }, h("table", { className: "data library" },
       h("thead", {}, h("tr", {}, h("th", { scope: "col" }, h("span", { className: "hidden-text" }, t("library_listen"))), Object.keys(COLUMNS).map(head), h("th", {}))),
       h("tbody", {}, shown.map((item) => libraryRow(item, may)))))];
@@ -114,7 +114,7 @@ async function openRhythm(item) {
 async function keepFiles(files) {
   const kept = [], failed = [];
   for (const [index, file] of files.entries()) {
-    const many = files.length > 1 ? `${index + 1} / ${files.length} · ` : "";
+    const many = files.length > 1 ? `${outOf(index + 1, files.length)} · ` : "";
     try { kept.push(await upload(`library-file?${new URLSearchParams({ name: file.name })}`, file, (part) => toast(`${many}${t("import_works", file.name)} ${Math.round(part * 100)}%`))); } catch (error) { failed.push(`${file.name}: ${error.message}`); }
   }
   toast(failed.length ? failed.slice(0, 3).join(" · ") : t("library_kept", kept.length));

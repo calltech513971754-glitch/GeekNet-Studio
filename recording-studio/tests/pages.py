@@ -3,11 +3,11 @@ faults of the pages; and a hand that plays the keys and listens to files. The br
 comes with it: with Safari on a Mac, and with Chrome and Firefox on GitHub's computers. Firefox plays nothing without a
 sound card, or a pulseaudio that acts as if there was one.
 
-    python3 -B tests/pages.py safari|preview|chrome|firefox|webkit [FOLDER]
+    python3 -B tests/pages.py safari|chrome|firefox|webkit [FOLDER]
 
-FOLDER gets the pictures. PROGRAM=file names the program. Safari has to allow it once: sudo safaridriver --enable, and so
-has "preview", Apple's Safari Technology Preview. "webkit" is the engine of Safari on Linux, WebKitGTK, whose bars for
-scrolling take room, as they do on a Mac with a mouse. It needs a screen, such as the one of xvfb-run."""
+FOLDER gets the pictures. PROGRAM=file names the program. Safari has to allow it once: sudo safaridriver --enable.
+"webkit" is the engine of Safari on Linux, WebKitGTK, whose bars for scrolling take room, as they do on a Mac with a mouse.
+It needs a screen, such as the one of xvfb-run."""
 
 import base64
 import json
@@ -27,12 +27,12 @@ from test_whole import PASSWORD, RATE, Studio, sound, style_file
 # The program that steers it, its port, and what it is told. Two of them can work at the same time.
 DRIVERS = {
     "safari": (["safaridriver", "--port", "{}"], 18591, {}),
-    "preview": (["/Applications/Safari Technology Preview.app/Contents/MacOS/safaridriver", "--port", "{}"], 18595, {"browserName": "Safari Technology Preview"}),
     "chrome": (["chromedriver", "--port={}"], 18592, {"goog:chromeOptions": {"args": ["--headless=new", "--no-sandbox"]}}),
     "firefox": (["geckodriver", "--port", "{}"], 18593, {"moz:firefoxOptions": {"args": ["-headless"]}}),
     "webkit": (["WebKitWebDriver", "--port={}"], 18594, {"browserName": "MiniBrowser", "webkitgtk:browserOptions": {"binary": "/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser", "args": ["--automation"]}}),
 }
-SIZES = {"he": (1440, 900), "ar": (1024, 768), "en": (800, 1000)}       # a language for each, or it takes for ever
+# A computer, two tablets, and a phone upright and lying. A language for each, or it takes for ever.
+SIZES = (("he", 1440, 900), ("ar", 1024, 768), ("en", 800, 1000), ("he", 390, 844), ("en", 844, 390))
 # A rhythm of two parts, as a KORG writes it. The first one has two chord variations.
 DRUMS = [(step * 192, 10, 36 if step % 4 == 0 else 38 if step % 4 == 2 else 42, 110 if step % 4 == 0 else 80, 90) for step in range(8)]
 STYLE = style_file([("v1cv1", 1, [*DRUMS, (0, 9, 36, 100, 700), (768, 9, 43, 90, 700), (0, 12, 60, 80, 300), (0, 12, 64, 80, 300), (768, 12, 67, 80, 300)]), ("v1cv2", 1, DRUMS), ("e1cv1", 2, [*DRUMS, (0, 9, 36, 100, 1500)])])
@@ -62,6 +62,14 @@ FAULTS = """() => {
     for (texts.currentNode = place; texts.nextNode();) for (const match of texts.currentNode.data.matchAll(/[A-Za-z]®|[א-ת]-\u2060?[A-Za-z]/g)) {
       const [first, last] = [match.index, match.index + match[0].length - 1].map((at) => box(texts.currentNode, at));
       if (first.width && last.width && (match[0].endsWith("®") ? last.left < first.left : Math.abs(first.top - last.top) > 4)) found.push(`torn apart: ${texts.currentNode.data.slice(match.index, match.index + 12)}`);
+    }
+  }
+  // A number stands behind its word, wherever the names around them begin, and the ending of a file behind its name.
+  for (const place of places) {
+    const texts = document.createTreeWalker(place, NodeFilter.SHOW_TEXT);
+    while (texts.nextNode()) for (const match of texts.currentNode.data.matchAll(/([A-Za-z]{2,}|[א-ת\\u0600-\\u06ff]{2,}) \\u2068?\\d|[^\\s.]\\.(wav|flac|mp3|mid|zip)\\b/g)) {
+      const [first, last] = [match.index, match.index + match[0].length - 1].map((at) => box(texts.currentNode, at));
+      if (first.width && last.width && Math.abs(first.top - last.top) < 4 && (last.left < first.left) !== /^[א-ת\\u0600-\\u06ff]{2}/.test(match[0])) found.push(`turned round: ${match[0]}`);
     }
   }
   for (const one of all("select option")) if (getComputedStyle(one.closest("select")).direction === "rtl" && /^[−-]?\\d.*[a-z]/i.test(one.textContent)) found.push(`turned round: ${one.textContent}`);
@@ -239,36 +247,36 @@ class Person:
 
     def every_page(self, language, width, height):
         browser = self.browser
-        browser.ask("POST", "/window/rect", x=0, y=25, width=width, height=height)
+        browser.size(width, height)
         browser.run("(language) => { localStorage.setItem('language', language); setTimeout(() => location.reload(), 50); }", language)
         time.sleep(1)
         self.back()
         for page in ("projects", "song", "keys", "library", "korg", "settings", "guide"):
             self.go(page)
-            self.look(f"{language}-{page}")
+            self.look(f"{language}-{width}-{page}")
             if page == "settings":
                 browser.run("() => [...document.querySelectorAll('main h3')].find((one) => one.textContent === t('own_levels')).scrollIntoView()")
-                self.look(f"{language}-levels")
+                self.look(f"{language}-{width}-levels")
             if page == "library":
                 self.press("score_open", "ערב חאפלה")
                 browser.there(".score .notes canvas")
-                self.look(f"{language}-score")
+                self.look(f"{language}-{width}-score")
                 self.go(page)
             if page == "song":
                 self.opens_what_was_played()
-                self.look(f"{language}-played")
+                self.look(f"{language}-{width}-played")
                 self.go(page)
             for tab in range(1, browser.run("(tabs) => document.querySelectorAll(tabs).length", TABS)):
                 browser.run("(tabs, tab) => { document.querySelectorAll(tabs)[tab].click(); }", TABS, tab)
-                self.look(f"{language}-{page}-{tab}")
+                self.look(f"{language}-{width}-{page}-{tab}")
 
-    def dialogs(self, language):
+    def dialogs(self, language, width):
         browser = self.browser
         for page, button in (("projects", "project_new"), ("song", "project_details"), ("song", "track_add"), ("song", "tempo_change"), ("song", "export"), ("library", "library_edit")):
             self.go(page)
             self.press(button)
             browser.there("dialog[open]")
-            self.look(f"{language}-dialog-{button}")
+            self.look(f"{language}-{width}-dialog-{button}")
             browser.run("() => document.querySelectorAll('dialog').forEach((box) => box.close())")
 
     def answers_on_a_tablet(self):
@@ -510,7 +518,7 @@ class Person:
         if not browser.run("() => 'wakeLock' in navigator"):
             return print(f"{browser.name} does not let a page keep the screen on, or not without encryption")
         browser.click("main h1")
-        time.sleep(7 if browser.name in ("safari", "preview") else 0)  # it forgets a touch after a few seconds
+        time.sleep(7 if browser.name == "safari" else 0)  # it forgets a touch after a few seconds
         client.do("play", **{"from": 0})
         browser.until(lambda: browser.run("() => window.light?.released === false"), "a screen that stays on", 10)
         client.do("stop")
@@ -621,9 +629,9 @@ def main(name, folder):
         browser = Browser(name, folder)
         person = Person(browser, studio, secret)
         steps = [("comes in", person.comes_in)]
-        for language, size in SIZES.items():
-            steps.append((f"every page, {language}, {size[0]} wide", lambda language=language, size=size: person.every_page(language, *size)))
-            steps.append((f"questions, {language}", lambda language=language: person.dialogs(language)))
+        for size in SIZES:
+            steps.append((f"every page, {size[0]}, {size[1]} wide", lambda size=size: person.every_page(*size)))
+            steps.append((f"questions, {size[0]}, {size[1]} wide", lambda size=size: person.dialogs(*size[:2])))
         steps += [("shows whole faders", person.shows_whole_faders), ("answers on a tablet", person.answers_on_a_tablet), ("plays the keys", person.plays_the_keys), ("listens", person.listens), ("finds the KORG", person.finds_the_korg), ("brings a rhythm", person.brings_a_rhythm), ("edits a rhythm", person.edits_a_rhythm), ("edits what was played", person.edits_what_was_played), ("stays on", person.stays_on), ("begins", person.begins)]
         for what, step in steps:
             began = time.monotonic()

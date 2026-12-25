@@ -227,7 +227,7 @@ function addSounds() {
   const bring = async (files) => {
     const failed = [];
     for (const [index, file] of files.entries()) {
-      const said = (part) => works(true, `${index + 1} / ${files.length} · ${t("import_works", file.name)} ${Math.round(part * 100)}%`);
+      const said = (part) => works(true, `${outOf(index + 1, files.length)} · ${t("import_works", file.name)} ${Math.round(part * 100)}%`);
       said(0);
       try {
         const item = await upload(`library-file?${new URLSearchParams({ name: file.name })}`, file, said);
@@ -245,7 +245,7 @@ function addSounds() {
     for (const [index, { id, about, marks }] of items.entries()) {
       let pitch = marks?.pitch ?? null;
       if (pitch === null && !drums) {
-        works(true, t("built_listens", `${index + 1} / ${items.length}`));
+        works(true, t("built_listens", outOf(index + 1, items.length)));
         try { ({ pitch } = await libraryDo("pitch", { id })); } catch (error) { return works(false, `${about.name}: ${error.message}`); }
         pitch ??= noteIn(about.name);
         if (pitch === null) unknown.push(about.name);

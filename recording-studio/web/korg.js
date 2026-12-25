@@ -153,7 +153,7 @@ async function bringSets(files) {
     try {
       ({ id } = await korgDo("begin"));
       let done = 0;
-      for (const [path, file] of set.files) { await upload(`korg-file?${new URLSearchParams({ id, path })}`, file); done += 1; toast(`${set.name}: ${done} / ${set.files.length}`); }
+      for (const [path, file] of set.files) { await upload(`korg-file?${new URLSearchParams({ id, path })}`, file); done += 1; toast(`${set.name}: ${outOf(done, set.files.length)}`); }
       await korgDo("finish", { id, name: set.name, model });
       toast(t("set_added", set.name));
     } catch (error) { toast(`${set.name}: ${error.message}`); if (id) korgDo("drop", { id }).catch(() => {}); }

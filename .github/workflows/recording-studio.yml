@@ -93,10 +93,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: sudo python3 -u -B tests/installation.py linux/geeknet-recording newer/geeknet-recording
 
-  # Macs are seldom free. Whichever comes builds the application for both kinds and tests it, and the first one that can do
-  # every test releases it. On macos-26-intel Safari opens no window for its driver, with any page:
-  # https://github.com/actions/runner-images/issues/15262
+  # Macs are seldom free, but macos-26-intel mostly is. Whichever comes builds the application for both kinds and tests it,
+  # and the first one that passes releases it. On macos-26-intel neither Safari nor Safari Technology Preview opens a window
+  # for its driver (https://github.com/actions/runner-images/issues/15262). So no Mac begins before every page has been
+  # looked at in the engine of Safari on Linux.
   mac:
+    needs: linux
     strategy:
       fail-fast: false
       matrix:
@@ -149,7 +151,7 @@ jobs:
           name: window-${{ matrix.os }}
           path: ${{ runner.temp }}/window/*.jpg
       - name: Release
-        if: contains(github.event.head_commit.message, '[mac]') && matrix.os != 'macos-26-intel'
+        if: contains(github.event.head_commit.message, '[mac]')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

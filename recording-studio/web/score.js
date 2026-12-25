@@ -87,7 +87,7 @@ async function openTaken(track, take, clip) {
     return { now, title: takenTitle(track, take), home: "song", taken: { track, take, begin, first, voices, now: false }, channel: 1, view: "first" };
   });
 }
-const takenTitle = (track, take) => `${trackOf(track).name} · ${takeName(trackOf(track), take)}`;
+const takenTitle = (track, take) => `\u2068${trackOf(track).name}\u2069 · ${takeName(trackOf(track), take)}`;
 /** Where the studio is asked about them. begin: they stay on the bars on which they were opened, also when the song has changed.
     before: the takes that this one was made of. The song may have gone a step back since then. */
 function takenAt({ track, take, clip, begin, before = [] }) {
@@ -325,7 +325,7 @@ function scorePage() {
   follow(line, moveScoreLine);
   const at = () => [score.turn, score.part, score.channel, language, me.role], { taken, home } = score;
   if (taken && is("musician")) readInstruments();
-  return [pageHead(h("bdi", {}, score.title), button(t(home === "library" ? "sample_back" : `score_back_${home}`), () => show(home), "", home === "korg" ? {} : { symbol: home === "song" ? "studio" : home }), !taken && button(t("korg_file_open"), scoreForKorg, "", { symbol: "korg" }),
+  return [pageHead(taken ? score.title : h("bdi", {}, score.title), button(t(home === "library" ? "sample_back" : `score_back_${home}`), () => show(home), "", home === "korg" ? {} : { symbol: home === "song" ? "studio" : home }), !taken && button(t("korg_file_open"), scoreForKorg, "", { symbol: "korg" }),
     is("engineer") && part("span", "", () => Boolean(score.busy), () => button(t(scoreDoes()), sendScore, "main", { disabled: Boolean(score.busy) }))),
   h("div", { className: `score${taken ? " taken" : ""}` },
     part("div", "toolbar", () => [Boolean(heardPart), score.back.length > 0, score.ahead.length > 0, scoreTool, scoreGrid, score.folded, isDrums(score.channel), score.now.tempo, language], scoreBar),

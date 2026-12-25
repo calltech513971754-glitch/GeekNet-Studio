@@ -1,5 +1,5 @@
-# Only for a while: whether Apple's Safari Technology Preview can look at every page on the Mac on which Safari opens no
-# window for its driver, and how the pages are there with bars for scrolling that take room, as on a Mac with a mouse.
+# Only for a while: why Safari does not come to its driver on macos-26-intel, the Mac that is mostly free, and what helps.
+# https://github.com/actions/runner-images/issues/15262
 name: Preview
 on:
   push:
@@ -12,46 +12,39 @@ permissions:
 jobs:
   preview:
     runs-on: macos-26-intel
-    timeout-minutes: 90
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          path: new
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: 6ff4ce53aee1f62b6b4e28121dc973e0b9b8d52b
-          path: old
-      - run: sudo mdutil -a -i off || true
-      - name: The browser
+      - name: Safari and its driver
+        shell: bash
         run: |
-          sw_vers; date -u +%T
-          HOMEBREW_NO_AUTO_UPDATE=1 brew install --cask safari-technology-preview 2>&1 | tail -5
-          date -u +%T
-          defaults read "/Applications/Safari Technology Preview.app/Contents/Info" CFBundleShortVersionString
-          sudo "/Applications/Safari Technology Preview.app/Contents/MacOS/safaridriver" --enable; echo "enabled $?"
-      - name: Build
-        run: |
-          rustup update stable --no-self-update
-          for one in new old; do (cd $one/recording-studio && CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo build --release --locked 2>&1 | tail -2 && cp "$RUNNER_TEMP/target/release/geeknet-recording" "$RUNNER_TEMP/$one-program" && "$RUNNER_TEMP/$one-program" --version); done
-      - name: Every page
-        run: |
-          look() { # PROGRAM NAME
-            mkdir -p "$RUNNER_TEMP/$2"
-            echo "=== $2, $(date -u +%T)"
-            PROGRAM="$RUNNER_TEMP/$1-program" python3 -u -B new/recording-studio/tests/pages.py preview "$RUNNER_TEMP/$2" || { echo "exit $?"; tail -5 "$RUNNER_TEMP/$2/driver.txt"; }
+          set +e; set +o pipefail
+          picture() { screencapture -x -t jpg screen.jpg && sips -Z 1100 -s formatOptions 45 screen.jpg > /dev/null && echo "$1.jpg, a JPEG in base64: $(base64 -i screen.jpg)"; }
+          ask() {
+            echo "=== $1, $(date -u +%T)"
+            safaridriver --port 18591 --diagnose > driver.txt 2>&1 & driver=$!
+            sleep 2
+            answer=$(curl -s -m 170 -X POST http://localhost:18591/session -d '{"capabilities":{"alwaysMatch":{"browserName":"safari"}}}')
+            echo "$(date -u +%T) ${answer:0:700}"
+            picture "$2"
+            session=$(echo "$answer" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+            [ -n "$session" ] && curl -s -m 20 -X DELETE "http://localhost:18591/session/$session"
+            kill $driver; wait $driver 2> /dev/null; tail -5 driver.txt; killall Safari 2> /dev/null; sleep 1; echo
           }
-          look new new
-          defaults write -g AppleShowScrollBars -string Always
-          look new new-bars
-          look old old-bars
-      - name: Pictures
-        if: ${{ !cancelled() }}
-        run: |
-          cd "$RUNNER_TEMP"
-          for one in new-bars/*-he-song.png new-bars/*-en-song-2.png old-bars/*-he-song.png old-bars/*-en-song-2.png new*/*wrong.png old-bars/*wrong.png; do
-            [ -f "$one" ] || continue
-            sips -Z 1000 -s format jpeg -s formatOptions 50 "$one" --out picture.jpg > /dev/null
-            echo "$(echo "$one" | tr / _ | sed 's/\.[a-z]*$/.jpg/'), a JPEG in base64: $(base64 -i picture.jpg)"; sleep 1
-          done
+          sw_vers; csrutil status; id -un; launchctl managername
+          defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString
+          defaults read /Applications/Safari.app/Contents/Info CFBundleVersion
+          ls -la /usr/bin/safaridriver /Applications/Safari.app /System/Cryptexes/App/System/Applications 2>&1 | head -20
+          ps aux | grep -i "webinspector\|safari" | grep -v grep | cut -c1-200
+          sudo safaridriver --enable; echo "enabled $?"
+          ask "as it is" asis
+          log show --last 3m --style compact --predicate 'process == "Safari" OR process == "safaridriver" OR process == "webinspectord"' | grep -iv "coredata\|nsurlsession\|cfnetwork" | grep -i "inspect\|automation\|driver\|RWI\|denied\|error\|fail\|entitle\|launch" | cut -c1-330 | head -120
+          for one in ~/Library/Logs/com.apple.WebDriver/*; do echo "--- $one"; tail -40 "$one" | cut -c1-400; done
+          echo "=== a person opens it"; open -a Safari about:blank; sleep 12; picture opened; osascript -e 'quit app "Safari"' & sleep 5; killall Safari 2> /dev/null
+          ask "after it was opened once" once
+          ps aux | grep -i webinspectord | grep -v grep | cut -c1-160
+          sudo killall webinspectord; sleep 2
+          ask "after its inspector began again" again
+          open -a Safari about:blank; sleep 6
+          echo "=== while it is open"; safaridriver --port 18592 > driver.txt 2>&1 & sleep 2
+          curl -s -m 170 -X POST http://localhost:18592/session -d '{"capabilities":{"alwaysMatch":{"browserName":"safari"}}}' | cut -c1-700; echo
+          picture open
