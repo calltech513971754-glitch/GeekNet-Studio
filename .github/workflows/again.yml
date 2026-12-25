@@ -12,6 +12,9 @@ jobs:
       fail-fast: false
       matrix:
         kind: ["", "--bios"]
+        way: [now]
+        include:
+          - {kind: "", way: before}
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -29,4 +32,8 @@ jobs:
       - run: |
           sudo mkdir -p /mnt/add && sudo chown "$USER" /mnt/add && sudo chmod 666 /dev/kvm
           cd /mnt/add && curl -fsSLO https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/download/disc-2026.12.24/geeknet-studio.iso
+      - if: matrix.way == 'before'
+        run: |
+          git fetch --depth 1 origin dbb89e6a91bd41ef793c0c53a9dc8493e06be4d6
+          git show dbb89e6a91bd41ef793c0c53a9dc8493e06be4d6:recording-studio/install.sh > recording-studio/install.sh
       - run: python3 -u .github/look/add.py /mnt/add/geeknet-studio.iso /mnt/add/try ${{ matrix.kind }}

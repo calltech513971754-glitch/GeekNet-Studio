@@ -28,8 +28,11 @@ health() {
 }
 
 switch() {
+    # The files first and then the name that leads to them. A power cut would leave an empty program behind the new name.
+    sync
     ln -sfn "releases/$1" "$home/next"
     mv -T "$home/next" "$home/current"
+    sync
 }
 
 running=no
@@ -114,6 +117,7 @@ until health | grep -q "\"version\":\"$version\""; do
     sleep 1
 done
 [ -z "$before" ] || [ "$before" = "$version" ] || echo "$before" > "$home/before"
+sync
 
 if [ -f /run/geeknet-recording/console.issue ]; then
     sed "s/\\\\4/$(hostname -I | cut -d' ' -f1)/" /run/geeknet-recording/console.issue

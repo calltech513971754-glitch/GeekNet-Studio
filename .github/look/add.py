@@ -35,6 +35,12 @@ def says(command):
     return done
 
 
+# The earlier trial ended before the last Enter of the first screen, so the question is there again. A person answers it.
+for _ in range(4):
+    computer.press("ret")
+    time.sleep(6)
+computer.show("answered")
+
 started = "systemctl show geeknet-studio -p ActiveEnterTimestamp -p NRestarts"
 first = says(started).stdout
 says(root + "true; free -h; df -h /; " + root + "cat /dev/vcs1 | fold -w 80 | grep -v '^ *$'")
@@ -52,15 +58,18 @@ computer.wait_for(trial.RECORDING_PORT, 60)
 says("grep -ahE '^(Commandline|Upgrade):' /var/log/apt/history.log | tail -4; " + root + "needrestart -b -r l")
 if says(started).stdout != first:
     computer.give_up("the live studio was started anew")
-says("systemctl is-active geeknet-studio geeknet-recording; timeout 20 geeknet-recording 2>&1 | head -20; geeknet-recording version; ls -l /etc/issue.d; cat /run/geeknet-recording/console.issue /run/geeknet-studio/console.issue")
-says("systemctl --failed --no-legend --plain")
-computer.show("before-the-restart")
+# The power is cut at this moment.
 computer.tell("system_reset")
-computer.wait_for(trial.RECORDING_PORT, 300)
-computer.wait_for(trial.OTHER_PORT, 60)
+print("the power was cut", flush=True)
+time.sleep(5)
+computer.wait_for(trial.OTHER_PORT, 300)
 time.sleep(20)
-says("systemctl is-active geeknet-studio geeknet-recording getty@tty1; " + root + "cat /dev/vcs1 | fold -w 80 | grep -v '^ *$'")
-computer.show("after-the-restart")
+says("systemctl is-active geeknet-studio geeknet-recording getty@tty1; ls -l /opt/geeknet-recording /opt/geeknet-recording/releases/* /etc/systemd/system/geeknet-recording.service /usr/local/bin/geeknet-recording "
+     "/etc/issue.d /etc/needrestart/conf.d; " + root + "journalctl -b --no-pager -o cat -u geeknet-recording | tail -5")
+computer.wait_for(trial.RECORDING_PORT, 60)
+says("timeout 20 geeknet-recording 2>&1 | head -20; geeknet-recording version; systemctl --failed --no-legend --plain")
+says(root + "cat /dev/vcs1 | fold -w 80 | grep -v '^ *$'")
+computer.show("after-the-power-cut")
 computer.press("alt+f2")
 time.sleep(8)
 computer.show("after-alt-and-f2")
