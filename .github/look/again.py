@@ -9,10 +9,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2] / "recording-studio"
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 import application  # noqa: E402
-import test_whole  # noqa: E402
 
 
 def starts(turns, first_port):
+    import test_whole       # it looks for PROGRAM at once
     for turn in range(turns):
         studio = test_whole.Studio(first_port + turn, faster=1)
         try:

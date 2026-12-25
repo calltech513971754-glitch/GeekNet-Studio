@@ -1,4 +1,4 @@
-# Only for a while: whether a card opens on a Mac after a question of macOS that nobody could answer.
+# Only for a while: whether a card opens on a Mac after a question of macOS that nobody could answer. It says so itself.
 name: Again
 on:
   push:
@@ -16,4 +16,4 @@ jobs:
           persist-credentials: false
       - run: sudo mdutil -a -i off || true
       - run: curl -fsSLO https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/download/mac-2026.12.25-75/GeekNet-Recording-Mac.zip && shasum -a 256 GeekNet-Recording-Mac.zip
-      - run: python3 -u -B .github/look/again.py GeekNet-Recording-Mac.zip "$RUNNER_TEMP/again" | grep -v "a JPEG in base64"
+      - run: set -o pipefail; python3 -u -B .github/look/again.py GeekNet-Recording-Mac.zip "$RUNNER_TEMP/again" | grep --line-buffered -v "a JPEG in base64"
