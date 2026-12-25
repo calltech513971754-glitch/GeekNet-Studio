@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config samba samba-vfs-modules smbclient pulseaudio && rustup update stable --no-self-update
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config samba samba-vfs-modules smbclient pulseaudio webkit2gtk-driver xvfb gstreamer1.0-plugins-good gstreamer1.0-pulseaudio && rustup update stable --no-self-update
       - run: cargo test --release --locked
       - run: cargo build --release --locked && strip -o geeknet-recording target/release/geeknet-recording && ls -l geeknet-recording
       - name: The whole program, as people and strangers use it
@@ -35,6 +35,8 @@ jobs:
           pulseaudio --start --exit-idle-time=-1
           export PROGRAM="$PWD/geeknet-recording"
           python3 -u -B tests/pages.py chrome "$RUNNER_TEMP/chrome" & python3 -u -B tests/pages.py firefox "$RUNNER_TEMP/firefox" & wait -n && wait -n
+      - name: Every page in the engine of Safari, with bars for scrolling that take room
+        run: PROGRAM="$PWD/geeknet-recording" xvfb-run -a -s "-screen 0 1800x1300x24" python3 -u -B tests/pages.py webkit "$RUNNER_TEMP/webkit"
       - name: The licences of everything inside
         run: python3 -B licenses.py --check
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

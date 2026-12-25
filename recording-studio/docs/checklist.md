@@ -1,6 +1,6 @@
 # Master checklist
 
-What the specification asks for, and how it stands on 25 December 2026, version 0.6.0.
+What the specification asks for, and how it stands on 25 December 2026, version 0.6.1.
 
 - **Works**: built, and a test did it from end to end. Where the test ran is in [qa.md](qa.md).
 - **Needs a device**: built, and tested as far as a computer without that device can. It is not called finished before it was tried on the real one.
@@ -27,7 +27,7 @@ What the specification asks for, and how it stands on 25 December 2026, version 
 | Pause and go on | Works | One button. It goes on exactly where the music stopped, also in the middle of a part that is sung again, and meanwhile everything can be heard and edited. During the count it goes back to where the recording would have begun. In a loop it only stops |
 | Solo, mute, arm, count-in, metronome | Works | |
 | Loop recording, takes, choosing the best parts, only a marked part again | Works | |
-| What is played on the keys, as notes | Works | They are written down while their sound is recorded. On the bars of the song each one can be moved, changed or removed, and heard. The studio plays them again into another take, and the recording stays as it was. They leave as a MIDI file, and one that comes back takes their place |
+| What is played on the keys, as notes | Works | They are written down while their sound is recorded. A key that was already down when the recording began is heard in it, but is not among them. On the bars of the song each one can be moved, changed or removed, and heard. The studio plays them again into another take, and the recording stays as it was. They leave as a MIDI file, and one that comes back takes their place |
 | Waveform and timeline; split, move, trim, fade without changing the recording | Works | |
 | Undo, redo, saving by itself, recovery after a power cut | Works | 200 steps |
 | WAV with 24 bits at 44.1, 48 and 96 kHz | Works | Only what the chosen card says it can do is offered |

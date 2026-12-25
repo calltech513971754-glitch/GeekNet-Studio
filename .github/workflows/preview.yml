@@ -1,0 +1,57 @@
+# Only for a while: whether Apple's Safari Technology Preview can look at every page on the Mac on which Safari opens no
+# window for its driver, and how the pages are there with bars for scrolling that take room, as on a Mac with a mouse.
+name: Preview
+on:
+  push:
+    branches: [claude/project-thread-98ux75]
+    paths: [".github/workflows/preview.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: new
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 6ff4ce53aee1f62b6b4e28121dc973e0b9b8d52b
+          path: old
+      - run: sudo mdutil -a -i off || true
+      - name: The browser
+        run: |
+          sw_vers; date -u +%T
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install --cask safari-technology-preview 2>&1 | tail -5
+          date -u +%T
+          defaults read "/Applications/Safari Technology Preview.app/Contents/Info" CFBundleShortVersionString
+          sudo "/Applications/Safari Technology Preview.app/Contents/MacOS/safaridriver" --enable; echo "enabled $?"
+      - name: Build
+        run: |
+          rustup update stable --no-self-update
+          for one in new old; do (cd $one/recording-studio && CARGO_TARGET_DIR="$RUNNER_TEMP/target" cargo build --release --locked 2>&1 | tail -2 && cp "$RUNNER_TEMP/target/release/geeknet-recording" "$RUNNER_TEMP/$one-program" && "$RUNNER_TEMP/$one-program" --version); done
+      - name: Every page
+        run: |
+          look() { # PROGRAM NAME
+            mkdir -p "$RUNNER_TEMP/$2"
+            echo "=== $2, $(date -u +%T)"
+            PROGRAM="$RUNNER_TEMP/$1-program" python3 -u -B new/recording-studio/tests/pages.py preview "$RUNNER_TEMP/$2" || { echo "exit $?"; tail -5 "$RUNNER_TEMP/$2/driver.txt"; }
+          }
+          look new new
+          defaults write -g AppleShowScrollBars -string Always
+          look new new-bars
+          look old old-bars
+      - name: Pictures
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP"
+          for one in new-bars/*-he-song.png new-bars/*-en-song-2.png old-bars/*-he-song.png old-bars/*-en-song-2.png new*/*wrong.png old-bars/*wrong.png; do
+            [ -f "$one" ] || continue
+            sips -Z 1000 -s format jpeg -s formatOptions 50 "$one" --out picture.jpg > /dev/null
+            echo "$(echo "$one" | tr / _ | sed 's/\.[a-z]*$/.jpg/'), a JPEG in base64: $(base64 -i picture.jpg)"; sleep 1
+          done

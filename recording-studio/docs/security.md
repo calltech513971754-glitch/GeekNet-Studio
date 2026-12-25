@@ -1,6 +1,6 @@
 # Security
 
-As of 25 December 2026, version 0.6.0. What was tried here was tried by programs and by the author, not by somebody independent.
+As of 25 December 2026, version 0.6.1. What was tried here was tried by programs and by the author, not by somebody independent.
 
 ## Who could want what
 

@@ -217,14 +217,15 @@ input.bank { width: 5rem; }
 .notice span { flex: 1; min-width: 0; }
 
 /* The song: the tracks at the reading edge, and beside them the time, which runs from left to right in every language. */
-.song { flex: 1; display: grid; grid-template-columns: 17rem minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; min-height: 260px; overflow: hidden; }
+.song { --heads: 17rem; flex: 1; display: grid; grid-template-columns: var(--heads) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; min-height: 260px; overflow: hidden; }
 .song .corner, .song .ruler { border-bottom: 1px solid var(--border); background: var(--bar); height: 2.9rem; }
 .song .corner { display: flex; align-items: center; gap: 4px; padding-inline: 10px; border-inline-end: 1px solid var(--border); }
-/* The bar that scrolls the tracks takes its room from the ruler and from the notes too, so that a second is at the same place in all three. */
+/* The bar that scrolls the tracks takes its room from the ruler and from the notes too, so that a second is at the same place in all three.
+   The tracks name their columns themselves: as a subgrid they grow with a long name in the engine of Safari, and the ruler does not. */
 .song .ruler, .song .lanes, .tune .notes { overflow: hidden; scrollbar-gutter: stable; }
 .song .ruler { position: relative; touch-action: none; cursor: pointer; }
 .song .ruler canvas { display: block; width: 100%; height: 100%; direction: ltr; }
-.song .lanes { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; overflow-y: auto; align-content: start; position: relative; }
+.song .lanes { grid-column: 1 / -1; display: grid; grid-template-columns: var(--heads) minmax(0, 1fr); overflow-y: auto; align-content: start; position: relative; }
 .lane-head { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 6px; align-content: center; height: 5.6rem; padding: 6px 10px; border-inline-end: 1px solid var(--border); border-bottom: 1px solid var(--hairline); background: var(--solid); cursor: default; }
 .lane-head.chosen { background: color-mix(in srgb, var(--text) 9%, var(--solid)); }
 .lane-head.chosen::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: 0; width: 3px; background: var(--line); }
@@ -539,7 +540,7 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
   table.library .brief { display: block; }
   .settings, .band { grid-template-columns: minmax(0, 1fr); }
   .sections { display: flex; flex-wrap: wrap; }
-  .song { grid-template-columns: 13.4rem minmax(0, 1fr); }
+  .song { --heads: 13.4rem; }
   .lane-head .meters { display: none; }
   .tune { grid-template-columns: 13.4rem minmax(0, 1fr); }
 }
@@ -564,7 +565,7 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
   .page-head .tools button.only { flex-grow: 0; }
   .page-body { padding: 14px 12px 28px; }
   .keys-page { padding: 12px; }
-  .song { grid-template-columns: 8.8rem minmax(0, 1fr); }
+  .song { --heads: 8.8rem; }
   .song .corner { gap: 0; padding-inline: 1px; }
   .lane-head { grid-template-columns: minmax(0, 1fr); padding-inline: 6px; }
   .lane-head .input { display: none; }
