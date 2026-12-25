@@ -88,7 +88,7 @@ rm -rf live
 
 cp "$here/autoinstall.yaml" disc/autoinstall.yaml
 cp "$here/grub.cfg" disc/boot/grub/grub.cfg
-[ -z "$more" ] || sed -i 's/Install GeekNet Studio/Install GeekNet Studio and GeekNet Recording Studio/' disc/boot/grub/grub.cfg
+[ -z "$more" ] || sed -i 's/Install GeekNet Studio/Install GeekNet Studio and Recording Studio/' disc/boot/grub/grub.cfg    # an old computer shows 75 letters
 rm -f disc/boot/grub/loopback.cfg "disc/casper/$live.gpg"
 (cd disc && find . -type f ! -name md5sum.txt ! -path './boot.catalog' ! -path './boot/grub/i386-pc/eltorito.img' -print0 | sort -z | xargs -0 md5sum > md5sum.txt)
 

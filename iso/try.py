@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from collections import Counter
 from pathlib import Path
 
 HERE = 19000 if "--bios" in sys.argv else 18000      # so that both kinds of computers can be tried at the same time
@@ -66,6 +67,15 @@ class Computer:
 
     def picture(self, name):
         self.tell("screendump", filename=str(self.folder / f"{name}.png"), format="png")
+
+    def bar(self, *ranges):
+        """Whether a line of the screen is mostly of one colour: red, green and blue, each from here to there."""
+        file = self.folder / "screen.ppm"
+        self.tell("screendump", filename=str(file))
+        _, size, _, points = file.read_bytes().split(b"\n", 3)
+        wide = 3 * int(size.split()[0])
+        return any(all(least <= value <= most for value, (least, most) in zip(Counter(line[at:at + 3] for at in range(0, wide, 3)).most_common(1)[0][0], ranges))
+                   for line in (points[at:at + wide] for at in range(0, len(points), wide)))
 
     def show(self, name):
         self.picture(name)
@@ -226,6 +236,24 @@ def recording_studio(folder, computer, patience):
         computer.give_up(f"the recording studio: {error}")
 
 
+MENU, INSTALLER = [(160, 180)] * 3, [(200, 255), (60, 110), (0, 70)]        # the chosen line of one, and the top of the pages of the other
+
+
+def first_page(computer, patience):
+    """The disc as a person starts it, without answers, until the installer asks its first question."""
+    for bar, what in ((MENU, "boot-menu"), (INSTALLER, "first-page")):
+        started = time.monotonic()
+        while not computer.bar(*bar):
+            if time.monotonic() - started > 300 * patience:
+                computer.give_up(f"the {what} does not come onto the screen")
+            time.sleep(3)
+        time.sleep(3 * patience)
+        computer.show(what)
+        computer.press("ret")
+    computer.process.kill()
+    computer.process.wait()
+
+
 def main():
     disc, folder, bios = Path(sys.argv[1]).resolve(), Path(sys.argv[2]), "--bios" in sys.argv
     shutil.rmtree(folder, ignore_errors=True)
@@ -237,8 +265,9 @@ def main():
     patience = 1 if os.access("/dev/kvm", os.W_OK) else 8
 
     drive = "ide-cd" if "--dvd" in sys.argv else "usb-storage,removable=on"
-    computer = Computer(folder, "-device", "qemu-xhci", "-drive", f"if=none,id=disc,format=raw,snapshot=on,file={disc}", "-device", f"{drive},drive=disc,bootindex=0",
-                        "-drive", f"file={folder}/seed.iso,media=cdrom,index=3", "-nic", "user" if "--internet" in sys.argv else "none", bios=bios)
+    disc = ["-device", "qemu-xhci", "-drive", f"if=none,id=disc,format=raw,snapshot=on,file={disc}", "-device", f"{drive},drive=disc,bootindex=0"]
+    first_page(Computer(folder, *disc, "-nic", "none", bios=bios), patience)
+    computer = Computer(folder, *disc, "-drive", f"file={folder}/seed.iso,media=cdrom,index=3", "-nic", "user" if "--internet" in sys.argv else "none", bios=bios)
     started = time.monotonic()
     while computer.process.poll() is None:
         passed = time.monotonic() - started
@@ -290,6 +319,8 @@ def main():
     print(over_ssh(folder, "grep -E '^(Commandline|Upgrade|Downgrade|Error)' /var/log/apt/history.log | cut -c1-250").stdout, flush=True)
     if not bios and "enabled" not in over_ssh(folder, "mokutil --sb-state").stdout:
         computer.give_up("the computer did not start with Secure Boot")
+    if "nomodeset" in over_ssh(folder, "cat /proc/cmdline").stdout:
+        computer.give_up("the graphics card stays without its driver")
     computer.show("repair-screen")
     screen = over_ssh(folder, f"echo '{PASSWORD}' | sudo -S -p '' cat /dev/vcs1").stdout
     if "Setup code" not in screen or "cloud-init" in screen or "SSH HOST KEY" in screen:
