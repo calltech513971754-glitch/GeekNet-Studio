@@ -17,6 +17,9 @@ use std::time::{Duration, Instant};
 
 /// Apple's AUNetSend. It offers the sound to every computer in the network as soon as it is opened.
 const NETWORK: &str = "aufx nsnd appl";
+/// The knob for what the maker has set up under a name, such as the halls of a reverb. It is the studio's own, and no
+/// plug-in gives this number to one of its knobs.
+const PRESETS: u32 = u32::MAX;
 const EVERYWHERE: AudioUnitScope = kAudioUnitScope_Global;
 const IN: AudioUnitScope = kAudioUnitScope_Input;
 const OUT: AudioUnitScope = kAudioUnitScope_Output;
@@ -132,7 +135,10 @@ impl Library {
             // SAFETY: the place that it is given stays for as long as this process.
             unsafe { AudioUnitAddPropertyListener(unit.0, property, Some(changed), fresh as *const AtomicBool as *mut c_void) };
         }
-        let mut desk = UnitDesk { unit, rate, delay: 0, fresh, dials: HashMap::new() };
+        // SAFETY: the array holds places of presets.
+        let presets = unit.array(kAudioUnitProperty_FactoryPresets, 0, |place| unsafe { place.cast::<AUPreset>().as_ref().map_or((-1, String::new()), |preset| (preset.presetNumber, text(preset.presetName))) });
+        let presets = presets.into_iter().filter(|preset| !preset.1.is_empty()).collect();
+        let mut desk = UnitDesk { unit, rate, delay: 0, fresh, dials: HashMap::new(), presets };
         desk.delay = desk.latency();
         let sound = UnitSound { unit, feed, input: Port::new(sides.inputs as usize), output: Port::new(sides.outputs as usize), rate, time: 0 };
         Ok(Made { desk: Box::new(desk), sound: Box::new(sound), sides })
@@ -249,6 +255,17 @@ impl Unit {
         list
     }
 
+    /// What there is in a list of macOS's own kind.
+    fn array<T>(self, property: AudioUnitPropertyID, element: u32, each: impl Fn(*const c_void) -> T) -> Vec<T> {
+        let list: *mut CFArray = self.get(property, EVERYWHERE, element, null_mut()).unwrap_or(null_mut());
+        let Some(list) = NonNull::new(list) else { return vec![] };
+        // SAFETY: the array is ours from then on, and what is in it stays for as long as it does.
+        unsafe {
+            let list = CFRetained::from_raw(list);
+            (0..list.count().min(1000)).map(|index| each(list.value_at_index(index))).collect()
+        }
+    }
+
     fn set<T>(self, property: AudioUnitPropertyID, scope: AudioUnitScope, element: u32, value: &T) -> i32 {
         // SAFETY: it reads no more than the size that it is told.
         unsafe { AudioUnitSetProperty(self.0, property, scope, element, value as *const T as *const c_void, size_of::<T>() as u32) }
@@ -317,6 +334,7 @@ struct UnitDesk {
     delay: usize,
     fresh: &'static AtomicBool,
     dials: HashMap<u32, Dial>,
+    presets: Vec<(i32, String)>,
 }
 
 unsafe extern "C-unwind" fn changed(fresh: NonNull<c_void>, _: AudioUnit, _: AudioUnitPropertyID, _: AudioUnitScope, _: AudioUnitElement) {
@@ -382,13 +400,24 @@ impl UnitDesk {
 
     /// What its steps are called.
     fn choices(&self, id: u32) -> Vec<String> {
-        let list: *mut CFArray = self.unit.get(kAudioUnitProperty_ParameterValueStrings, EVERYWHERE, id, null_mut()).unwrap_or(null_mut());
-        let Some(list) = NonNull::new(list) else { return vec![] };
-        // SAFETY: an array that is ours now, of texts that belong to it.
-        unsafe {
-            let list = CFRetained::from_raw(list);
-            (0..list.count().min(1000)).map(|index| text(list.value_at_index(index) as *const CFString)).collect()
+        // SAFETY: the array holds texts.
+        self.unit.array(kAudioUnitProperty_ParameterValueStrings, id, |place| unsafe { text(place.cast()) })
+    }
+
+    /// The knob for the maker's own settings. The first choice is none of them.
+    fn preset(&mut self) -> Option<Knob> {
+        if self.presets.is_empty() {
+            return None;
         }
+        let now = self.unit.get(kAudioUnitProperty_PresentPreset, EVERYWHERE, 0, AUPreset { presetNumber: -1, presetName: null() });
+        // SAFETY: the name is ours.
+        let (number, name) = now.map(|now| (now.presetNumber, unsafe { owned_text(now.presetName) })).unwrap_or((-1, String::new()));
+        // After a song was opened some only know the name.
+        let value = self.presets.iter().position(|preset| preset.0 == number).or_else(|| self.presets.iter().position(|preset| preset.1 == name)).map_or(0, |at| at + 1);
+        let choices: Vec<String> = std::iter::once("–".to_string()).chain(self.presets.iter().map(|preset| preset.1.clone())).collect();
+        let (steps, text) = (self.presets.len() as u32, choices[value].clone());
+        self.dials.insert(PRESETS, Dial { least: 0.0, most: steps as f64, bent: false, unit: String::new(), choices: choices.clone(), speaks: true });
+        Some(Knob { id: PRESETS, name: "Preset".into(), least: 0.0, most: steps as f64, value: value as f64, text, steps, choices, ..Knob::default() })
     }
 
     fn group(&self, id: u32) -> String {
@@ -404,7 +433,8 @@ impl Desk for UnitDesk {
 
     fn knobs(&mut self) -> Vec<Knob> {
         let mut groups = HashMap::new();
-        self.unit.list(kAudioUnitProperty_ParameterList, EVERYWHERE, 0, 0u32).into_iter().take(5000).filter_map(|id| self.knob(id, &mut groups)).collect()
+        let knobs = self.unit.list(kAudioUnitProperty_ParameterList, EVERYWHERE, 0, 0u32);
+        self.preset().into_iter().chain(knobs.into_iter().take(5000).filter_map(|id| self.knob(id, &mut groups))).collect()
     }
 
     fn text(&self, knob: u32, value: f64) -> String {
@@ -421,6 +451,10 @@ impl Desk for UnitDesk {
     }
 
     fn turned(&mut self, knob: u32, value: f64) -> f64 {
+        if knob == PRESETS && let Some((number, name)) = self.presets.get((value.round() as usize).wrapping_sub(1)) {
+            let name = CFString::from_str(name);
+            self.unit.set(kAudioUnitProperty_PresentPreset, EVERYWHERE, 0, &AUPreset { presetNumber: *number, presetName: CFRetained::as_ptr(&name).as_ptr() });
+        }
         let Some(dial) = self.dials.get(&knob) else { return value };
         if dial.bent { self.value(knob, value.clamp(0.0, 1.0)) } else { value }.clamp(dial.least, dial.most)
     }
@@ -661,6 +695,11 @@ mod tests {
         out
     }
 
+    /// The knob for a frequency.
+    fn pitch(desk: &mut Box<dyn Desk>) -> Knob {
+        desk.knobs().into_iter().find(|knob| knob.text.ends_with(" Hz")).expect("a knob for the frequency")
+    }
+
     /// How loud the second half is, when everything has settled.
     fn loud(sound: &[f32]) -> f32 {
         sound[sound.len() / 2..].iter().fold(0.0, |most, sample| most.max(sample.abs()))
@@ -688,10 +727,9 @@ mod tests {
     #[test]
     fn a_low_pass_does_what_its_knob_says() {
         let Made { mut desk, mut sound, sides } = made(LOW);
-        let knobs = desk.knobs();
-        println!("{knobs:#?}");
+        println!("{:#?}", desk.knobs());
         assert_eq!((sides.inputs, sides.outputs, desk.delay()), (2, 2, 0));
-        let knob = knobs.iter().find(|knob| knob.text.ends_with(" Hz")).expect("a knob for the frequency");
+        let knob = pitch(&mut desk);
         // Its way goes from the lowest to the highest, and low tones have as much room on it as high ones.
         assert_eq!((knob.least, knob.most, knob.steps, knob.shows), (0.0, 1.0, 0, false));
         let way: Vec<f64> = (0..=10).map(|step| desk.turned(knob.id, step as f64 / 10.0)).collect();
@@ -714,9 +752,9 @@ mod tests {
     #[test]
     fn its_settings_go_out_and_come_back() {
         let Made { mut desk, mut sound, .. } = made(LOW);
-        let knob = desk.knobs().remove(0);
+        let knob = pitch(&mut desk);
         sound.turn(&[(knob.id, desk.turned(knob.id, 0.25))]);
-        let turned = desk.knobs().remove(0);
+        let turned = pitch(&mut desk);
         assert!((turned.value - 0.25).abs() < 1e-3 && turned.text != knob.text, "{turned:?}");
         let state = desk.save().expect("its settings");
         assert!(state.starts_with(b"bplist"));
@@ -726,7 +764,7 @@ mod tests {
         for wrong in [&b""[..], b"no list of anything", &state[..state.len() / 2]] {
             assert!(!other.load(wrong));
         }
-        assert_eq!(other.knobs().remove(0).text, turned.text);
+        assert_eq!(pitch(&mut other).text, turned.text);
         // Made for another plug-in.
         let _ = made("aufx dely appl").desk.save().map(|state| other.load(&state));
         assert_eq!(other.knobs().len(), desk.knobs().len());
@@ -753,11 +791,32 @@ mod tests {
         let Made { mut desk, .. } = made("aufx nbeq appl");
         let knobs = desk.knobs();
         println!("{:#?}", knobs.iter().take(24).collect::<Vec<_>>());
-        let kind = knobs.iter().find(|knob| knob.choices.len() > 3).expect("the kinds of filters");
+        let kind = knobs.iter().find(|knob| knob.id != PRESETS && knob.choices.len() > 3).expect("the kinds of filters");
         assert_eq!(kind.choices.len() as u32, kind.steps + 1);
         assert!(kind.choices.iter().all(|choice| choice.len() > 2), "{:?}", kind.choices);
         assert_eq!(kind.text, kind.choices[(kind.value - kind.least) as usize]);
         assert!(knobs.iter().any(|knob| knob.steps == 1));
+    }
+
+    #[test]
+    fn the_settings_of_its_maker_are_chosen_by_name() {
+        let Made { mut desk, .. } = made("aufx mrev appl");
+        let knobs = desk.knobs();
+        println!("{knobs:#?}");
+        let (first, hall) = (&knobs[0], knobs[0].choices.iter().position(|name| name == "Large Hall").expect("a large hall"));
+        assert_eq!((first.id, first.steps as usize, first.choices[0].as_str()), (PRESETS, first.choices.len() - 1, "–"));
+        assert_eq!((desk.turned(PRESETS, hall as f64), desk.text(PRESETS, hall as f64).as_str()), (hall as f64, "Large Hall"));
+        let after = desk.knobs();
+        assert_eq!((after[0].value, after[0].text.as_str()), (hall as f64, "Large Hall"));
+        assert!(after[1..].iter().zip(&knobs[1..]).any(|(one, two)| one.value != two.value));
+        // The song keeps it. Whoever turns it to none, or to one that is not there, changes nothing.
+        let Made { desk: mut other, .. } = made("aufx mrev appl");
+        assert!(other.load(&desk.save().expect("its settings")));
+        assert_eq!(other.knobs(), after);
+        for nothing in [0.0, -3.0, 1000.0] {
+            desk.turned(PRESETS, nothing);
+        }
+        assert_eq!(desk.knobs(), after);
     }
 
     #[test]
