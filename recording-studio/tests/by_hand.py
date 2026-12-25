@@ -150,11 +150,15 @@ class Hands:
         return value
 
     def drawn(self):
-        """Safari stands still for a while after a password was sent. A person waits then, because nothing moves."""
-        start = time.monotonic()
-        assert self.run("() => Promise.race([new Promise((go) => requestAnimationFrame(() => requestAnimationFrame(() => go(true)))), new Promise((go) => setTimeout(go, 50000))])"), "Safari stands still"
-        if time.monotonic() - start > 3:
-            print(f"Safari stood still for {time.monotonic() - start:.0f} seconds", flush=True)
+        """After a password was sent Safari asks something of its own. It draws no page then and takes no letters for it, until
+        it is told no."""
+        for _ in range(12):
+            if self.run("() => Promise.race([new Promise((go) => requestAnimationFrame(() => requestAnimationFrame(() => go(true)))), new Promise((go) => setTimeout(go, 1500))])"):
+                return
+            print("Safari asks something, and hears Escape", flush=True)
+            script('tell application "System Events" to key code 53')
+            time.sleep(1)
+        raise AssertionError("Safari draws nothing")
 
     def page(self):
         """Where it is on the screen, and how large."""
@@ -189,10 +193,16 @@ class Hands:
     def type(self, selector, text):
         """The letters are on their way when macOS says that it is done, and would land in the next field."""
         self.there(selector)
-        self.drawn()
-        before = self.run("(selector) => { const one = document.querySelector(selector); one.focus(); return one.value.length; }", selector)
-        events(f"keystroke {json.dumps(text)}")
-        self.until(lambda: self.run("(selector) => document.querySelector(selector).value.length", selector) >= before + len(text), f"{len(text)} letters in {selector}", 10)
+        before = self.run("(selector) => document.querySelector(selector).value", selector)
+        for left in (3, 2, 1, 0):       # a question of Safari may come between them
+            self.drawn()
+            self.run("(selector, before) => { const one = document.querySelector(selector); one.value = before; one.focus(); }", selector, before)
+            events(f"keystroke {json.dumps(text)}")
+            try:
+                return self.until(lambda: len(self.run("(selector) => document.querySelector(selector).value", selector)) >= len(before + text), f"{len(text)} letters in {selector}", 4)
+            except AssertionError:
+                if not left:
+                    raise
 
     def keys(self, *keys):
         self.drawn()
@@ -209,8 +219,11 @@ class Hands:
 
     def shot(self, name):
         self.count += 1
-        self.drawn()
-        subprocess.run(["screencapture", "-x", "-R", ",".join(str(round(one)) for one in self.page()), self.folder / f"{self.count:02}-{name}.png"], check=False)
+        where = []
+        if name != "wrong":     # what was wrong may lie outside of the page
+            self.drawn()
+            where = ["-R", ",".join(str(round(one)) for one in self.page())]
+        subprocess.run(["screencapture", "-x", *where, self.folder / f"{self.count:02}-{name}.png"], check=False)
 
     def end(self):
         subprocess.run(["killall", "Safari"], check=False)

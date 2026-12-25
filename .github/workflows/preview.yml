@@ -33,44 +33,9 @@ jobs:
           for one in AutoFillPasswords AutoFillFromAddressBook AutoFillCreditCardData AutoFillMiscellaneousForms; do defaults write com.apple.Safari $one -bool false; done
           defaults write com.apple.dock autohide -bool true; killall Dock
           export PROGRAM="$(find "$RUNNER_TEMP/program" -name geeknet-recording -type f)"
-          mkdir -p "$RUNNER_TEMP/first"
-          python3 -u -B - <<'PYTHON'
-          import os, re, subprocess, sys, threading, time
-          from pathlib import Path
-          sys.path.insert(0, "tests")
-          import by_hand, pages
-          from test_whole import Studio
-          folder = Path(os.environ["RUNNER_TEMP"]) / "first"
-          studio, hands = Studio(18605, faster=1), pages.ByHand("by-hand", folder)
-          sent = threading.Event()
-          def watch():
-              sent.wait()
-              for number in range(4):
-                  time.sleep(3)
-                  subprocess.run(["sample", "Safari", "1", "10", "-file", folder / f"{number}.txt"], capture_output=True)
-                  text = (folder / f"{number}.txt").read_text(errors="replace")
-                  lines = text[text.index("Call graph"):].split("\n")[1:70]
-                  print(f"--- {number}", time.strftime("%T"), *(re.sub(r"  +\[0x.*", "", line)[:170] for line in lines), sep="\n", flush=True)
-          threading.Thread(target=watch, daemon=True).start()
-          click = hands.click
-          hands.click = lambda selector: (click(selector), sent.set())
-          try:
-              person = pages.Person(hands, studio, pages.prepare(studio))
-              try:
-                  person.comes_in()
-                  print("came in", time.strftime("%T"))
-              except AssertionError as error:
-                  print("did not come in:", error, time.strftime("%T"))
-              subprocess.run(["screencapture", "-x", folder / "80-all.png"])
-              time.sleep(5)
-          finally:
-              hands.end()
-              studio.end()
-          PYTHON
           python3 -u -B tests/pages.py by-hand "$RUNNER_TEMP/plain"; echo "exit $?"
           defaults write -g AppleShowScrollBars -string Always
           python3 -u -B tests/pages.py by-hand "$RUNNER_TEMP/bars"; echo "exit $?"
-          defaults read com.apple.Safari | grep -i "autofill\|password" | head -20
       - name: Pictures
         if: ${{ !cancelled() }}
         run: |
