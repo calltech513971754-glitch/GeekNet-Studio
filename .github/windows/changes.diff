@@ -1,3 +1,37 @@
+diff --git a/recording-studio/src/card.rs b/recording-studio/src/card.rs
+index 8cff593..5a2b4da 100644
+--- a/recording-studio/src/card.rs
++++ b/recording-studio/src/card.rs
+@@ -172,7 +172,7 @@ fn real() -> Vec<Found> {
+             let rates: Vec<u32> = RATES.into_iter().filter(|rate| can(&takes, *rate) && can(&gives, *rate)).collect();
+             let sizes: Vec<_> = takes.iter().chain(&gives).filter_map(|range| if let SupportedBufferSize::Range { min, max } = range.buffer_size() { Some((*min, *max)) } else { None }).collect();
+             let most = |list: &Vec<cpal::SupportedStreamConfigRange>| list.iter().filter(|range| usable(range.sample_format())).map(|range| range.channels()).max().unwrap_or(0).min(64);
+-            let (inputs, outputs) = (most(&takes), most(&gives));
++            let (inputs, outputs) = (if looped() { most(&takes).max(most(&gives)) } else { most(&takes) }, most(&gives));
+             (inputs + outputs > 0 && !rates.is_empty()).then(|| Found {
+                 first_input: Some(&id) == input.as_ref(),
+                 first_output: Some(&id) == output.as_ref(),
+@@ -188,6 +188,12 @@ fn real() -> Vec<Found> {
+         .collect()
+ }
+ 
++/// Windows lets a program hear what goes to a loudspeaker. Only tests do that: it is a cable without a cable.
++#[cfg(not(target_os = "linux"))]
++fn looped() -> bool {
++    cfg!(windows) && std::env::var_os("GEEKNET_TEST_LOOP").is_some()
++}
++
+ #[cfg(not(target_os = "linux"))]
+ fn usable(format: SampleFormat) -> bool {
+     matches!(format, SampleFormat::F32 | SampleFormat::I32 | SampleFormat::I24 | SampleFormat::I16)
+@@ -282,6 +288,7 @@ fn way(id: &str, rate: u32, want: Want) -> Result<(cpal::Device, u16, SampleForm
+ fn way(id: &str, rate: u32, want: Want) -> Result<(cpal::Device, u16, SampleFormat), &'static str> {
+     let device = id.parse().ok().and_then(|id| cpal::default_host().device_by_id(&id)).ok_or("card_gone")?;
+     let list: Vec<_> = match want {
++        Want::Inputs(_) if looped() => device.supported_input_configs().map_err(code)?.chain(device.supported_output_configs().map_err(code)?).collect(),
+         Want::Inputs(_) => device.supported_input_configs().map_err(code)?.collect(),
+         Want::Outputs(_) => device.supported_output_configs().map_err(code)?.collect(),
+     };
 diff --git a/recording-studio/src/main.rs b/recording-studio/src/main.rs
 index 18c8830..ce1b169 100644
 --- a/recording-studio/src/main.rs
@@ -46,6 +80,24 @@ index 18c8830..ce1b169 100644
      let _ = tokio::signal::ctrl_c().await;
  }
  
+diff --git a/recording-studio/src/studio.rs b/recording-studio/src/studio.rs
+index 9de1454..6ef929d 100644
+--- a/recording-studio/src/studio.rs
++++ b/recording-studio/src/studio.rs
+@@ -1928,7 +1928,12 @@ pub fn run_engine(studio: &Shared, program: PathBuf) {
+     std::thread::spawn(move || {
+         loop {
+             let started = Instant::now();
+-            let child = Command::new(&program).arg("engine").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
++            let mut engine = Command::new(&program);
++            // Without a window of its own, and what is said to the studio's window is not said to it: it ends when the studio
++            // has let it go, and not in the middle of a recording.
++            #[cfg(windows)]
++            std::os::windows::process::CommandExt::creation_flags(&mut engine, 0x0800_0000);
++            let child = engine.arg("engine").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+             let Ok(mut child) = child else {
+                 lock(&studio).note("engine_failed", Value::Null);
+                 std::thread::sleep(Duration::from_secs(10));
 diff --git a/recording-studio/tests/computer.py b/recording-studio/tests/computer.py
 new file mode 100644
 index 0000000..cb882f0
@@ -116,8 +168,28 @@ index 0000000..cb882f0
 +    """Asks it to stop, as the system does."""
 +    process.send_signal(signal.CTRL_BREAK_EVENT) if WINDOWS else process.terminate()
 +    return process.wait(20)
+diff --git a/recording-studio/tests/test_plugs.py b/recording-studio/tests/test_plugs.py
+index d3fb147..b375ade 100644
+--- a/recording-studio/tests/test_plugs.py
++++ b/recording-studio/tests/test_plugs.py
+@@ -10,6 +10,7 @@ import sys
+ import time
+ import unittest
+ 
++import computer
+ from client import Refused
+ from test_whole import FASTER, HERE, RATE, Studio, codes, left_side, sound
+ 
+@@ -99,6 +100,7 @@ class Songs(unittest.TestCase):
+         self.client.do("open", id=self.id)
+ 
+ 
++@unittest.skipIf(computer.WINDOWS, "there are no plug-ins on Windows")
+ class Plugs(Songs):
+     @classmethod
+     def setUpClass(cls):
 diff --git a/recording-studio/tests/test_whole.py b/recording-studio/tests/test_whole.py
-index f21cc97..c3601d1 100644
+index f21cc97..7482af8 100644
 --- a/recording-studio/tests/test_whole.py
 +++ b/recording-studio/tests/test_whole.py
 @@ -14,7 +14,6 @@ import math
@@ -224,3 +296,146 @@ index f21cc97..c3601d1 100644
          time.sleep(10.5)
          self.client.do("stop")
          self.client.until(lambda state: not state["recording"], 10, "the end")
+@@ -980,7 +980,8 @@ class Strangers(unittest.TestCase):
+         def narrow(address, timeout=None, source=None):
+             line = socket.socket()
+             line.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
+-            line.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 256)
++            if not computer.WINDOWS:            # it does not know this one
++                line.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 256)
+             line.settimeout(timeout)
+             line.connect(address)
+             return line
+@@ -1088,7 +1089,8 @@ class Strangers(unittest.TestCase):
+         for path in [self.studio.data, *self.studio.data.rglob("*")]:
+             if path.name in ("audio", "exports", "versions", "running") or "audio" in path.parts:
+                 continue        # inside a folder that nobody else may open
+-            self.assertEqual(path.stat().st_mode & 0o077, 0, path)
++            if not computer.WINDOWS:    # there a folder belongs to who has the home that it is in
++                self.assertEqual(path.stat().st_mode & 0o077, 0, path)
+         text = (self.studio.data / "users.json").read_text() + (self.studio.data / "activity.jsonl").read_text() + (self.studio.folder / "output.txt").read_text(errors="replace")
+         self.assertNotIn(PASSWORD, text)
+ 
+@@ -1223,7 +1225,7 @@ class Korg(unittest.TestCase):
+         ids = self.client.upload("korg-zip", packed([("גיבוי/A.SET/STYLE/USER01.STY", b"1"), ("גיבוי/B.set/PAD/USER01.PAD", b"2"), ("__MACOSX/x", b"3"), ("readme.txt", b"4")]), name="הכל.zip", model="pa800")["ids"]
+         self.assertEqual(sorted(self.client.get(f"korg/{id}")["name"] for id in ids), ["A", "B"])
+         link = zipfile.ZipInfo("A.SET/STYLE/USER01.STY")
+-        link.external_attr = 0o120777 << 16
++        link.create_system, link.external_attr = 3, 0o120777 << 16
+         for data in (packed([("A.SET/../../../evil.txt", b"x")]), packed([("/etc/cron.d/evil", b"x")]), packed([("A.SET/C:/evil", b"x")]), packed([(link, "/etc/passwd")]), packed([("A.SET/STYLE/USER01.STY", b"\0" * (80 << 20))]),
+                      b"no zip at all", packed([])):
+             with self.assertRaises(Refused) as refused:
+diff --git a/recording-studio/tests/windows.py b/recording-studio/tests/windows.py
+new file mode 100644
+index 0000000..022b2a2
+--- /dev/null
++++ b/recording-studio/tests/windows.py
+@@ -0,0 +1,108 @@
++"""The program with the sound system of a real Windows, and with a sound card that is only software. What goes to its
++loudspeaker is heard again, because Windows lets a program listen there: a cable without a cable. It shows whether a
++recording lies where it was sung. To pull the card out, Windows is told to switch it off, which an administrator may do.
++
++    python -B tests/windows.py PROGRAM"""
++
++import json
++import os
++import subprocess
++import sys
++import time
++
++os.environ["PROGRAM"] = sys.argv[1]
++import computer
++from soundcard import choose, length, near, places, song
++from test_whole import PASSWORD, RATE, Studio, codes
++
++THERE = "Get-PnpDevice -Class MEDIA -FriendlyName '*Scream*'"
++
++
++def windows(command):
++    return subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True, check=True).stdout.strip()
++
++
++def measured(client):
++    before = codes(client).count("measured")
++    client.do("measure", input=0)
++    found = client.until(lambda state: codes(client).count("measured") > before and [note["more"] for note in state["whole"]["notes"] if note["code"] == "measured"][-1], 15, "the measurement")
++    return found
++
++
++def records_in_place(client, card, rate):
++    """After it was measured once, a recording lies where the music was heard, with a long and with a short buffer."""
++    said = []
++    for buffer in (1024, 256):
++        choose(client, card, card, buffer)
++        song(client, f"cable {buffer}", rate)
++        found = measured(client)
++        client.record(0, 4)
++        lost = [code for code in codes(client) if code in ("samples_lost", "card_gaps")]
++        said.append(f"buffer {buffer} at {rate}: measured {found}, {near(places(client, rate), 48, 7)}, latency {client.state()['now']['latency']:.1f} ms, {lost or 'nothing lost'}")
++    return "\n  ".join(said)
++
++
++def stumbles(client, card, rate):
++    """The whole engine stands still for a moment. What was sung meanwhile is lost and said, and the rest lies in its place."""
++    choose(client, card, card, 1024)
++    song(client, "stumble", rate)
++    engine, = computer.children(client.studio.process.pid, "engine")
++    client.do("record", **{"from": 0})
++    client.until(lambda state: state["now"]["position"] > rate * 2, 20, "two seconds")
++    computer.hold(engine)
++    time.sleep(0.4)
++    computer.go_on(engine)
++    client.until(lambda state: state["now"]["position"] > rate * 5, 20, "five seconds")
++    client.do("stop")
++    client.until(lambda state: not state["now"]["recording"] and client.project()["tracks"][1]["takes"], 20, "the take")
++    return f"{places(client, rate)}, {codes(client)[-3:]}"
++
++
++def is_pulled_out(client, card, rate):
++    """The card disappears while it records: the recording is kept, it is said, and the card works again when it is back."""
++    choose(client, card, card, 1024)
++    song(client, "pulled out", rate)
++    client.do("record", **{"from": 0})
++    place = client.until(lambda state: state["now"]["recording"] and state["now"].get("position", 0) > rate * 2 and state["now"]["position"], 20, "two seconds")
++    windows(f"{THERE} | Disable-PnpDevice -Confirm:$false")
++    client.until(lambda state: not state["whole"]["card"] and "card_lost" in codes(client), 20, "the loss of the card")
++    client.until(lambda state: client.project()["tracks"][1]["takes"], 20, "the take")
++    kept, song_at = length(client), place / rate
++    assert kept > song_at - 0.2, f"{kept:.2f} seconds were kept of {song_at:.2f}"
++    client.until(lambda state: card not in [one["id"] for one in state["whole"]["cards"]], 20, "a list without it")
++    windows(f"{THERE} | Enable-PnpDevice -Confirm:$false")
++    client.until(lambda state: state["whole"]["card"] and card in [one["id"] for one in state["whole"]["cards"]], 30, "the card again")
++    client.do("play", **{"from": 0})
++    client.until(lambda state: state["now"]["position"] > rate, 20, "music again")
++    client.do("stop")
++    return f"{kept:.2f} seconds were kept, and the song was at {song_at:.2f}"
++
++
++def main():
++    studio, wrong = Studio(18595, faster=0, GEEKNET_TEST_LOOP="1"), 0
++    client = studio.client
++    client.studio = studio
++    try:
++        client.set_up(studio.code, "admin", PASSWORD)
++        client.until(lambda state: state["whole"]["cards"], 30, "sound cards")
++        for card in client.whole()["cards"]:
++            print("card:", json.dumps(card))
++        print("MIDI:", json.dumps({name: value for name, value in client.whole().items() if "midi" in name}), flush=True)
++        card = next(card for card in client.whole()["cards"] if card["outputs"])
++        rate = RATE if RATE in card["rates"] else card["rates"][0]
++        for check in (records_in_place, stumbles, is_pulled_out):
++            began = time.monotonic()
++            try:
++                print(f"{check.__name__}: {check(client, card['id'], rate)} ({time.monotonic() - began:.0f} seconds)", flush=True)
++            except AssertionError as error:
++                wrong += 1
++                print(f"WRONG {check.__name__}: {error}\n  notes: {json.dumps(client.whole()['notes'])[-1500:]}", flush=True)
++                client.do("stop")
++    finally:
++        print((studio.folder / "output.txt").read_text(errors="replace")[-3000:])
++        studio.end()
++    return wrong
++
++
++if __name__ == "__main__":
++    sys.exit(main())

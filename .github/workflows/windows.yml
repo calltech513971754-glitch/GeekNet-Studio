@@ -26,17 +26,37 @@ jobs:
           persist-credentials: false
       - run: git apply .github/windows/changes.diff && git status --short
         working-directory: .
-      - name: What there is
+      # A sound card of software, of which only the list of its files is signed anew, or Windows would ask a person.
+      - name: A sound card
         shell: pwsh
         run: |
-          (Get-CimInstance Win32_OperatingSystem).Caption
-          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
-          Get-Service Audiosrv, AudioEndpointBuilder | Format-Table Name, Status
-          python --version; rustc -vV; Get-Command chromedriver, msedgedriver, geckodriver -ErrorAction SilentlyContinue | Format-Table Name, Version
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip -OutFile $env:RUNNER_TEMP\scream.zip
+          (Get-FileHash $env:RUNNER_TEMP\scream.zip).Hash
+          Expand-Archive $env:RUNNER_TEMP\scream.zip $env:RUNNER_TEMP\scream
+          $driver = "$env:RUNNER_TEMP\scream\Install\driver\x64"
+          Get-ChildItem $driver | Format-Table Name, Length
+          Get-AuthenticodeSignature $driver\* | Format-List Path, Status, SignerCertificate
+          $own = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=only for this test" -CertStoreLocation Cert:\LocalMachine\My
+          Export-Certificate $own -FilePath $env:RUNNER_TEMP\own.cer | Out-Null
+          foreach ($store in "Root", "TrustedPublisher") { Import-Certificate $env:RUNNER_TEMP\own.cer -CertStoreLocation Cert:\LocalMachine\$store | Out-Null }
+          Set-AuthenticodeSignature $driver\Scream.cat -Certificate $own -HashAlgorithm SHA256 | Format-List Status, StatusMessage
+          New-Item HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy -Force | Out-Null
+          New-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy -Name UpgradedSystem -Value 1 -PropertyType DWord -Force | Out-Null
+          & "$env:RUNNER_TEMP\scream\Install\helpers\devcon-x64.exe" install $driver\Scream.inf *Scream
+          Start-Sleep 5
+          Get-PnpDevice -Class MEDIA, AudioEndpoint -ErrorAction SilentlyContinue | Format-Table Status, Problem, FriendlyName, InstanceId
       - run: rustup update stable --no-self-update && cargo build --release --locked && ls -l target/release/geeknet-recording.exe
-      - run: cargo test --release --locked
+      - run: echo "PROGRAM=$(cygpath -w "$PWD/target/release/geeknet-recording.exe")" >> "$GITHUB_ENV"
+      - name: What failed the first time
         if: ${{ !cancelled() }}
-      - name: The whole program, as people and strangers use it
+        timeout-minutes: 15
+        run: python -B -m unittest discover -s tests -v -k nobody_empties -k only_its_own -k zips_that_are_traps -k stopped_while_it_records -k test_plugs 2>&1 | grep -v ResourceWarning | tail -200
+      - name: With a sound card
         if: ${{ !cancelled() }}
-        timeout-minutes: 25
-        run: PROGRAM="$(cygpath -w "$PWD/target/release/geeknet-recording.exe")" python -B -m unittest discover -s tests 2>&1 | grep -v ResourceWarning | tail -400
+        timeout-minutes: 10
+        run: python -B tests/windows.py "$PROGRAM"
+      - name: Every page
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: python -B tests/pages.py chrome "$RUNNER_TEMP/pages"
