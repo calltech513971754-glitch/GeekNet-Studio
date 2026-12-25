@@ -245,7 +245,7 @@ def stumbles(client, computer):
     client.until(lambda state: state["now"]["position"] > RATE * 5, 20, "five seconds")
     client.do("stop")
     client.until(lambda state: not state["now"]["recording"] and client.project()["tracks"][1]["takes"], 20, "the take")
-    assert "card_gaps" in codes(client), codes(client)
+    assert "card_gaps" in codes(client) and "samples_lost" not in codes(client), f"the card is named, and not the disk: {codes(client)}"
     # The large part of the gap is counted at once, and its small rest when the card has run evenly for eight calls,
     # which is a sixth of a second. So a single click may lie in between, up to a quarter of a buffer away.
     found = places(client)

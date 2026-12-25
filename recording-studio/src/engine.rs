@@ -322,6 +322,33 @@ struct Shared {
     ended: AtomicI64, // for how long the music had played when it was stopped, or one of the next two
 }
 
+impl Shared {
+    fn new(position: i64) -> Self {
+        Shared {
+            position: AtomicI64::new(position),
+            there: Pair::default(),
+            playing: AtomicBool::new(false),
+            peaks: [const { AtomicU32::new(0) }; MAX_TRACKS],
+            squares: [const { AtomicU32::new(0) }; MAX_TRACKS],
+            inputs: [const { AtomicU32::new(0) }; MAX_INPUTS],
+            mix: [const { AtomicU32::new(0) }; 2],
+            mix_square: AtomicU32::new(0),
+            phones: [const { AtomicU32::new(0) }; 2],
+            reduction: AtomicU32::new(0),
+            load: AtomicU32::new(0),
+            late: AtomicU32::new(0),
+            fed: AtomicI64::new(0),
+            behind: AtomicI64::new(0),
+            band: AtomicU32::new(15 << 4),
+            beat: AtomicU64::new(0),
+            probe: AtomicU64::new(u64::MAX),
+            most: AtomicU32::new(0),
+            skipped: AtomicU64::new(0),
+            ended: AtomicI64::new(NOT_YET),
+        }
+    }
+}
+
 const NOT_YET: i64 = i64::MIN; // it was not stopped since somebody asked
 const SILENT: i64 = i64::MAX; // there was no music to stop
 
@@ -423,14 +450,15 @@ struct Catch {
     ring: Producer<f32>,
     gaps: Producer<(u64, u64)>, // after so many frames, so many are missing
     frames: u64,
-    pending: u64,
+    pending: u64, // so many are missing since then: the card lost them, or the disk did not take them
+    slow: Arc<AtomicU64>,  // and so many of all that are missing are the disk's
     first: Arc<AtomicU64>, // the frame of the input that is first in the files
     taken: Arc<AtomicU64>, // and how many there are since then
 }
 
 impl Catch {
     fn new(inputs: Vec<u16>, ring: Producer<f32>, gaps: Producer<(u64, u64)>) -> Self {
-        Catch { inputs, ring, gaps, frames: 0, pending: 0, first: Arc::new(AtomicU64::new(u64::MAX)), taken: Default::default() }
+        Catch { inputs, ring, gaps, frames: 0, pending: 0, slow: Default::default(), first: Arc::new(AtomicU64::new(u64::MAX)), taken: Default::default() }
     }
 
     /// Takes the samples of so many frames, or counts them as missing when there is no room.
@@ -443,7 +471,8 @@ impl Catch {
             chunk.fill_from_iter(samples);
             self.frames += frames as u64;
         } else {
-            self.pending += frames as u64; // the disk is more than ten seconds behind
+            self.pending += frames as u64; // the disk is more than half a minute behind
+            self.slow.fetch_add(frames as u64, Relaxed);
         }
         self.taken.store(self.frames + self.pending, Release);
     }
@@ -1126,7 +1155,6 @@ fn read_ahead(spools: mpsc::Receiver<Option<Spool>>) {
 #[derive(Default)]
 struct Written {
     frames: u64,
-    lost: u64,
     error: Option<&'static str>,
 }
 
@@ -1156,7 +1184,6 @@ fn write_behind(mut ring: Consumer<f32>, mut gaps: Consumer<(u64, u64)>, mut wri
             for part in (0..lost).step_by(4096) {
                 write(&mut writers, &silence[..(lost - part).min(4096) as usize * width], &mut result);
             }
-            result.lost += lost;
             gap = None;
             continue;
         }
@@ -1203,6 +1230,7 @@ struct Roll {
     reels: Vec<usize>, // which of the ones that were asked for
     first: Arc<AtomicU64>,
     taken: Arc<AtomicU64>,
+    slow: Arc<AtomicU64>,
     writer: JoinHandle<Written>,
     trouble: Arc<AtomicBool>,
     shift: i64,
@@ -1520,28 +1548,7 @@ impl Engine {
     }
 
     fn open(&mut self, wish: Wish, extra: i64) -> Result<(), &'static str> {
-        let shared = Arc::new(Shared {
-            position: AtomicI64::new(self.route.start.max(0)),
-            there: Pair::default(),
-            playing: AtomicBool::new(false),
-            peaks: [const { AtomicU32::new(0) }; MAX_TRACKS],
-            squares: [const { AtomicU32::new(0) }; MAX_TRACKS],
-            inputs: [const { AtomicU32::new(0) }; MAX_INPUTS],
-            mix: [const { AtomicU32::new(0) }; 2],
-            mix_square: AtomicU32::new(0),
-            phones: [const { AtomicU32::new(0) }; 2],
-            reduction: AtomicU32::new(0),
-            load: AtomicU32::new(0),
-            late: AtomicU32::new(0),
-            fed: AtomicI64::new(0),
-            behind: AtomicI64::new(0),
-            band: AtomicU32::new(15 << 4),
-            beat: AtomicU64::new(0),
-            probe: AtomicU64::new(u64::MAX),
-            most: AtomicU32::new(0),
-            skipped: AtomicU64::new(0),
-            ended: AtomicI64::new(NOT_YET),
-        });
+        let shared = Arc::new(Shared::new(self.route.start.max(0)));
         let faults = Arc::new(Faults::default());
         let (tell, told) = RingBuffer::new(1024);
         let (ask, asked) = RingBuffer::new(16);
@@ -1895,7 +1902,7 @@ impl Engine {
         for roll in recording.rolls {
             let written = roll.writer.join().unwrap_or(Written { error: Some("internal"), ..Written::default() });
             roll.reels.iter().for_each(|reel| frames[*reel] = written.frames);
-            lost += written.lost;
+            lost += roll.slow.load(Relaxed);
             trouble = trouble.or(written.error);
         }
         (self.say)(json!({"is": "recorded", "frames": frames, "ahead": aheads, "placed": recording.told, "ended": ended, "lost": lost, "gaps": gaps, "late": late, "error": trouble.or(error)}));
@@ -2114,7 +2121,7 @@ fn roll(reels: &[Reel], chosen: Vec<usize>, own: bool, rate: u32, faster: usize)
     let catch = Box::new(Catch::new(inputs, ring, gaps));
     let told = trouble.clone();
     let writer = std::thread::spawn(move || write_behind(consumer, gaps_out, writers, width, told));
-    Ok((Roll { own, reels: chosen, first: catch.first.clone(), taken: catch.taken.clone(), writer, trouble, shift: 0, ahead: 0 }, catch))
+    Ok((Roll { own, reels: chosen, first: catch.first.clone(), taken: catch.taken.clone(), slow: catch.slow.clone(), writer, trouble, shift: 0, ahead: 0 }, catch))
 }
 
 /// Leaves a part of a track silent, for playing only.
@@ -2488,10 +2495,37 @@ mod tests {
         }
         drop((ring, gaps));
         let written = write_behind(consumer, gaps_out, vec![(writer, path.clone(), vec![0])], 1, Default::default());
-        assert_eq!((written.frames, written.lost, written.error), (6500, 5000, None));
+        assert_eq!((written.frames, written.error), (6500, None));
         let samples = whole(path.to_str().unwrap());
         assert_eq!((samples[999], samples[1000], samples[5999], samples[6000]), (999.0 / 8192.0, 0.0, 0.0, 6000.0 / 8192.0));
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// What the card lost is not the fault of the disk, and a person who is told so would buy another disk for nothing.
+    #[test]
+    fn what_the_card_lost_is_not_blamed_on_the_disk() {
+        let (faults, shared) = (Arc::new(Faults::default()), Arc::new(Shared::new(0)));
+        let (ring, mut disk) = RingBuffer::new(480 * 20);
+        let (gaps, mut missing) = RingBuffer::new(8);
+        let (mut ask, asked) = RingBuffer::new(4);
+        let (stamps, monitor, trash) = (RingBuffer::new(64).0, RingBuffer::new(1 << 16).0, RingBuffer::new(4).0);
+        let mut listen = Listen { channels: 1, clock: Clock::new(48000.0, false), faults: faults.clone(), shared, stamps, monitor, given: 0, asked, trash, catch: None };
+        let catch = Box::new(Catch::new(vec![0], ring, gaps));
+        let slow = catch.slow.clone();
+        ask.push(Some(catch)).unwrap();
+        let mut hear = |call: u64, lost: u64| {
+            faults.new_gap[0].store(lost > 0 && call == 10, Relaxed);
+            listen.run(&[0.5; 480], 1_000_000_000 + (call * 480 + lost) * 1_000_000_000 / 48000);
+        };
+        (0..10).for_each(|call| hear(call, 0));
+        (10..20).for_each(|call| hear(call, 4800));
+        assert_eq!((missing.pop(), slow.load(Relaxed)), (Ok((4800, 4800)), 0));
+        // Now it is full, because nobody has written anything of it.
+        (20..25).for_each(|call| hear(call, 4800));
+        assert_eq!((missing.pop().is_err(), slow.load(Relaxed)), (true, 5 * 480));
+        disk.read_chunk(480 * 20).unwrap().commit_all();
+        hear(25, 4800);
+        assert_eq!((missing.pop(), slow.load(Relaxed)), (Ok((9600, 5 * 480)), 5 * 480));
     }
 
     /// Every tick for the KORG is due when its place in the song is heard: from the beginning, in a loop and after a jump.
