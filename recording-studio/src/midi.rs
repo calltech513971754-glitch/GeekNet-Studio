@@ -83,18 +83,53 @@ fn mark(id: String) -> String {
     card.map_or(id.clone(), |card| format!("{id} {}", card.ino()))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+use news::mark;
+
+#[cfg(windows)]
 fn mark(id: String) -> String {
     id
 }
 
-/// macOS tells a program what was plugged in and pulled out only while the thread that asked first listens to it.
+/// macOS tells a program what was plugged in and pulled out only while the thread that asked first listens to it. A device
+/// that is back has the number that it had before, so this counts how often every port came.
 #[cfg(target_os = "macos")]
-fn hear_news() {
+mod news {
     use crate::foreign::mac::{CFRunLoopRunInMode, kCFRunLoopDefaultMode};
-    const HANDLED: i32 = 4;
-    // SAFETY: this thread does what is waiting for it already, and waits for nothing.
-    let _ = (0..1000).find(|_| unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) } != HANDLED);
+    use coremidi_sys::*;
+    use objc2_core_foundation::CFString;
+    use std::collections::BTreeMap;
+    use std::ffi::c_void;
+    use std::ptr::{from_ref, null_mut};
+    use std::sync::{Mutex, Once};
+
+    static CAME: Mutex<BTreeMap<String, u32>> = Mutex::new(BTreeMap::new());
+
+    unsafe extern "C" fn told(news: *const MIDINotification, _: *mut c_void) {
+        let mut number = 0;
+        // SAFETY: Core MIDI hands over a whole message, of the kind that its number says.
+        let known = unsafe { (*news).messageID as u32 == kMIDIMsgObjectAdded as u32 && MIDIObjectGetIntegerProperty((*news.cast::<MIDIObjectAddRemoveNotification>()).child, kMIDIPropertyUniqueID, &mut number) == 0 };
+        if known && let Ok(mut came) = CAME.lock() {
+            *came.entry((number as u32).to_string()).or_default() += 1;
+        }
+    }
+
+    pub fn hear() {
+        const HANDLED: i32 = 4;
+        static ASKED: Once = Once::new();
+        ASKED.call_once(|| {
+            let (name, mut client) = (CFString::from_static_str("GeekNet Recording"), 0);
+            // SAFETY: it is there for as long as the program, and what it calls needs nothing else.
+            unsafe { MIDIClientCreate(from_ref(&*name).cast(), Some(told), null_mut(), &mut client) };
+        });
+        // SAFETY: this thread does what is waiting for it already, and waits for nothing.
+        let _ = (0..1000).find(|_| unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) } != HANDLED);
+    }
+
+    pub fn mark(id: String) -> String {
+        let came = CAME.lock().ok().and_then(|came| came.get(&id).copied()).unwrap_or_default();
+        format!("{id} {came}")
+    }
 }
 
 impl Wires {
@@ -146,7 +181,7 @@ impl Wires {
         let port = |name: Option<String>, id: String| name.map(|name| Port { name: plain(&name), mark: mark(id) });
         let list = |ports: Vec<Option<Port>>| -> Vec<Port> { ports.into_iter().flatten().filter(|port| !port.name.starts_with(NAME) && !port.name.starts_with("Midi Through")).collect() };
         #[cfg(target_os = "macos")]
-        hear_news();
+        news::hear();
         // Without it, asking would only fill the journal of the computer.
         let there = !cfg!(target_os = "linux") || std::path::Path::new("/dev/snd/seq").exists();
         let ins = there.then(|| MidiInput::new(NAME).ok()).flatten();

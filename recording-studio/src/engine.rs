@@ -1227,7 +1227,7 @@ impl Recording {
 }
 
 struct Device {
-    _open: Open,
+    open: Open,
     wish: Wish,
     extra: i64,
     tell: Producer<Tell>,
@@ -1602,7 +1602,7 @@ impl Engine {
         self.ticks = Some(ticks);
         let (inputs, outputs) = (opened.inputs, opened.outputs);
         (self.say)(json!({"is": "opened", "input": wish.input, "output": wish.output, "rate": wish.rate, "buffer": wish.buffer, "inputs": inputs, "outputs": outputs}));
-        self.device = Some(Device { _open: opened, wish, extra, tell, ask, trash: [trash_a, trash_b], stamps: [stamps_a, stamps_b], recent: Default::default(), faults, shared, alive: (0, Instant::now()), inputs });
+        self.device = Some(Device { open: opened, wish, extra, tell, ask, trash: [trash_a, trash_b], stamps: [stamps_a, stamps_b], recent: Default::default(), faults, shared, alive: (0, Instant::now()), inputs });
         Ok(())
     }
 
@@ -1825,7 +1825,7 @@ impl Engine {
         for which in [false, true] {
             let chosen: Vec<usize> = (0..reels.len()).filter(|index| own(&reels[*index]) == which).collect();
             if !chosen.is_empty() {
-                let (roll, catch) = roll(&reels, chosen, which, rate, rate as usize * 10 * faster.ceil().min(4.0) as usize)?;
+                let (roll, catch) = roll(&reels, chosen, which, rate, faster.ceil().min(4.0) as usize)?;
                 rolls.push(roll);
                 catches.push(catch);
             }
@@ -1991,14 +1991,17 @@ impl Engine {
             if alive != device.alive.0 || held {
                 device.alive = (alive, Instant::now());
             }
+            if device.faults.stopped.swap(false, Relaxed) && device.open.go_on().is_err() {
+                device.faults.lost.store(true, Relaxed);
+            }
             if device.faults.lost.load(Relaxed) || device.alive.1.elapsed() > Duration::from_secs(2) {
-                gone = Some((device.wish.clone(), device.extra));
+                gone = Some((device.wish.clone(), device.extra, device.faults.changed.load(Relaxed)));
             }
         }
-        if let Some(wanted) = gone {
-            self.close(Some("card_gone"));
-            (self.say)(json!({"is": "lost"}));
-            (self.wanted, self.tried) = (Some(wanted), Instant::now());
+        if let Some((wish, extra, changed)) = gone {
+            self.close(Some(if changed { "card_changed" } else { "card_gone" }));
+            (self.say)(json!({"is": "lost", "changed": changed}));
+            (self.wanted, self.tried) = (Some((wish, extra)), Instant::now());
         }
         if self.device.is_none() && self.tried.elapsed() > Duration::from_secs(2) && let Some((wish, extra)) = self.wanted.clone() {
             self.tried = Instant::now();
@@ -2090,8 +2093,10 @@ impl Engine {
 
 const PARTS: [Part; 8] = [Part::Intro, Part::One, Part::Two, Part::Three, Part::Four, Part::Fill, Part::Break, Part::Ending];
 
-/// Makes the files of a recording, and starts the thread that writes them. room: frames that may wait for the disk.
-fn roll(reels: &[Reel], chosen: Vec<usize>, own: bool, rate: u32, room: usize) -> Result<(Roll, Box<Catch>), &'static str> {
+/// Makes the files of a recording, and starts the thread that writes them. Half a minute of sound may wait in memory for a
+/// disk that stands still, and less, but never under ten seconds, when that is more than a quarter of a gigabyte.
+/// faster: how much faster than time a test card is.
+fn roll(reels: &[Reel], chosen: Vec<usize>, own: bool, rate: u32, faster: usize) -> Result<(Roll, Box<Catch>), &'static str> {
     let mut inputs: Vec<u16> = chosen.iter().flat_map(|index| reels[*index].inputs.clone()).collect();
     inputs.sort();
     inputs.dedup();
@@ -2101,7 +2106,8 @@ fn roll(reels: &[Reel], chosen: Vec<usize>, own: bool, rate: u32, room: usize) -
         let writer = Writer::create(&path, reel.inputs.len() as u16, rate).map_err(|error| if error.raw_os_error() == Some(28) { "disk_full" } else { "disk" })?;
         writers.push((writer, path, reel.inputs.iter().filter_map(|input| inputs.binary_search(input).ok()).collect()));
     }
-    let width = inputs.len();
+    let (width, second) = (inputs.len(), rate as usize);
+    let room = (second * 30).min((1 << 26) / width).max(second * 10) * faster;
     let (ring, consumer) = RingBuffer::new(room * width);
     let (gaps, gaps_out) = RingBuffer::new(1024);
     let trouble = Arc::new(AtomicBool::new(false));

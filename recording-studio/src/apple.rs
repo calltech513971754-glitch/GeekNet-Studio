@@ -1,7 +1,7 @@
 //! What is different on a Mac: the card's own volumes are those of Core Audio, the same ones that macOS shows in its
 //! settings. macOS keeps them itself.
 
-use crate::card::{Level, Setting};
+use crate::card::{Joined, Level, Setting};
 use objc2_core_audio::*;
 use objc2_core_audio_types::AudioValueTranslation;
 use objc2_core_foundation::{CFRetained, CFString};
@@ -128,10 +128,23 @@ pub fn changes() -> u64 {
     CHANGES.load(Relaxed)
 }
 
-/// Whether somebody plugged it in: it is not built in, no screen, no loudspeaker in the air, and not made by a program.
-pub fn plugged(id: &str) -> bool {
+/// How a card came to this Mac. An iPhone that lies near it is one of those in the air.
+#[allow(non_upper_case_globals)]
+pub fn joined(id: &str) -> Joined {
     let kind = card(id).ok().and_then(|card| Spot { card, scope: kAudioObjectPropertyScopeGlobal, plug: kAudioObjectPropertyElementMain }.get(kAudioDevicePropertyTransportType, 0u32));
-    [kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypeThunderbolt, kAudioDeviceTransportTypeFireWire, kAudioDeviceTransportTypePCI].map(Some).contains(&kind)
+    match kind.unwrap_or(kAudioDeviceTransportTypeUnknown) {
+        kAudioDeviceTransportTypeUSB | kAudioDeviceTransportTypeThunderbolt | kAudioDeviceTransportTypeFireWire | kAudioDeviceTransportTypePCI => Joined::Plugged,
+        kAudioDeviceTransportTypeBuiltIn => Joined::Inside,
+        kAudioDeviceTransportTypeBluetooth | kAudioDeviceTransportTypeBluetoothLE | kAudioDeviceTransportTypeAirPlay => Joined::Air,
+        kAudioDeviceTransportTypeContinuityCaptureWired | kAudioDeviceTransportTypeContinuityCaptureWireless => Joined::Air,
+        _ => Joined::Else,
+    }
+}
+
+/// The rate that it works at. Every program may change it.
+pub fn rate(id: &str) -> Option<u32> {
+    let spot = Spot { card: card(id).ok()?, scope: kAudioObjectPropertyScopeGlobal, plug: kAudioObjectPropertyElementMain };
+    spot.get(kAudioDevicePropertyNominalSampleRate, 0f64).map(|rate| rate.round() as u32)
 }
 
 /// The service of macOS behind all of this may hang. The studio does not wait for it.
@@ -202,7 +215,8 @@ mod tests {
             return;
         };
         println!("{before:#?}");
-        assert!(!plugged(CARD) && !plugged("coreaudio:nothing"));
+        assert!(joined(CARD) == Joined::Else && joined("coreaudio:nothing") == Joined::Else);
+        assert!(matches!(rate(CARD), Some(44100 | 48000)) && rate("coreaudio:nothing").is_none());
         // Core Audio may tell for a moment what it was before.
         let becomes = |name: &str, input: bool, right: &dyn Fn(&Level) -> bool| {
             let find = || levels(CARD).unwrap().into_iter().find(|level| (level.name.as_str(), level.input) == (name, input)).unwrap_or_else(|| panic!("{name} {input}"));

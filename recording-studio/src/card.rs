@@ -87,6 +87,8 @@ pub fn set(_: &str, _: &Setting) -> Result<(), &'static str> {
 #[derive(Default)]
 pub struct Faults {
     pub lost: AtomicBool,
+    pub changed: AtomicBool,    // and that because another program gave it another rate
+    pub stopped: AtomicBool,    // it was stopped, although nothing is wrong
     pub gaps: AtomicU32,        // times the card said that it could not keep up
     pub new_gap: [AtomicBool; 2], // of the input and of the output, until it is dealt with
     pub alive: AtomicU64,       // counts the calls of both sides
@@ -108,20 +110,35 @@ pub const RATES: [u32; 3] = [44100, 48000, 96000];
 pub fn list(test: bool) -> Vec<Found> {
     let mut found = real();
     #[cfg(target_os = "macos")]
-    prefer(&mut found, crate::apple::plugged);
+    prefer(&mut found, crate::apple::joined);
     if test {
         found.push(Found { id: TEST_CARD.into(), name: "Test card (no sound)".into(), inputs: 8, outputs: 4, rates: RATES.to_vec(), least: 32, most: 2048, first_input: found.is_empty(), first_output: found.is_empty() });
     }
     found
 }
 
-/// The card that a singer would choose, when nobody has chosen one yet: one that was plugged in and both hears and is
-/// heard, because it has one clock for both. Without such a card it is what the computer uses for itself.
+/// How a card came to the computer: from what is the least to what is the best for a microphone.
 #[cfg(any(target_os = "macos", test))]
-fn prefer(found: &mut [Found], plugged: impl Fn(&str) -> bool) {
-    let best = found.iter().filter(|card| card.inputs > 0 && card.outputs > 0 && plugged(&card.id)).max_by_key(|card| card.inputs + card.outputs).map(|card| card.id.clone());
-    if let Some(best) = best {
-        found.iter_mut().for_each(|card| (card.first_input, card.first_output) = (card.id == best, card.id == best));
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Joined {
+    Air,
+    Else, // a screen, another program
+    Inside,
+    Plugged,
+}
+
+/// The card that a singer would choose, when nobody has chosen one yet: one that was plugged in and both hears and is
+/// heard, because it has one clock for both. Without such a card it is what the computer uses for itself, but no
+/// microphone in the air: it is late, earphones that speak too sound like a telephone, and an iPhone is somebody's own.
+#[cfg(any(target_os = "macos", test))]
+fn prefer(found: &mut [Found], joined: impl Fn(&str) -> Joined) {
+    let ways: Vec<Joined> = found.iter().map(|card| joined(&card.id)).collect();
+    let best = |able: &dyn Fn(usize) -> bool| (0..ways.len()).filter(|at| able(*at)).max_by_key(|at| (ways[*at], found[*at].inputs + found[*at].outputs));
+    let whole = best(&|at| ways[at] == Joined::Plugged && found[at].inputs > 0 && found[at].outputs > 0);
+    let hears = found.iter().position(|card| card.first_input);
+    let hears = hears.filter(|at| ways[*at] != Joined::Air).or_else(|| best(&|at| ways[at] >= Joined::Inside && found[at].inputs > 0));
+    for (at, card) in found.iter_mut().enumerate() {
+        (card.first_input, card.first_output) = (whole.or(hears) == Some(at), whole.map_or(card.first_output, |whole| whole == at));
     }
 }
 
@@ -188,10 +205,17 @@ pub struct Wish {
 
 /// An open card. Dropping it closes it.
 pub struct Open {
-    _streams: Vec<cpal::Stream>,
+    streams: Vec<cpal::Stream>,
     test: Option<(Arc<AtomicBool>, std::thread::JoinHandle<()>)>,
     pub inputs: u16,
     pub outputs: u16,
+}
+
+impl Open {
+    /// Lets a card go on that was stopped for nothing.
+    pub fn go_on(&self) -> Result<(), &'static str> {
+        self.streams.iter().try_for_each(|stream| stream.play().map_err(code))
+    }
 }
 
 impl Drop for Open {
@@ -242,7 +266,7 @@ pub fn open(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u16
     for stream in &streams {
         stream.play().map_err(code)?;
     }
-    Ok(Open { _streams: streams, test: None, inputs, outputs: out_channels })
+    Ok(Open { streams, test: None, inputs, outputs: out_channels })
 }
 
 /// The card as cpal knows it, how many channels of it are opened, and the kind of samples.
@@ -321,15 +345,31 @@ fn first(called: &mut bool) {
     }
 }
 
-fn watch(faults: Arc<Faults>, side: usize) -> impl FnMut(cpal::Error) + Send + 'static {
+fn watch(faults: Arc<Faults>, side: usize, card: &cpal::Device, rate: u32) -> impl FnMut(cpal::Error) + Send + 'static {
+    let card = card.id().map(|id| id.to_string()).unwrap_or_default();
     move |error| match error.kind() {
         ErrorKind::Xrun => {
             faults.gaps.fetch_add(1, Relaxed);
             faults.new_gap[side].store(true, Relaxed);
         }
         ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied => {}
-        _ => faults.lost.store(true, Relaxed),
+        // macOS may tell once more what the studio itself changed when it opened the card. cpal has stopped it by then.
+        ErrorKind::StreamInvalidated if works_at(&card, rate) => faults.stopped.store(true, Relaxed),
+        kind => {
+            faults.changed.store(cfg!(target_os = "macos") && kind == ErrorKind::StreamInvalidated, Relaxed);
+            faults.lost.store(true, Relaxed);
+        }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn works_at(card: &str, rate: u32) -> bool {
+    crate::apple::rate(card) == Some(rate)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn works_at(_: &str, _: u32) -> bool {
+    false
 }
 
 const LONGEST: usize = 8192 * 64;
@@ -352,7 +392,7 @@ where
                 }
                 into(samples, time);
             },
-            watch(faults, 0),
+            watch(faults, 0, device, config.sample_rate),
             Some(Duration::from_secs(5)),
         )
         .map_err(code)
@@ -373,7 +413,7 @@ fn give<T: SizedSample + FromSample<f32> + Send + 'static>(device: &cpal::Device
                     *value = T::from_sample_(*sample);
                 }
             },
-            watch(faults, 1),
+            watch(faults, 1, device, config.sample_rate),
             Some(Duration::from_secs(5)),
         )
         .map_err(code)
@@ -447,7 +487,7 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
             }
         }
     });
-    Open { _streams: vec![], test: Some((closing, thread)), inputs, outputs }
+    Open { streams: vec![], test: Some((closing, thread)), inputs, outputs }
 }
 
 #[cfg(test)]
@@ -456,15 +496,21 @@ mod tests {
 
     #[test]
     fn a_card_that_was_plugged_in_and_has_both_sides_comes_first() {
-        let card = |id: &str, inputs, outputs, first| Found { id: id.into(), name: id.into(), inputs, outputs, rates: vec![48000], least: 32, most: 4096, first_input: first && inputs > 0, first_output: first && outputs > 0 };
-        let first = |plugged: &[&str]| {
-            let mut found = vec![card("loudspeaker", 0, 2, true), card("microphone", 1, 0, true), card("interface", 2, 4, false), card("mixer", 18, 20, false)];
-            prefer(&mut found, |id| plugged.contains(&id));
+        use Joined::*;
+        let first = |cards: &[(&str, Joined, u16, u16, bool)]| {
+            let mut found: Vec<Found> = cards.iter().map(|&(id, _, inputs, outputs, own)| Found { id: id.into(), name: id.into(), inputs, outputs, rates: vec![48000], least: 32, most: 4096, first_input: own && inputs > 0, first_output: own && outputs > 0 }).collect();
+            prefer(&mut found, |id| cards.iter().find(|card| card.0 == id).unwrap().1);
             [|card: &&Found| card.first_input, |card: &&Found| card.first_output].map(|side| found.iter().filter(side).map(|card| card.id.clone()).collect::<Vec<_>>().join(" "))
         };
-        assert_eq!(first(&[]), ["microphone", "loudspeaker"]);
-        assert_eq!(first(&["microphone"]), ["microphone", "loudspeaker"]);
-        assert_eq!(first(&["microphone", "interface"]), ["interface", "interface"]);
-        assert_eq!(first(&["interface", "mixer"]), ["mixer", "mixer"]);
+        let (loudspeaker, microphone) = (("loudspeaker", Inside, 0, 2, true), ("microphone", Inside, 1, 0, true));
+        assert_eq!(first(&[loudspeaker, microphone]), ["microphone", "loudspeaker"]);
+        assert_eq!(first(&[loudspeaker, ("cable", Else, 2, 2, false), microphone]), ["microphone", "loudspeaker"]);
+        assert_eq!(first(&[loudspeaker, microphone, ("interface", Plugged, 2, 4, false)]), ["interface", "interface"]);
+        assert_eq!(first(&[("interface", Plugged, 2, 4, false), ("mixer", Plugged, 18, 20, false), loudspeaker]), ["mixer", "mixer"]);
+        // What macOS chose itself, also when a program made it, but nothing in the air.
+        assert_eq!(first(&[loudspeaker, ("program", Else, 2, 2, true)]), ["program", "loudspeaker program"]);
+        assert_eq!(first(&[loudspeaker, ("iPhone", Air, 1, 0, true)]), ["", "loudspeaker"]);
+        assert_eq!(first(&[("earphones", Air, 1, 2, true), ("microphone", Inside, 1, 0, false)]), ["microphone", "earphones"]);
+        assert_eq!(first(&[loudspeaker, ("iPhone", Air, 1, 0, true), ("USB microphone", Plugged, 1, 0, false), ("microphone", Inside, 2, 0, false)]), ["USB microphone", "loudspeaker"]);
     }
 }

@@ -41,13 +41,13 @@ flowchart LR
   tape[Reads the disk ahead] -- 2 seconds --> out[Output call: tracks, keys, band, mixer]
   out --> phones[Headphones]
   mic[Microphones] --> in[Input call]
-  in -- 10 seconds --> writer[Writes 24-bit WAV]
+  in -- 30 seconds --> writer[Writes 24-bit WAV]
   in -- monitoring --> out
 ```
 
 When the singer's headphones have outputs of their own, every track goes through the mixer once and is then added to two mixes, so that the second one costs little. Both come out equally late, and a singer who hears either is recorded in the right place. The microphone at the desk is added at the very end, after everything that a recording or an export takes.
 
-A disk that stops for up to ten seconds costs nothing. After that the missing part becomes silence of the same length, so that everything that follows stays in place, and the studio says so.
+A disk that stands still for up to half a minute costs nothing. With very many inputs less of it waits, so that it does not fill the memory, but never under ten seconds. After that the missing part becomes silence of the same length, so that everything that follows stays in place, and the studio says so.
 
 **Placement.** Every call carries the time at which its first frame was at the microphone, or will be at the headphones. A recording is placed by these times, not by the moment at which the computer got the sound. A cable from output 1 to input 1 measures what a card does not tell, once for each card, rate and buffer.
 
@@ -56,6 +56,8 @@ A disk that stops for up to ten seconds costs nothing. After that the missing pa
 **The clock for a KORG** has 24 ticks in a beat. The output call counts them and says for each when it will be heard, and a thread of its own sends it at that moment. So the KORG plays together with what is heard, however long the buffer is. Where a song begins, jumps or goes around, the KORG is told the place first.
 
 **On Linux** the program asks ALSA what each card can really do, puts both directions on one clock (cpal counts each from its own start), runs the two threads with real-time priority and keeps the engine's memory from being swapped out. When no one has chosen a card, a card that was plugged in and has both inputs and outputs comes first, and the loudspeakers of a screen last.
+
+**On a Mac** the program listens to Core Audio and Core MIDI, which tell when a card or an instrument comes and goes. Any other program there may change the rate of a card at any time. Then the studio keeps what was recorded until that moment, sets the rate back and opens the card again. When no one has chosen a card, the same kind comes first as on Linux. Without one the studio takes what macOS itself uses, but never a microphone in the air, such as that of earphones or of an iPhone, unless somebody chooses it.
 
 ### Which way to the card
 

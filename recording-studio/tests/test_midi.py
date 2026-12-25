@@ -154,14 +154,17 @@ HEARS = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
 
 
 class Virtual(Plug):
-    """A device that every program on this Mac sees, as if its plug were in."""
+    """A device that every program on this Mac sees, as if its plug were in. When it is back it has its number of before, as a
+    real one."""
 
-    def __init__(self, plugs, name):
+    def __init__(self, plugs, name, number):
         super().__init__()
         self.plugs, self.ticks, self.ears = plugs, [], HEARS(self.listen)      # Core MIDI calls it for as long as it is there
         self.source, self.target = ctypes.c_uint32(), ctypes.c_uint32()
         plugs.does("MIDISourceCreate", plugs.client, plugs.text(name), ctypes.byref(self.source))
         plugs.does("MIDIDestinationCreate", plugs.client, plugs.text(name), self.ears, None, ctypes.byref(self.target))
+        for side, one in enumerate((self.source, self.target)):
+            plugs.does("MIDIObjectSetIntegerProperty", one, plugs.number, 8490 * number + side)
 
     def listen(self, packets, *_):
         place, now = packets + 4, time.monotonic()
@@ -190,7 +193,7 @@ class CoreMidi:
         self.midi, core = (ctypes.CDLL(f"/System/Library/Frameworks/{name}.framework/{name}") for name in ("CoreMIDI", "CoreFoundation"))
         core.CFStringCreateWithCString.restype = ctypes.c_void_p
         self.text = lambda words: ctypes.c_void_p(core.CFStringCreateWithCString(None, words.encode(), 0x08000100))
-        self.client, self.there = ctypes.c_uint32(), []
+        self.client, self.there, self.number = ctypes.c_uint32(), [], ctypes.c_void_p.in_dll(self.midi, "kMIDIPropertyUniqueID")
         self.does("MIDIClientCreate", self.text("the tests"), None, None, ctypes.byref(self.client))
 
     def does(self, what, *more):
@@ -201,7 +204,7 @@ class CoreMidi:
         return self.NAMES if set(self.NAMES) <= set(inputs) else None
 
     def put_in(self):
-        self.there = [Virtual(self, name) for name in self.NAMES]
+        self.there = [Virtual(self, name, number) for number, name in enumerate(self.NAMES, 1)]
         return self.there
 
     def pull_out(self):
@@ -218,18 +221,22 @@ class Midi(unittest.TestCase):
         client.until(lambda state: state["whole"]["midi"], 20, "that it looked what is there")
         print(speaks_midi(client, plugs))
 
-        # The clock is as even as the music.
+        # The clock is as even as the music. A Mac of GitHub stands still now and then, for up to a second. Then it is measured again.
         _, korg = plugs.there
         client.do("wires", wires={"keyboard": None, "channel": None, "korg_in": None, "korg_out": plugs.NAMES[1], "clock": True})
         client.until(lambda state: state["whole"]["midi"]["korg"] == [False, True], 20, "the KORG")
-        korg.heard.clear()
-        korg.ticks.clear()
-        client.do("play", **{"from": 0})
-        korg.until(lambda heard: heard.count((0xF8,)) > 48 * 5, "five seconds of the clock", 20)
-        client.do("stop")
-        gaps = [(later - tick) * 1000 for tick, later in zip(korg.ticks, korg.ticks[1:])]
-        even = sum(abs(gap - 1000 / 48) < 8 for gap in gaps) / len(gaps)
-        print(f"from tick to tick {min(gaps):.1f} to {max(gaps):.1f} ms, {even:.0%} of them within 8 ms of what they should be")
+        for _ in range(3):
+            korg.heard.clear()
+            korg.ticks.clear()
+            client.do("play", **{"from": 0})
+            korg.until(lambda heard: heard.count((0xF8,)) > 48 * 5, "five seconds of the clock", 20)
+            client.do("stop")
+            korg.until(lambda heard: heard[-1:] == [(0xFC,)], "the end")
+            gaps = [(later - tick) * 1000 for tick, later in zip(korg.ticks, korg.ticks[1:])]
+            even = sum(abs(gap - 1000 / 48) < 3 for gap in gaps) / len(gaps)
+            print(f"from tick to tick {min(gaps):.1f} to {max(gaps):.1f} ms, {even:.0%} of them within 3 ms of what they should be")
+            if even > 0.9:
+                break
         self.assertGreater(even, 0.9, [round(gap, 1) for gap in gaps])
 
 

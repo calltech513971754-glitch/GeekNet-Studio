@@ -35,13 +35,24 @@ function identity(bytes) {
   return t("korg_answered", `${hexes(bytes.slice(6, 10))} · ${bytes.slice(10, 14).reverse().join(".")}`);
 }
 
+/** A Pa on its USB cable. KORG's manuals give it two names, KEYBOARD for what it says and SOUND for what it is told. On
+    Linux one name can be both. */
+function korgAtHand({ inputs = [], outputs = [] } = {}) {
+  for (const korg_in of inputs) {
+    const korg_out = [korg_in.replace(/ KEYBOARD$/, " SOUND"), korg_in].find((name) => outputs.includes(name));
+    if (korg_out && (korg_out !== korg_in || /\b(korg|pa-?\d)/i.test(korg_in))) return { name: korg_in.replace(/^.*:| (KEYBOARD|SOUND)$/g, ""), wires: { korg_in, korg_out } };
+  }
+}
+
 function korgConnection() {
   const may = is("engineer"), send = (more) => act("korg", { ask: more });
   const number = (name, label, value, min, max) => field(label, h("input", { type: "number", className: "ltr", name, min, max, value, required: true }));
   return [h("h2", {}, t("korg_connection")), h("p", {}, t("korg_connect_help")), part("div", "card", () => [whole.midi, whole.wires, me.role], () => {
     const { wires } = whole, ports = (list, own) => [["", t("midi_none")], ...[...new Set([...(list ?? []), ...(own ? [own] : [])])].map((name) => [name, name])];
     const set = (change) => act("wires", { wires: { ...wires, ...change } }), lamp = (on) => h("span", { className: `lamp ${on ? "good" : "wait"}` }, t(on ? "midi_connected" : "midi_away"));
-    return [h("div", { className: "columns" },
+    const found = may && !(wires.korg_in && wires.korg_out) && korgAtHand(whole.midi ?? {});
+    return [found && h("div", { className: "actions" }, h("span", { className: "lamp good" }, t("korg_found", found.name)), button(t("korg_use", found.name), () => set(found.wires), "main")),
+      h("div", { className: "columns" },
       field(t("korg_from"), choice(t("korg_from"), ports(whole.midi?.inputs, wires.korg_in), wires.korg_in ?? "", (value) => set({ korg_in: value || null }), { disabled: !may }), wires.korg_in && lamp(whole.midi?.korg?.[0])),
       field(t("korg_to"), choice(t("korg_to"), ports(whole.midi?.outputs, wires.korg_out), wires.korg_out ?? "", (value) => set({ korg_out: value || null }), { disabled: !may }), wires.korg_out && lamp(whole.midi?.korg?.[1]))),
       !(whole.midi?.inputs?.length || whole.midi?.outputs?.length) && h("p", { className: "muted" }, t("midi_nothing")),

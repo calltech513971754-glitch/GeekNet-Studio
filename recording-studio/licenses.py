@@ -51,12 +51,11 @@ def libraries():
         packages = {package["id"]: package for package in told["packages"]}
         needs = {node["id"]: [dep["pkg"] for dep in node["deps"] if any(kind["kind"] is None for kind in dep["dep_kinds"])]
                  for node in told["resolve"]["nodes"]}
-        waiting = [told["resolve"]["root"]]
-        while waiting:
-            for package in needs[waiting.pop()]:
-                if package not in found and "proc-macro" not in packages[package]["targets"][0]["kind"]:
-                    found[package] = packages[package]
-                    waiting.append(package)
+        # Anew for every system: a library that Linux needs as well may need others on a Mac.
+        here = [told["resolve"]["root"]]
+        for user in here:
+            here += [package for package in dict.fromkeys(needs[user]) if package not in here and "proc-macro" not in packages[package]["targets"][0]["kind"]]
+        found.update((package, packages[package]) for package in here[1:])
     return sorted(found.values(), key=lambda package: (package["name"], package["version"]))
 
 

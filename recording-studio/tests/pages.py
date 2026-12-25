@@ -68,7 +68,14 @@ WATCH = """(levels) => {
   if (window.faults) return;
   window.faults = [];
   const ask = fetch;
-  window.fetch = (where, ...more) => where === "/api/levels" ? Promise.resolve(Response.json(levels)) : ask(where, ...more);
+  window.fetch = async (where, ...more) => {
+    if (where === "/api/levels") return Response.json(levels);
+    const answer = await ask(where, ...more);
+    if (!window.midi || !where.startsWith("/api/state")) return answer;
+    const state = await answer.json();
+    if (state.whole) state.whole.midi = window.midi;
+    return Response.json(state);
+  };
   addEventListener("error", (event) => window.faults.push(`${event.message}, ${event.filename}:${event.lineno}`));
   addEventListener("unhandledrejection", (event) => window.faults.push(String(event.reason?.stack ?? event.reason)));
   const play = HTMLMediaElement.prototype.play;
@@ -253,6 +260,22 @@ class Person:
         browser.run("() => { const head = document.querySelector('dialog h3'); head.id = 'press'; head.onclick = () => document.querySelector('dialog audio').play(); }")
         browser.click("#press")
         browser.until(lambda: browser.run("() => document.querySelector('dialog audio').currentTime > 0.3"), "an export that is heard", 15)
+        browser.run("() => document.querySelector('dialog').close()")
+
+    def finds_the_korg(self):
+        """A Pa has two names on its cable, and one button chooses both. None is there: only the page is told its names."""
+        browser, client = self.browser, self.studio.client
+        before = client.whole()["wires"]
+        self.go("korg")
+        browser.run("() => { window.midi = { inputs: ['USB keys', 'Pa4X KEYBOARD'], outputs: ['Pa4X SOUND'], korg: [false, false], keyboard: false }; }")
+        client.do("wires", wires={**before, "clock": True})
+        browser.there("main .lamp.good")
+        self.look("korg-found")
+        self.press("korg_use", "Pa4X")
+        client.until(lambda state: state["whole"]["wires"] == {**before, "clock": True, "korg_in": "Pa4X KEYBOARD", "korg_out": "Pa4X SOUND"}, 10, "both names of the KORG")
+        browser.until(lambda: browser.run("() => !document.querySelector('main .lamp.good')"), "that nothing more is offered")
+        browser.run("() => { delete window.midi; }")
+        client.do("wires", wires=before)
 
     def stays_on(self):
         """The screen of a tablet does not go out in the middle of a song."""
@@ -304,7 +327,7 @@ def main(name, folder):
         for language, size in SIZES.items():
             steps.append((f"every page, {language}, {size[0]} wide", lambda language=language, size=size: person.every_page(language, *size)))
             steps.append((f"questions, {language}", lambda language=language: person.dialogs(language)))
-        steps += [("plays the keys", person.plays_the_keys), ("listens", person.listens), ("stays on", person.stays_on)]
+        steps += [("plays the keys", person.plays_the_keys), ("listens", person.listens), ("finds the KORG", person.finds_the_korg), ("stays on", person.stays_on)]
         for what, step in steps:
             began = time.monotonic()
             try:

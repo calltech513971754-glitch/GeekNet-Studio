@@ -33,6 +33,12 @@ International, Oriental and other regional versions, and the version of the oper
 | An operating system is for one model only | links to KORG's page, and never loads or sends one |
 | Sticks are FAT16 or FAT32 | warns about a file above 4 GB |
 
+## On its cable
+
+Over USB a Pa may show a computer two names, and its manuals say what each is for: KEYBOARD is what the instrument sends, its keys and its controllers, and SOUND is where its sounds are played from outside ([Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=896), [Pa600](https://www.manualslib.com/manual/688476/Korg-Pa600.html?page=319), [Pa3X Le](https://www.manualslib.com/manual/855081/Korg-Pa3xle.html?page=450)). The studio says so, and when it finds a Pa it offers to connect both directions with one button. On Linux one name can be both.
+
+It follows the clock of the studio when its Clock Source, under Global, MIDI, General Controls, is USB or MIDI. In Song Play it always goes by its own ([Pa600](https://www.manualslib.com/manual/688476/Korg-Pa600.html?page=154), [Pa300](https://www.manualslib.com/manual/828914/Korg-Pa300.html?page=162), [Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=902)).
+
 ## Sounds of one's own
 
 An instrument, a drum kit or a sound of the library becomes a file that a KORG loads. All of these models take single sounds as WAV, KSF and AIFF, with 8 or 16 bits and from 11,025 to 48,000 frames in a second. The studio writes 16 bits, raises a lower rate, and cuts a longer sound with a short fade.

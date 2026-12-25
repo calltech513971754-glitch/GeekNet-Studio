@@ -849,7 +849,7 @@ impl Studio {
     fn open_card(&mut self) {
         if !self.settings.chosen {
             let output = self.cards.iter().filter(|card| card.outputs > 0).max_by_key(|card| card.first_output);
-            let input = self.cards.iter().filter(|card| card.inputs > 0).max_by_key(|card| card.first_input);
+            let input = self.cards.iter().find(|card| card.inputs > 0 && card.first_input);
             for card in [output, input].into_iter().flatten() {
                 self.settings.buffer = self.settings.buffer.clamp(card.least, card.most.max(card.least));
             }
@@ -921,7 +921,11 @@ impl Studio {
             }
             "lost" => {
                 self.card = Value::Null;
-                self.note("card_lost", Value::Null);
+                if !self.settings.chosen && self.now["playing"] != true {
+                    self.version += 1;
+                    return; // the loudspeaker of a screen goes whenever the screen sleeps, and nobody misses it
+                }
+                self.note(if said["changed"] == true { "card_changed" } else { "card_lost" }, Value::Null);
             }
             "refused" => {
                 let error = said["error"].as_str().unwrap_or("internal").to_string();

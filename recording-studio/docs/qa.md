@@ -1,6 +1,6 @@
 # QA report
 
-As of 25 December 2026, version 0.4.1.
+As of 25 December 2026, version 0.4.2.
 
 **No real sound card, microphone, KORG, tablet or QNAP has been tried yet, and no person has opened the application on a Mac.** Everything below ran on computers of GitHub and on a developer's computer without sound. The sound cards were these three:
 
@@ -40,8 +40,8 @@ As of 25 December 2026, version 0.4.1.
 | --- | --- | --- |
 | `cargo test` | Linux, also on an ARM processor | 113 tests of the engine, mixer, keys, tuning, sounds, plug-ins, files, copies, library, KORG sets and sign-in. A Mac has 8 more, for its Audio Units and the volumes of its card |
 | `cargo test -- --ignored` | Linux | The 30 minutes |
-| `tests/test_*.py` | Linux, also on an ARM processor, and a Mac before its application is released | 87 tests of the whole program through its own address, as people and strangers use it. Those with a file server need Samba, so a Mac runs 79 of them, and 8 of its own: Audio Units, that the volumes of the card are the same as in macOS, a card that comes later and goes while it records, and a keyboard and a KORG that come later |
-| `tests/pages.py` | Chrome and Firefox on Linux, Safari on a Mac | Every page and its questions in Hebrew, Arabic and English, at 1440, 1024 and 800 wide: nothing is cut or lies on something else, no word is missing, and no page has a fault. A hand plays the keys, and listens to a file and to an export, and the screen stays on while a song plays |
+| `tests/test_*.py` | Linux, also on an ARM processor, and a Mac before its application is released | 87 tests of the whole program through its own address, as people and strangers use it. Those with a file server need Samba, so a Mac runs 79 of them, and 10 of its own: Audio Units, that the volumes of the card are the same as in macOS, a card that comes later and goes while it records, one whose rate another program changes, a loudspeaker that goes with its screen, and a keyboard and a KORG that come later, also with a loose cable |
+| `tests/pages.py` | Chrome and Firefox on Linux, Safari on a Mac | Every page and its questions in Hebrew, Arabic and English, at 1440, 1024 and 800 wide: nothing is cut or lies on something else, no word is missing, and no page has a fault. A hand plays the keys, listens to a file and to an export, and connects a KORG by both of its names. The screen stays on while a song plays |
 | `python3 licenses.py --check` | Linux | The list of licences against what is built in |
 | `tests/soundcard.py` | A small virtual computer with Ubuntu's kernel | The cable at two rates and buffers; measuring; a computer that stands still for 0.4 seconds; the card's own levels; the card pulled out and put back; three cards with other samples, one of them with 18 inputs; a keyboard and a KORG at its MIDI plugs, pulled out while a key is held, and out for less than a second while the song plays, as with a loose cable |
 | `tests/application.py` | A Mac of GitHub, before the application is released | Another program opens it as a person does, reads its window and presses its buttons: the first setup with the code from the window, what the studio says when macOS blocks the microphones and when it waits for an answer, the network switched on and off while somebody works in the browser of that Mac and on another computer, the window closed and opened, quitting while recording, a Mac that stays awake as long as something is recorded, a studio that runs already, Hebrew and Arabic |
@@ -111,6 +111,12 @@ As of 25 December 2026, version 0.4.1.
 - A Mac showed only the keyboards and the KORG that were there when the studio began. One that was switched on later was never found, and one that was pulled out was still shown as connected. macOS tells such news only to a program that listens for them.
 - On a Mac a sound card that was plugged in later was found only when somebody pressed the button for it. Now it is there by itself, as on Linux.
 - On a Mac the clock for a KORG was uneven. Its ticks are 21 milliseconds apart, and up to one in six came more than 8 milliseconds early or late.
+- On a Mac a keyboard or a KORG with a loose cable stayed silent when it came back under the number that it had before, as real ones do. The studio saw the same number and took it for the same connection.
+- When another program on a Mac changed the sample rate of the card, the studio said that the card was disconnected and asked to check the cable.
+- When nobody had chosen a card and the screen of a Mac went to sleep, the studio warned that the sound card was lost. It was the loudspeaker of the screen.
+- On a Mac the studio could open the microphone of earphones or of an iPhone by itself. The earphones then sound like a telephone, and an iPhone belongs to somebody.
+- The list of licences lacked the libraries that only a Mac or Windows needs, when it was a library of Linux that asked for them. It was made for one system after the other, and a library that was there already was not looked into again.
+- A disk that stood still for more than ten seconds cost a part of the recording. GitHub's busy computer showed it on the installed disc. Now half a minute may wait.
 
 ## What only a real device can tell
 
