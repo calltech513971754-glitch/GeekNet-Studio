@@ -1,9 +1,11 @@
 """Installs the disc on an empty virtual computer, starts it, and checks
 that the studio answers, also after a fixed address and another port are chosen on the first screen.
 
-    try.py DISC.iso FOLDER [--bios] [--dvd] [--recording]
+    try.py DISC.iso FOLDER [--bios] [--dvd] [--internet] [--recording]
 
 --dvd: from a DVD, and not from a USB stick as most people do.
+--internet: with a cable that leads to the internet. The installer then takes newer packages from there. Without it there is
+no network at all, and the disc has to hold everything.
 --recording: the recording studio is on the disc too. It then records from the computer's sound card, and the
 power goes out in the middle of a recording.
 
@@ -203,10 +205,9 @@ def main():
     disc_with_answers(folder)
     patience = 1 if os.access("/dev/kvm", os.W_OK) else 8
 
-    # Without a network, so the disc has to hold everything.
     drive = "ide-cd" if "--dvd" in sys.argv else "usb-storage,removable=on"
     computer = Computer(folder, "-device", "qemu-xhci", "-drive", f"if=none,id=disc,format=raw,snapshot=on,file={disc}", "-device", f"{drive},drive=disc,bootindex=0",
-                        "-drive", f"file={folder}/seed.iso,media=cdrom,index=3", "-nic", "none", bios=bios)
+                        "-drive", f"file={folder}/seed.iso,media=cdrom,index=3", "-nic", "user" if "--internet" in sys.argv else "none", bios=bios)
     started = time.monotonic()
     while computer.process.poll() is None:
         passed = time.monotonic() - started
@@ -255,6 +256,7 @@ def main():
                               "loginctl show-user studio > /dev/null && echo login; systemctl is-active geeknet-studio systemd-logind fail2ban").stdout.split()
     if checks != ["log", "ok", "login", *["active"] * 3]:
         computer.give_up(f"what the person can reach is not right: {checks}")
+    print(over_ssh(folder, "grep -E '^(Commandline|Upgrade|Downgrade|Error)' /var/log/apt/history.log | cut -c1-250").stdout, flush=True)
     if not bios and "enabled" not in over_ssh(folder, "mokutil --sb-state").stdout:
         computer.give_up("the computer did not start with Secure Boot")
     computer.show("repair-screen")
