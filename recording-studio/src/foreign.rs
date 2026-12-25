@@ -86,6 +86,8 @@ pub struct Made {
 pub enum Library {
     Clap(crate::clap::Library),
     Vst3(crate::vst3::Library),
+    #[cfg(target_os = "macos")]
+    Au(crate::au::Library),
 }
 
 impl Library {
@@ -93,7 +95,10 @@ impl Library {
         Ok(match kind {
             Kind::Clap => Library::Clap(crate::clap::Library::open(path)?),
             Kind::Vst3 => Library::Vst3(crate::vst3::Library::open(path)?),
-            Kind::Au => return trouble("plug_no_file"),
+            #[cfg(target_os = "macos")]
+            Kind::Au => Library::Au(crate::au::Library::open(path)?),
+            #[cfg(not(target_os = "macos"))]
+            Kind::Au => return trouble("plug_only_mac"),
         })
     }
 
@@ -101,6 +106,8 @@ impl Library {
         match self {
             Library::Clap(library) => library.list(),
             Library::Vst3(library) => library.list(),
+            #[cfg(target_os = "macos")]
+            Library::Au(library) => library.list(),
         }
     }
 
@@ -109,6 +116,8 @@ impl Library {
         match self {
             Library::Clap(library) => library.make(code, rate, offline),
             Library::Vst3(library) => library.make(code, rate, offline),
+            #[cfg(target_os = "macos")]
+            Library::Au(library) => library.make(rate, offline),
         }
     }
 }
@@ -163,6 +172,11 @@ pub unsafe fn text_at(place: *const std::ffi::c_char) -> String {
 pub fn text_in(field: &[std::ffi::c_char]) -> String {
     let bytes: Vec<u8> = field.iter().take_while(|byte| **byte != 0).map(|byte| *byte as u8).collect();
     words(&String::from_utf8_lossy(&bytes))
+}
+
+/// The unit is a text of its own, which some plug-ins write behind the number as well.
+pub fn with_unit(text: String, unit: &str) -> String {
+    if unit.is_empty() || text.contains(unit) { text } else { format!("{text} {unit}") }
 }
 
 // ---------------------------------------------------------------- the file

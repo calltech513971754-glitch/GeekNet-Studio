@@ -5,7 +5,7 @@
 //! one. The studio carries between them what they have to tell each other.
 
 use crate::disk::hex;
-use crate::foreign::{Block, Desk, MOST, Made, Module, Place, Port, Sides, Sound, Trouble, Wants, text_in, trouble, words};
+use crate::foreign::{Block, Desk, MOST, Made, Module, Place, Port, Sides, Sound, Trouble, Wants, text_in, trouble, with_unit, words};
 use crate::plug::{About, Knob};
 use ::vst3::Steinberg::Vst::IAttributeList_::AttrID;
 use ::vst3::Steinberg::Vst::BusDirections_::{kInput, kOutput};
@@ -560,11 +560,6 @@ impl Vst3Desk {
         let Some(controller) = &self.controller else { return String::new() };
         if fine(unsafe { controller.getParamStringByValue(id, value, &mut text) }) { wide(&text) } else { format!("{value:.2}") }
     }
-}
-
-/// The unit is a text of its own, which some plug-ins write behind the number as well.
-fn with_unit(text: String, unit: &str) -> String {
-    if unit.is_empty() || text.contains(unit) { text } else { format!("{text} {unit}") }
 }
 
 /// Every value goes from 0 to 1, and the plug-in knows what it means.

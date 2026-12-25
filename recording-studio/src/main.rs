@@ -2,6 +2,8 @@
 //! and a few commands for whoever stands at the computer.
 
 mod activity;
+#[cfg(target_os = "macos")]
+mod au;
 mod band;
 mod card;
 #[cfg(unix)]
@@ -114,8 +116,9 @@ fn main() {
         }
         #[cfg(unix)]
         ["try-plugs", kind, path, skip] => {
-            let kind = if *kind == "clap" { plug::Kind::Clap } else { plug::Kind::Vst3 };
-            chain::check(kind, Path::new(path), skip.parse().unwrap_or(0));
+            if let Ok(kind) = serde_json::from_value(json!(kind)) {
+                chain::check(kind, Path::new(path), skip.parse().unwrap_or(0));
+            }
             Ok(())
         }
         ["run"] => run(&folder, false, &Default::default()),

@@ -7,9 +7,9 @@ let plugView = null;         // {id, knobs, seen, group, text, rows}: what is sh
 let installed = null;        // {number, plugs, files, folders}, read when somebody wants to choose
 
 const MOST_PLUGS = 8;
-const PLUG_KINDS = { clap: "CLAP", vst3: "VST3" };
-const plugKind = (kind) => PLUG_KINDS[kind] ?? "Audio Unit";
-// What plug-ins do, in the words of both kinds.
+// The ones that tell the most about their knobs come first.
+const PLUG_KINDS = { vst3: "VST3", clap: "CLAP", au: "Audio Unit" };
+// What plug-ins do, in the words of all kinds.
 const PLUG_WORK = {
   eq: ["equalizer", "eq", "filter"], level: ["compressor", "limiter", "gate", "expander", "dynamics", "de-esser", "transient-shaper", "mastering"], reverb: ["reverb"], delay: ["delay"],
   motion: ["chorus", "flanger", "phaser", "tremolo", "modulation", "frequency-shifter"], drive: ["distortion"], pitch: ["pitch-shifter", "pitch-correction", "pitch shift"], tools: ["analyzer", "utility", "tools"],
@@ -157,7 +157,7 @@ function plugPanel({ id }) {
     const preset = h("select", { "aria-label": t("preset") }, options([["", t("preset_choose")], ...presets().map((item) => [item.id, item.name])], ""));
     const chosenPreset = () => presets().find((item) => item.id === preset.value);
     return [button(t(panel === "master" ? "plug_back_master" : "plug_back"), (event) => showPlug(null, event), "small"),
-      h("div", { className: "who" }, h("h3", {}, h("bdi", {}, plug.name)), h("span", { className: "muted" }, [plugMaker(plug.maker), plugKind(plug.kind), mono && t("plug_mono"), delay > 0 && t("plug_delay", inMilliseconds(delay))].filter(Boolean).join(" · "))),
+      h("div", { className: "who" }, h("h3", {}, h("bdi", {}, plug.name)), h("span", { className: "muted" }, [plugMaker(plug.maker), PLUG_KINDS[plug.kind], mono && t("plug_mono"), delay > 0 && t("plug_delay", inMilliseconds(delay))].filter(Boolean).join(" · "))),
       check(t("plug_works"), plug.on, (on) => act("plug_on", { plug: id, on }), { disabled: !may }),
       knob(t("plug_wet"), () => findPlug(id)?.wet ?? 1, (wet) => { if (findPlug(id)) findPlug(id).wet = wet; send(`wet${id}`, "plug_wet", { plug: id, wet }); }, { min: 0, max: 1, step: 0.01, text: percent, rest: 1 }),
       error && h("span", { className: "error" }, problem(error)), ["failed", "out"].includes(state().state) && may && button(t("plug_again"), () => act("plug_again", { plug: id }), "small", { symbol: "refresh", disabled: recording }), h("span", { className: "space" }),
@@ -213,8 +213,9 @@ function addPlug(track) {
   let [text, kind, work, busy, looks] = ["", "", "", false, false];
   const plays = ({ does }) => does.includes("instrument");
   const good = () => (installed?.plugs ?? []).filter((plug) => !plug.error);
-  /** Many come as both kinds. One of them is enough, and VST3 tells more about its knobs. */
-  const once = (plugs) => [...[...plugs].sort((one, two) => (two.kind === "vst3") - (one.kind === "vst3")).reduce((found, plug) => { const same = `${plug.name}|${plugMaker(plug.maker)}`.toLowerCase(); return found.has(same) ? found : found.set(same, plug); }, new Map()).values()];
+  const kinds = () => Object.keys(PLUG_KINDS).filter((name) => installed?.folders.some((folder) => folder.kind === name));
+  /** Many come as more than one kind. One of them is enough. */
+  const once = (plugs) => [...kinds().flatMap((name) => plugs.filter((plug) => plug.kind === name)).reduce((found, plug) => { const same = `${plug.name}|${plugMaker(plug.maker)}`.toLowerCase(); return found.has(same) ? found : found.set(same, plug); }, new Map()).values()];
   const effects = () => { const right = good().filter((plug) => !plays(plug) && (!kind || plug.kind === kind)); return kind ? right : once(right); };
   const found = () => {
     const words = text.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -263,11 +264,11 @@ function addPlug(track) {
       h("b", {}, h("bdi", {}, name), " ", h("span", { className: "muted" }, PLUG_KINDS[kind])), h("span", {}, problem(error)), h("span", { className: "muted" }, ltr(why || file))))))) : [];
   });
   const places = part("div", "", () => [installed?.number, Boolean(installed && !good().length)], () => h("details", { open: Boolean(installed && !good().length) }, h("summary", {}, t("plugs_folders")),
-    h("div", { className: "part" }, h("p", { className: "muted" }, t("plugs_folders_help")), h("ul", { className: "list" }, installed?.folders.map(({ kind, path }) => h("li", {}, h("b", {}, PLUG_KINDS[kind]), ltr(path)))))));
+    h("div", { className: "part" }, h("p", { className: "muted" }, t("plugs_folders_help", kinds().map((name) => PLUG_KINDS[name]).join(", "))), h("ul", { className: "list" }, installed?.folders.map(({ kind, path }) => h("li", {}, h("b", {}, PLUG_KINDS[kind]), ltr(path)))))));
   const box = dialog(t("plug_add"), [
     h("div", { className: "toolbar find" }, h("input", { type: "search", placeholder: t("plugs_find"), "aria-label": t("plugs_find"), oninput: (event) => { text = event.target.value; refresh(); } }),
       choice(t("plugs_does"), [["", t("does_all")], ...WORKS.map((name) => [name, t(`does_${name}`)])], "", (value) => { work = value; refresh(); }),
-      choice(t("plugs_kind"), [["", t("plugs_all_kinds")], ...Object.entries(PLUG_KINDS)], "", (value) => { kind = value; refresh(); })),
+      part("div", "", () => kinds().join(), () => choice(t("plugs_kind"), [["", t("plugs_all_kinds")], ...kinds().map((name) => [name, PLUG_KINDS[name]])], kind, (value) => { kind = value; refresh(); }))),
     rows, state, works, broken, places], [], "wide");
   refresh();
 }

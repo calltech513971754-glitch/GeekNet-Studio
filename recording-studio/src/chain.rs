@@ -330,7 +330,7 @@ pub fn main() {
 }
 
 /// On a Mac, many plug-ins do a part of their work in the main thread's loop.
-fn run_loop() {
+pub fn run_loop() {
     #[cfg(target_os = "macos")]
     unsafe {
         crate::foreign::mac::CFRunLoopRunInMode(crate::foreign::mac::kCFRunLoopDefaultMode, 0.004, 0);

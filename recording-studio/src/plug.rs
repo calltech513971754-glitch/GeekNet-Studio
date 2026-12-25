@@ -1,6 +1,6 @@
 //! Plug-ins of other makers, as the studio, the engine and the pages speak about them. Two open kinds are known, CLAP and
-//! VST3, both under the MIT licence. What a plug-in costs and who may use it is not known here: whoever installs one has
-//! to have the right to.
+//! VST3, both under the MIT licence, and on a Mac its own, the Audio Units. What a plug-in costs and who may use it is not
+//! known here: whoever installs one has to have the right to.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ pub const MOST_PLUGS: usize = 8;
 pub enum Kind {
     Clap,
     Vst3,
-    /// Audio Units of a Mac. None is run yet, but a song with one from a newer studio opens here and keeps it.
+    /// Only on a Mac. Anywhere else a song with such a plug-in opens too, says that it is not there, and keeps it.
     Au,
 }
 

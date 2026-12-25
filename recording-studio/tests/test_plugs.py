@@ -34,15 +34,8 @@ def install(folder, name="test"):
         shutil.copy(test_plug(), folder / f"{name}.clap")
 
 
-class Plugs(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.studio = Studio(18570)
-        cls.client = cls.studio.administrator()
-        install(cls.studio.plugs)
-        (cls.studio.plugs / "text.clap").write_text("this is not a program")
-        cls.client.do("look_for_plugs")
-        cls.client.until(lambda state: state["whole"]["shelf"]["working"] == 3, 30, "the plug-ins")
+class Songs(unittest.TestCase):
+    """What every test with plug-ins needs: a song, a plug-in in it with its knobs, and how loud it goes out."""
 
     @classmethod
     def tearDownClass(cls):
@@ -57,8 +50,8 @@ class Plugs(unittest.TestCase):
     def track(self, index=0):
         return self.client.project()["tracks"][index]
 
-    def add(self, track=0, code=CODE, waits=True):
-        plug = self.client.do("add_plug", track=None if track is None else self.track(track)["id"], kind="clap", code=code)["id"]
+    def add(self, track=0, code=CODE, waits=True, kind="clap"):
+        plug = self.client.do("add_plug", track=None if track is None else self.track(track)["id"], kind=kind, code=code)["id"]
         if waits:
             self.ready(plug)
         return plug
@@ -94,7 +87,24 @@ class Plugs(unittest.TestCase):
         self.assertEqual(len(samples), 2 * RATE)
         return max(samples[RATE // 2:RATE])
 
-    # ------------------------------------------------------------
+    def start_again(self):
+        """After a moment without power."""
+        time.sleep(1)
+        self.studio.pull_the_plug()
+        self.studio.start()
+        self.studio.client = self.client.sign_in("admin", "a password for tests")
+        self.client.do("open", id=self.id)
+
+
+class Plugs(Songs):
+    @classmethod
+    def setUpClass(cls):
+        cls.studio = Studio(18570)
+        cls.client = cls.studio.administrator()
+        install(cls.studio.plugs)
+        (cls.studio.plugs / "text.clap").write_text("this is not a program")
+        cls.client.do("look_for_plugs")
+        cls.client.until(lambda state: state["whole"]["shelf"]["working"] == 3, 30, "the plug-ins")
 
     def test_what_is_installed_is_found(self):
         found = self.client.get("plugs")
@@ -147,11 +157,7 @@ class Plugs(unittest.TestCase):
                 self.client.do("plug_wet", plug=plug, wet=wet)
         self.client.do("undo")
         self.assertAlmostEqual(self.loud(), whole * 0.2512, 3)
-        time.sleep(1)
-        self.studio.pull_the_plug()
-        self.studio.start()
-        self.studio.client = self.client.sign_in("admin", "a password for tests")
-        self.client.do("open", id=self.id)
+        self.start_again()
         self.ready(plug)
         self.assertEqual((self.settings(plug), self.knobs(plug)[GAIN]["value"]), (quiet, -12))
         # What nothing uses any more is gone from the project's folder, and the rest is there.
@@ -267,7 +273,7 @@ class Plugs(unittest.TestCase):
         self.assertEqual({knob["id"]: knob["value"] for knob in client.get(f"plugs/{plug}")["knobs"]}[GAIN], -3)
 
     def test_a_song_with_an_audio_unit(self):
-        """From a newer studio on a Mac. It opens, says what is missing, and forgets nothing."""
+        """From a Mac. It opens anywhere, says what is missing, and forgets nothing."""
         self.song()
         plug = self.add()
         self.client.do("shut")
@@ -276,7 +282,7 @@ class Plugs(unittest.TestCase):
         project["tracks"][0]["plugs"][0].update(kind="au", code="aufx dely appl", name="AUDelay", maker="Apple")
         file.write_text(json.dumps(project))
         self.client.do("open", id=self.id)
-        self.client.until(lambda state: state["whole"]["plugs"][str(plug)]["error"] == "plug_no_file", 20, "the word that it is not there")
+        self.client.until(lambda state: state["whole"]["plugs"][str(plug)]["error"] == ("plug_no_file" if sys.platform == "darwin" else "plug_only_mac"), 20, "the word that it is not there")
         self.client.do("add_track", name="עוד")         # so that it is written again
         kept = json.loads(file.read_text())["tracks"][0]["plugs"][0]
         self.assertEqual((kept["kind"], kept["code"], kept["name"]), ("au", "aufx dely appl", "AUDelay"))
@@ -300,6 +306,50 @@ class Plugs(unittest.TestCase):
         with self.assertRaises(Refused):
             self.client.do("turn", plug=999, knob=GAIN, value=0)
         self.assertEqual(self.knobs(plug)[GAIN]["value"], 0)
+
+
+@unittest.skipUnless(sys.platform == "darwin", "Audio Units belong to a Mac")
+class AudioUnits(Songs):
+    """The Mac's own kind, with those that come with macOS."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.studio = Studio(18572, GEEKNET_PLUG_FOLDERS="/Components")      # it stands for all that macOS knows of
+        cls.client = cls.studio.administrator()
+        cls.client.until(lambda state: state["looking"] is None and state["whole"]["shelf"]["working"], 300, "the Audio Units")
+
+    def test_those_of_apple_are_found_and_work(self):
+        found = self.client.get("plugs")
+        plugs = {plug["code"]: plug for plug in found["plugs"]}
+        for plug in plugs.values():
+            print(*(plug[name] for name in ("code", "name", "maker", "version", "does", "mono", "delay", "keeps", "error", "why")), sep=" | ")
+        low = plugs["aufx lpas appl"]
+        self.assertEqual([low[name] for name in ("kind", "name", "maker", "does", "mono", "delay", "keeps", "error")], ["au", "AULowpass", "Apple", ["equalizer"], False, 0, True, None])
+        self.assertEqual([plug["name"] for plug in plugs.values() if plug["error"]], [])
+        self.assertNotIn("aufx nsnd appl", plugs)       # it would offer the sound to the whole network
+        self.assertEqual({folder["kind"] for folder in found["folders"]}, {"au"})
+
+    def test_a_low_pass_takes_the_tone_away(self):
+        self.song()
+        whole = self.loud()
+        plug = self.add(code="aufx lpas appl", kind="au")
+        knob = next(knob for knob in self.knobs(plug).values() if knob["text"].endswith(" Hz"))
+        first = self.client.until(lambda _: self.settings(plug), 10, "how it is when it is new")
+        self.assertEqual((knob["least"], knob["most"]), (0, 1))
+        self.turn(plug, knob["id"], 1)          # everything goes through
+        self.assertAlmostEqual(self.loud(), whole, 2)
+        low = self.turn(plug, knob["id"], 0)    # and nothing that anybody could hear
+        self.assertLess(self.loud(), whole / 100)
+        self.client.do("undo")
+        self.client.do("undo")
+        self.assertEqual(self.settings(plug), first)
+        self.client.until(lambda _: self.knobs(plug)[knob["id"]]["text"] == knob["text"], 10, "the knob as it was")
+        self.client.do("redo")
+        self.client.do("redo")
+        self.start_again()
+        self.ready(plug)
+        self.assertEqual((self.settings(plug), self.knobs(plug)[knob["id"]]["value"]), (low, 0))
+        self.assertLess(self.loud(), whole / 100)
 
 
 if __name__ == "__main__":

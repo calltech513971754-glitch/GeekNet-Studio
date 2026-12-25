@@ -85,23 +85,27 @@ impl Shelf {
     }
 }
 
-/// Where plug-ins are installed, first what belongs to the person. The two kinds say so in their own rules.
+/// Where plug-ins are installed, first what belongs to the person. The kinds say so in their own rules. Audio Units are
+/// found by macOS itself, which has some in a place of its own.
 pub fn folders() -> Vec<(Kind, PathBuf)> {
     if !cfg!(unix) {
         return vec![];
     }
     let split = |name: &str| std::env::var_os(name).map(|folders| std::env::split_paths(&folders).filter(|folder| folder.is_absolute()).collect::<Vec<_>>());
     if let Some(only) = split(ONLY) {
-        return only.iter().flat_map(|folder| [(Kind::Clap, folder.clone()), (Kind::Vst3, folder.clone())]).collect();
+        let kinds = |folder: &PathBuf| if folder.ends_with("Components") { vec![Kind::Au] } else { vec![Kind::Clap, Kind::Vst3] };
+        return only.iter().flat_map(|folder| kinds(folder).into_iter().map(|kind| (kind, folder.clone()))).collect();
     }
     let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
     let mut list: Vec<(Kind, PathBuf)> = split("CLAP_PATH").unwrap_or_default().into_iter().map(|folder| (Kind::Clap, folder)).collect();
-    for (kind, name) in [(Kind::Clap, "clap"), (Kind::Vst3, "vst3")] {
-        if cfg!(target_os = "macos") {
-            let folder = Path::new("Library/Audio/Plug-Ins").join(name.to_uppercase());
+    if cfg!(target_os = "macos") {
+        for (kind, name) in [(Kind::Clap, "CLAP"), (Kind::Vst3, "VST3"), (Kind::Au, "Components")] {
+            let folder = Path::new("Library/Audio/Plug-Ins").join(name);
             list.extend(home.iter().map(|home| (kind, home.join(&folder))));
             list.push((kind, Path::new("/").join(&folder)));
-        } else {
+        }
+    } else {
+        for (kind, name) in [(Kind::Clap, "clap"), (Kind::Vst3, "vst3")] {
             list.extend(home.iter().map(|home| (kind, home.join(format!(".{name}")))));
             list.extend(["/usr/local/lib", "/usr/lib"].map(|folder| (kind, Path::new(folder).join(name))));
         }
@@ -127,6 +131,25 @@ fn files(kind: Kind, folder: &Path, deep: usize, list: &mut Vec<PathBuf>) {
             files(kind, &path, deep - 1, list);
         }
     }
+}
+
+/// All that is to be tried: a kind, a place, and two numbers that change when there is something else in that place.
+fn everything() -> Vec<(Kind, PathBuf, u64, u64)> {
+    let (folders, mut list) = (folders(), vec![]);
+    for (kind, folder) in &folders {
+        let mut found = vec![];
+        files(*kind, folder, 4, &mut found);
+        list.extend(found.into_iter().map(|path| {
+            let (size, time) = stamp(&path, 6);
+            (*kind, path, size, time)
+        }));
+    }
+    // In place of a file they have the numbers that macOS knows them by, and it says which version they are.
+    #[cfg(target_os = "macos")]
+    if folders.iter().any(|(kind, _)| *kind == Kind::Au) {
+        list.extend(crate::au::installed().into_iter().map(|(code, version)| (Kind::Au, PathBuf::from(code), version as u64, 0)));
+    }
+    list
 }
 
 /// The size of a file and when it was changed last, or of all files in a folder that is one plug-in.
@@ -159,16 +182,9 @@ enum End {
 impl Scout<'_> {
     /// Everything that is installed. again: what did not work before is tried once more. None: it was to end.
     pub fn look(&self, known: &Shelf, again: bool) -> Option<Shelf> {
-        let again = again || known.version != env!("CARGO_PKG_VERSION");
-        let mut list = vec![];
-        for (kind, folder) in folders() {
-            let mut found = vec![];
-            files(kind, &folder, 4, &mut found);
-            list.extend(found.into_iter().map(|path| (kind, path)));
-        }
+        let (again, list) = (again || known.version != env!("CARGO_PKG_VERSION"), everything());
         let (mut modules, all): (Vec<Module>, usize) = (vec![], list.len());
-        for (number, (kind, path)) in list.into_iter().enumerate() {
-            let (size, time) = stamp(&path, 6);
+        for (number, (kind, path, size, time)) in list.into_iter().enumerate() {
             let before = known.modules.iter().find(|module| (module.kind, &module.path, module.size, module.time) == (kind, &path, size, time));
             if let Some(before) = before.filter(|before| !(again && before.failed())) {
                 modules.push(before.clone());
@@ -219,7 +235,7 @@ impl Scout<'_> {
 
     fn ask(&self, kind: Kind, path: &Path, items: &mut Vec<Item>, works: &mut Option<About>) -> End {
         let mut command = Command::new(self.program);
-        command.args(["try-plugs", if kind == Kind::Clap { "clap" } else { "vst3" }]).arg(path).arg(items.len().to_string());
+        command.arg("try-plugs").arg(json!(kind).as_str().unwrap_or_default()).arg(path).arg(items.len().to_string());
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(unix)]
         {

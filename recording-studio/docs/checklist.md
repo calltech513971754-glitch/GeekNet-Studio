@@ -48,7 +48,7 @@ What the specification asks for, and how it stands on 25 December 2026, version 
 | Plug-ins that fall, hang or give nonsense | Works | Every chain runs in a process of its own. The sound goes on without it, and it is started again |
 | Plug-ins on a Mac | Needs a device | Only the studio's own test plug-in is tried there, before the application is released. No plug-in of a company has been |
 | Plug-ins that are paid for | Needs a device | They need their licence and mostly a Mac. The studio shows every knob that a plug-in reports, but not the window that the plug-in draws itself |
-| Audio Units, VST 2, plug-ins on Windows, instruments as plug-ins | Not built | The free licence of VST 3 does not cover VST 2 |
+| VST 2, plug-ins on Windows, instruments as plug-ins | Not built | The free licence of VST 3 does not cover VST 2 |
 
 ## 4. KORG over MIDI
 
