@@ -64,16 +64,23 @@ for name, inputs in (("סמיר, קול ראשי", [0]), ("עוד", [100, 101]),
     admin.do("track", track=track["id"], name=name, inputs=inputs, armed=True, monitor=False)
 line = admin.live()
 line.say({"play": "start", "part": "one"})
-for key in (62, 65, 69):
+admin.do("record", **{"from": 0})
+admin.until(lambda state: state["now"].get("recording") and state["now"]["position"] > 0, 30, "a recording")
+for key in (62, 65, 69, 74):  # while it is recorded, because only that is kept as notes
     line.say({"play": "on", "key": key, "strength": 0.8})
-admin.record(0, 6)
+    time.sleep(1.1)
+    line.say({"play": "off", "key": key})
+    time.sleep(0.4)
+admin.do("stop")
+admin.until(lambda state: not state["recording"], 15, "the end of the recording")
 line.say({"play": "stop"})
 line.close()
 for track in admin.project()["tracks"]:
     admin.do("track", track=track["id"], name=track["name"], inputs=track["inputs"], armed=False, monitor=False)
 admin.do("export", stems=False, format="wav", peak=-1)
 admin.until(lambda state: state["exports"] and state["exports"][-1]["state"] != "working", 120, "an export")
-say("notes", admin.whole()["notes"])
+say("messages", admin.whole()["notes"])
+say("recordings with notes", [track["name"] for track in admin.project()["tracks"] if any(take.get("notes") for take in track["takes"])])
 (FOLDER / "ready.json").write_text(json.dumps({"cookie": tablet.cookie}))
 say("ready")
 
