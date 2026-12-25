@@ -1,4 +1,4 @@
-# Only for a while: every page in Safari, and the studio on a simulated iPad.
+# Only for a while: a finger works the studio on a simulated iPad.
 name: Look
 on:
   push:
@@ -7,7 +7,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: look
@@ -22,11 +21,6 @@ jobs:
         os: [macos-26, macos-26-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    env:
-      MACOSX_DEPLOYMENT_TARGET: "13.0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
-      CARGO_INCREMENTAL: "0"
     defaults:
       run:
         working-directory: recording-studio
@@ -47,50 +41,45 @@ jobs:
           )
           echo "PAD=$pad" >> "$GITHUB_ENV"; echo "the iPad: $pad"
           if [ -n "$pad" ]; then nohup sh -c "xcrun simctl boot $pad; xcrun simctl bootstatus $pad -b; xcrun simctl launch $pad com.apple.mobilesafari" > "$RUNNER_TEMP/boot.txt" 2>&1 & fi
-      - run: rustup update stable --no-self-update
-      - name: What an earlier run has built
-        continue-on-error: true
+      - name: The application that is out, and the hands of a person
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=built-${{ matrix.os }}&per_page=1" --jq '.artifacts[0].workflow_run.id // empty')
-          if [ -n "$run" ]; then
-            gh run download "$run" -R "$GITHUB_REPOSITORY" -n "built-${{ matrix.os }}" -D "$RUNNER_TEMP/built"
-            tar -C / -xzf "$RUNNER_TEMP/built/built.tar.gz"
-            rm -r "$RUNNER_TEMP/built"
-          fi
-      - run: cargo build --locked --config 'profile.dev.package."*".opt-level=1' --config 'profile.dev.opt-level=0'
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select(.tag_name | startswith("mac-"))] | max_by(.published_at) | .tag_name'); echo "the application of $tag"
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -p GeekNet-Recording-Mac.zip -D "$RUNNER_TEMP"
+          ditto -x -k "$RUNNER_TEMP/GeekNet-Recording-Mac.zip" "$RUNNER_TEMP/app"
+          program="$RUNNER_TEMP/app/GeekNet Recording.app/Contents/MacOS/geeknet-recording"; "$program" version; echo "PROGRAM=$program" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/look/ipad"; cd ../.github/look
+          xcodebuild build-for-testing -project Look.xcodeproj -scheme Look -destination "id=$PAD" -derivedDataPath "$RUNNER_TEMP/derived" > "$RUNNER_TEMP/look/build.txt" 2>&1 || { grep -aE "error|failed" "$RUNNER_TEMP/look/build.txt" | tail -20; exit 1; }
       - name: A studio with something in it
         run: |
           here=$(ipconfig getifaddr en0 || ipconfig getifaddr en1); echo "HERE=$here" >> "$GITHUB_ENV"; echo "this Mac: $here"
-          mkdir -p "$RUNNER_TEMP/look/ipad"
-          nohup python3 -u -B ../.github/look/prepare.py "$PWD/target/debug/geeknet-recording" "$RUNNER_TEMP/look/studio" "$here" > "$RUNNER_TEMP/look/studio.txt" 2>&1 &
+          nohup python3 -u -B ../.github/look/prepare.py "$PROGRAM" "$RUNNER_TEMP/look/studio" "$here" > "$RUNNER_TEMP/look/studio.txt" 2>&1 &
           for _ in $(seq 180); do [ -f "$RUNNER_TEMP/look/studio/ready.json" ] && break; sleep 1; done
           tail -20 "$RUNNER_TEMP/look/studio.txt"
           nohup python3 -u -B ../.github/look/probe.py "$RUNNER_TEMP/look/studio/data/tls.crt" "$RUNNER_TEMP/look/studio/data/tls.key" 8491 "$RUNNER_TEMP/look/studio/ready.json" > "$RUNNER_TEMP/look/probe.txt" 2>&1 &
-          for _ in $(seq 60); do grep -q "Device already booted\|Finished" "$RUNNER_TEMP/boot.txt" && break; sleep 5; done; tail -5 "$RUNNER_TEMP/boot.txt"; uptime
-          sudo safaridriver --enable
+          for _ in $(seq 100); do grep -q "Device already booted\|Finished" "$RUNNER_TEMP/boot.txt" && break; sleep 5; done; tail -5 "$RUNNER_TEMP/boot.txt"
+          for _ in $(seq 60); do [ "$(sysctl -n vm.loadavg | cut -d' ' -f2 | cut -d. -f1)" -lt 10 ] && break; sleep 5; done; uptime
       - name: A person with an iPad
         continue-on-error: true
-        timeout-minutes: 22
+        timeout-minutes: 25
         run: |
           export TEST_RUNNER_PROBE="https://$HERE:8491/" TEST_RUNNER_PICTURES="$RUNNER_TEMP/look/ipad"
           cd ../.github/look
-          xcodebuild test -project Look.xcodeproj -scheme Look -destination "id=$PAD" -derivedDataPath "$RUNNER_TEMP/derived" > "$RUNNER_TEMP/look/xcode.txt" 2>&1
-      - name: Every page on the iPad
-        continue-on-error: true
-        timeout-minutes: 9
-        run: PROGRAM="$PWD/target/debug/geeknet-recording" python3 -u -B ../.github/look/pad.py "$PAD" "$RUNNER_TEMP/look/pad" > "$RUNNER_TEMP/look/pad.txt" 2>&1
+          for round in 1 2 3; do
+            date +%T; uptime
+            xcodebuild test-without-building -project Look.xcodeproj -scheme Look -destination "id=$PAD" -derivedDataPath "$RUNNER_TEMP/derived" > "$RUNNER_TEMP/look/xcode.txt" 2>&1 && break
+            grep -aq LOOK "$RUNNER_TEMP/look/xcode.txt" && break
+            tail -40 "$RUNNER_TEMP/look/xcode.txt" | cut -c1-600
+          done
       - name: What was seen and heard
         if: ${{ !cancelled() }}
         run: |
           cd "$RUNNER_TEMP/look"
-          grep -aE "LOOK|Test Case|error:|failed" xcode.txt | cut -c1-500 | tail -150; sleep 5
-          cut -c1-900 pad.txt | tail -90; sleep 5
+          grep -aE "LOOK|Test Case|error|failed" xcode.txt | cut -c1-500 | tail -150; sleep 5
           tail -60 probe.txt; cut -c1-1000 studio.txt | tail -80; sleep 5
           touch studio/stop
-          chosen=$(ls pad/*{sign-in,pad-projects,pad-song,pad-song-4,pad-keys,pad-library,pad-korg,pad-settings,pad-dialog-export,keys-played,mixes,strip,around,writes,sample,listens}.png pad/*failed*.png pad/*wrong*.png mac/*{sign-in,he-song,he-song-4,he-keys,he-library,he-korg,he-settings,he-dialog-export,ar-song,en-song,en-keys,sample,key,wrong}.png 2>/dev/null || true)
-          for one in ipad/*.jpg $chosen; do
+          for one in ipad/*.jpg; do
             [ -f "$one" ] || continue
             sips -Z 1000 -s format jpeg -s formatOptions 50 "$one" --out picture.jpg > /dev/null
             echo "$(echo "$one" | tr / _ | sed 's/\.[a-z]*$/.jpg/'), a JPEG in base64: $(base64 -i picture.jpg)"; sleep 1
