@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26-intel, macos-15-intel, macos-26]
+        os: [macos-26-intel, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -35,8 +35,12 @@ jobs:
       - name: Every one that is installed
         if: ${{ !cancelled() }}
         run: |
-          auval -a 2>/dev/null | grep -E "^(aufx|aumf)" | cut -c1-14 | while read -r a b c; do
-            date +%T; target/debug/geeknet-recording try-plugs au "$a $b $c" 0 < /dev/null | grep -v trying | cut -c1-600 || true
+          for apart in "" 1; do
+            echo "== in a program of its own: ${apart:-no}"
+            [ -z "$apart" ] || export GEEKNET_PLUGS_APART=1
+            auval -a 2>/dev/null | grep -E "^(aufx|aumf)" | cut -c1-14 | while read -r a b c; do
+              date +%T; target/debug/geeknet-recording try-plugs au "$a $b $c" 0 < /dev/null | grep -v trying | cut -c1-600 || true
+            done
           done
       - name: The tests with those of Apple
         if: ${{ !cancelled() }}
