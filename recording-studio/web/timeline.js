@@ -516,7 +516,10 @@ function curve(read) {
     context.fillRect(0, height / 2, width, 1);
     context.fillStyle = ink("muted");
     context.font = "11px Heebo, sans-serif";
-    for (const [hertz, text] of [[100, "100 Hz"], [1000, "1 kHz"], [10000, "10 kHz"]]) context.fillText(text, place(hertz) + 4, height - 5);
+    for (const [hertz, text] of [[100, "100 Hz"], [1000, "1 kHz"], [10000, "10 kHz"]]) {
+      const from = place(hertz) + 4, wide = context.measureText(text).width;
+      context.fillText(text, from + wide < width ? from : from - 8 - wide, height - 5);
+    }
     context.strokeStyle = ink("line");
     context.lineWidth = 2;
     context.beginPath();
@@ -701,7 +704,7 @@ async function exportDialog() {
     is("engineer") && form([h("div", { className: "columns" },
       field(t("export_what"), h("select", { name: "what" }, options([["mix", t("export_mix")], ["stems", t("export_stems")]], "mix"))),
       field(t("export_format"), h("select", { name: "format" }, options([["wav", "WAV · 24 bit"], ["flac", "FLAC · 24 bit"], ["mp3", "MP3 · 320 kbps"]], "wav"))),
-      field(t("export_level"), h("select", { name: "peak" }, options([["", t("export_as_is")], ["-1", "−1 dB"], ["-0.3", "−0.3 dB"], ["-3", "−3 dB"]], "")))),
+      field(t("export_level"), h("select", { name: "peak" }, options([["", t("export_as_is")], ...["-1", "-0.3", "-3"].map((peak) => [peak, `\u2066${peak.replace("-", "−")} dB\u2069`])], "")))),
       h("p", { className: "muted" }, t("export_help"))], t("export_start"), async (data) => { await bringTunes(); await ask("do", { do: "export", stems: data.get("what") === "stems", format: data.get("format"), peak: data.get("peak") ? Number(data.get("peak")) : null }); await load(); progress(); }),
     state, h("h3", {}, t("export_files")), list], [], "wide");
   const read = async () => {

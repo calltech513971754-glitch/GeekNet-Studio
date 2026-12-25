@@ -312,8 +312,8 @@ async function load() {
   return loading;
 }
 
-/** The line to the studio. Straight, it is a socket. An iPad refuses one as long as the certificate is home-made, so there
- *  the studio speaks in an answer that never ends, and what the page says goes in requests, one after the other. */
+/** The line to the studio. Straight, it is a socket. Some iPads refuse one as long as the certificate is home-made. There the
+ *  studio speaks in an answer that never ends, and what the page says goes in requests, one after the other. */
 function connect(straight, heard, opened, closed) {
   if (straight) {
     const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/live`);
@@ -591,7 +591,7 @@ function newProject() {
     field(t("project_name"), h("input", { name: "name", required: true, maxLength: 100 })),
     field(t("project_client"), h("input", { name: "client", maxLength: 100 })),
     h("div", { className: "columns" },
-      field(t("rate"), h("select", { name: "rate" }, options((rates.length ? rates : [48000]).map((rate) => [rate, `${rate / 1000} kHz · 24 bit`]), 48000))),
+      field(t("rate"), h("select", { name: "rate" }, options((rates.length ? rates : [48000]).map((rate) => [rate, `\u2066${rate / 1000} kHz · 24 bit\u2069`]), 48000))),
       field(t("tempo"), h("input", { name: "tempo", type: "number", className: "ltr", min: 30, max: 300, step: "any", value: 100, required: true })),
       field(t("beats"), h("select", { name: "beats" }, options([2, 3, 4, 5, 6, 7, 8, 9, 10].map((beats) => [beats, String(beats)]), 4)))),
   ], t("project_create"), async (data) => {

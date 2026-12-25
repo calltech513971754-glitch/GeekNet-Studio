@@ -1,0 +1,304 @@
+"""Every page in a real browser, as a person sees it: what is cut or lies on something else, words that are missing, and
+faults of the pages; and a hand that plays the keys and listens to files. The browser is steered through WebDriver, which
+comes with it: with Safari on a Mac, and with Chrome and Firefox on GitHub's computers. Firefox plays nothing without a
+sound card, or a pulseaudio that acts as if there was one.
+
+    python3 -B tests/pages.py safari|chrome|firefox [FOLDER]
+
+FOLDER gets the pictures. PROGRAM=file names the program. Safari has to allow it once: sudo safaridriver --enable"""
+
+import base64
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+from client import Client, one_time_code
+from test_whole import PASSWORD, RATE, Studio, sound
+
+# The program that steers it, its port, and what it is told. Two of them can work at the same time.
+DRIVERS = {
+    "safari": (["safaridriver", "--port", "{}"], 18591, {}),
+    "chrome": (["chromedriver", "--port={}"], 18592, {"goog:chromeOptions": {"args": ["--headless=new", "--no-sandbox"]}}),
+    "firefox": (["geckodriver", "--port", "{}"], 18593, {"moz:firefoxOptions": {"args": ["-headless"]}}),
+}
+SIZES = {"he": (1440, 900), "ar": (1024, 768), "en": (800, 1000)}       # a language for each, or it takes for ever
+TABS = "main .sections button, main .desk .tabs button, main .page-tabs button"
+
+# What a person would call broken. Whatever may be moved sideways on purpose is left out.
+FAULTS = """() => {
+  const found = [], places = [document.querySelector(".studio") ?? document.querySelector("main"), ...document.querySelectorAll("dialog[open]")];
+  const all = (what) => places.flatMap((place) => [...place.querySelectorAll(what)]), side = document.scrollingElement.scrollWidth - innerWidth;
+  const name = (one) => (one.textContent.trim() || one.ariaLabel || one.title || one.className || one.tagName).slice(0, 30);
+  if (side > 0) found.push(`the page moves sideways by ${side}`);
+  for (const word of places.flatMap((place) => place.innerText.split(/\\s+/))) if (/^(undefined|null|NaN|\\[object|\\{\\})|^[a-z]+_[a-z_]+$/.test(word)) found.push(`a word is missing: ${word}`);
+  for (const one of all("button, a, label, h1, h2, h3, th, legend")) {
+    const style = getComputedStyle(one);
+    if (one.clientWidth && one.scrollWidth > one.clientWidth + 1 && style.overflowX === "visible" && style.display !== "inline" && !one.closest(".map, .ruler, .timeline, table, .tabs"))
+      found.push(`too long: ${name(one)}, ${one.scrollWidth} in ${one.clientWidth}`);
+  }
+  // Between Hebrew and Arabic words a number may land behind its unit.
+  const range = document.createRange(), box = (node, at) => { range.setStart(node, at); range.setEnd(node, at + 1); return range.getBoundingClientRect(); };
+  for (const place of places) {
+    const texts = document.createTreeWalker(place, NodeFilter.SHOW_TEXT);
+    while (texts.nextNode()) for (const match of texts.currentNode.data.matchAll(/[−-]?\\d[\\d.,]*\\s?(kHz|Hz|dB|ms|GB|MB|KB|BPM|bit)\\b/g)) {
+      const [number, unit] = [match.index, match.index + match[0].length - match[1].length].map((at) => box(texts.currentNode, at));
+      if (number.width && unit.width && Math.abs(number.top - unit.top) < 4 && number.left > unit.left) found.push(`turned round: ${match[0]}`);
+    }
+  }
+  for (const one of all("option")) if (getComputedStyle(one.closest("select")).direction === "rtl" && /^[−-]?\\d.*[a-z]/i.test(one.textContent)) found.push(`turned round: ${one.textContent}`);
+  for (const row of all(".toolbar, .actions, .transport, .head, .columns")) {
+    const parts = [...row.children].map((one) => [one, one.getBoundingClientRect()]).filter(([, box]) => box.width && box.height);
+    parts.forEach(([one, a], index) => { for (const [other, b] of parts.slice(index + 1)) if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 2 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 2) found.push(`on each other: ${name(one)} and ${name(other)}`); });
+  }
+  return [...new Set(found)].slice(0, 10);
+}"""
+WATCH = """() => {
+  if (window.faults) return;
+  window.faults = [];
+  addEventListener("error", (event) => window.faults.push(`${event.message}, ${event.filename}:${event.lineno}`));
+  addEventListener("unhandledrejection", (event) => window.faults.push(String(event.reason?.stack ?? event.reason)));
+  const play = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () { window.heard = this; return play.call(this); };
+}"""
+
+
+class Browser:
+    def __init__(self, name, folder):
+        command, port, options = DRIVERS[name]
+        self.folder, self.count, self.place = folder, 0, f"http://127.0.0.1:{port}"
+        self.output = open(folder / "driver.txt", "wb")     # noqa: SIM115, it lives as long as the driver
+        self.driver = subprocess.Popen([word.format(port) for word in command], stdout=self.output, stderr=subprocess.STDOUT)
+        self.until(lambda: self.ask("GET", "/status")["ready"], "the driver")
+        # Safari may take longer to open than its driver waits for it.
+        made = self.until(lambda: self.ask("POST", "/session", capabilities={"alwaysMatch": {"browserName": name, **options}}), "a window of the browser", 150)
+        self.place += f"/session/{made['sessionId']}"
+        print(made["capabilities"]["browserName"], made["capabilities"]["browserVersion"], flush=True)
+        self.ask("POST", "/timeouts", script=60_000, pageLoad=60_000)
+
+    def ask(self, method, path, **what):
+        request = urllib.request.Request(self.place + path, json.dumps(what).encode() if method == "POST" else None, {"Content-Type": "application/json"}, method=method)
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=120) as answer:
+                return json.load(answer)["value"]
+        except urllib.error.HTTPError as error:
+            raise AssertionError(f"{path}: {error.read().decode()[:600]}") from None
+
+    def run(self, what, *given):
+        """A function in the page, also one that waits for something, and what it gives back. Firefox runs it beside the
+        page: it sees what is drawn and the page's functions, but not what the page has declared with const and let."""
+        text = f"const given = [...arguments], done = given.pop(); (async () => ({what})(...given))().then((value) => done([value ?? null]), (error) => done([null, `${{error}} ${{error?.stack}}`]));"
+        value, *error = self.ask("POST", "/execute/async", script=text, args=given)
+        assert not error, error[0]
+        return value
+
+    @staticmethod
+    def until(check, what, seconds=30):
+        end = time.monotonic() + seconds
+        while True:
+            try:
+                if found := check():
+                    return found
+                problem = ""
+            except (AssertionError, OSError) as error:
+                problem = f": {error}"
+            if time.monotonic() > end:
+                raise AssertionError(f"not within {seconds} seconds: {what}{problem}")
+            time.sleep(0.2)
+
+    def there(self, selector):
+        return self.until(lambda: self.run("(selector) => !!document.querySelector(selector)", selector), selector)
+
+    def find(self, selector):
+        self.there(selector)
+        return next(iter(self.ask("POST", "/element", using="css selector", value=selector).values()))
+
+    def click(self, selector):
+        self.ask("POST", f"/element/{self.find(selector)}/click")
+
+    def type(self, selector, text):
+        self.ask("POST", f"/element/{self.find(selector)}/value", text=text)
+
+    def hand(self, *actions):
+        self.ask("POST", "/actions", actions=[{"type": "pointer", "id": "hand", "parameters": {"pointerType": "mouse"}, "actions": list(actions)}])
+
+    def shot(self, name):
+        self.count += 1
+        (self.folder / f"{self.count:02}-{name}.png").write_bytes(base64.b64decode(self.ask("GET", "/screenshot")))
+
+    def end(self):
+        try:
+            self.ask("DELETE", "")
+        except (AssertionError, OSError) as error:
+            print("the browser did not close:", error)
+        self.driver.terminate()
+        self.output.close()
+
+
+class Person:
+    """Goes through the pages and writes down what is wrong."""
+
+    def __init__(self, browser, studio, secret):
+        self.browser, self.studio, self.secret, self.wrong = browser, studio, secret, []
+
+    def look(self, name):
+        time.sleep(0.4)
+        for fault in self.browser.run(FAULTS) + self.browser.run("() => (window.faults ?? []).splice(0)"):
+            self.wrong.append(f"{name}: {fault}")
+            print("WRONG", self.wrong[-1], flush=True)
+        self.browser.shot(name)
+
+    def go(self, page):
+        self.browser.run("(page, tabs) => { show(page); document.querySelector(tabs)?.click(); }", page, TABS)
+        time.sleep(0.4)
+
+    def press(self, key, value=""):
+        """The button that says this, as soon as it may be pressed."""
+        self.browser.until(lambda: self.browser.run("""(key, value) => {
+          const one = [...document.querySelectorAll("button:not(:disabled)")].find((one) => [one.textContent.trim(), one.title].includes(t(key, value)));
+          one?.click();
+          return !!one;
+        }""", key, value), f"the button {key}")
+
+    def comes_in(self):
+        browser = self.browser
+        browser.ask("POST", "/url", url=self.studio.client.address)
+        browser.there("form [name=password]")
+        browser.run(WATCH)
+        self.look("sign-in")
+        browser.type("[name=name]", "dana")
+        browser.type("[name=password]", PASSWORD)
+        browser.click("form button.main")
+        for later in (0, 30):       # a code works once, and the studio takes the next one half a minute early
+            browser.there("form [name=code]")
+            browser.run("() => { document.querySelector('form [name=code]').value = ''; }")
+            browser.type("[name=code]", one_time_code(self.secret, later))
+            browser.click("form button.main")
+            time.sleep(2)
+            if browser.run("() => !!document.querySelector('.studio')"):
+                break
+        self.back()
+
+    def back(self):
+        self.browser.until(lambda: self.browser.run("() => !!document.querySelector('.studio .transport .record:not(:disabled)') && !document.querySelector('.notice.bad')"), "the studio")
+        self.browser.run(WATCH)
+
+    def every_page(self, language, width, height):
+        browser = self.browser
+        browser.ask("POST", "/window/rect", x=0, y=25, width=width, height=height)
+        browser.run("(language) => { localStorage.setItem('language', language); setTimeout(() => location.reload(), 50); }", language)
+        time.sleep(1)
+        self.back()
+        for page in ("projects", "song", "keys", "library", "korg", "settings", "guide"):
+            self.go(page)
+            self.look(f"{language}-{page}")
+            for tab in range(1, browser.run("(tabs) => document.querySelectorAll(tabs).length", TABS)):
+                browser.run("(tabs, tab) => { document.querySelectorAll(tabs)[tab].click(); }", TABS, tab)
+                self.look(f"{language}-{page}-{tab}")
+
+    def dialogs(self, language):
+        browser = self.browser
+        for page, button in (("projects", "project_new"), ("song", "track_add"), ("song", "tempo_change"), ("song", "export"), ("library", "library_edit")):
+            self.go(page)
+            self.press(button)
+            browser.there("dialog[open]")
+            self.look(f"{language}-dialog-{button}")
+            browser.run("() => document.querySelectorAll('dialog').forEach((box) => box.close())")
+
+    def plays_the_keys(self):
+        browser = self.browser
+        self.go("keys")
+        x, y = browser.run("() => { const box = document.querySelector('.keyboard [data-key=\"60\"]').getBoundingClientRect(); return [Math.round(box.left + box.width / 2), Math.round(box.bottom - 12)]; }")
+        browser.hand({"type": "pointerMove", "duration": 0, "x": x, "y": y}, {"type": "pointerDown", "button": 0}, {"type": "pause", "duration": 150})
+        self.studio.client.until(lambda state: state["now"]["mix"][0] > 0.01, 5, "a sound from the keys")
+        assert browser.run("() => document.querySelectorAll('.keyboard .down').length") == 1, "the key is not drawn as pressed"
+        browser.shot("key")
+        browser.hand({"type": "pointerUp", "button": 0})
+        assert browser.run("() => document.querySelectorAll('.keyboard .down').length") == 0, "the key stays down"
+
+    def listens(self):
+        """Browsers let a page be heard only after a hand has pressed something."""
+        browser = self.browser
+        self.go("library")
+        browser.click("table.library tbody button")
+        browser.until(lambda: browser.run("() => { if (window.heard?.error) throw window.heard.error.message; return window.heard?.currentTime > 0.3 && !window.heard.paused; }"), "a file of the library that is heard", 15)
+        browser.shot("listens")
+        name = browser.run("() => document.querySelector('table.library tbody .name bdi').textContent")
+        self.press("library_stop", name)
+        assert browser.run("() => window.heard.paused"), "it is still heard"
+        self.press("sample_open", name)
+        browser.until(lambda: browser.run("() => !!document.querySelector('.on-sample .page-head .main:not(:disabled)')"), "the wave of a sound")
+        self.look("sample")
+        self.go("song")
+        self.press("export")
+        browser.there("dialog audio")
+        browser.run("() => { const head = document.querySelector('dialog h3'); head.id = 'press'; head.onclick = () => document.querySelector('dialog audio').play(); }")
+        browser.click("#press")
+        browser.until(lambda: browser.run("() => document.querySelector('dialog audio').currentTime > 0.3"), "an export that is heard", 15)
+
+
+def prepare(studio):
+    """A song with three voices, two sounds, and an export."""
+    admin = studio.administrator()
+    admin.post("users", {"do": "add", "name": "dana", "password": PASSWORD, "role": "admin"})
+    secret = Client(admin.address).sign_in("dana", PASSWORD).secret
+    admin.upload("library-file", sound(4, tone=0.3), name="עוד, לה 3.wav")
+    admin.upload("library-file", sound(3, tone=0.2), name="Kanun A4 with a name that is rather long.wav")
+    admin.do("create", name="ליל אהבה", client="להקת הגליל", rate=RATE, tempo=90, beats=4)
+    admin.do("desk", desk={**admin.whole()["desk"], "count_in": 0, "click": False})
+    for name, inputs in (("סמיר, קול ראשי", [0]), ("עוד", [100, 101]), ("להקה עם שם ארוך במיוחד", [102, 103])):
+        admin.do("add_track", name=name)
+        admin.do("track", track=admin.project()["tracks"][-1]["id"], name=name, inputs=inputs, armed=True, monitor=False)
+    line = admin.live()
+    line.say({"play": "start", "part": "one"})
+    line.say({"play": "on", "key": 62, "strength": 0.8})
+    admin.record(0, 3)
+    line.say({"play": "stop"})
+    line.close()
+    for track in admin.project()["tracks"]:
+        admin.do("track", track=track["id"], name=track["name"], inputs=track["inputs"], armed=False, monitor=False)
+    admin.do("export", stems=False, format="wav", peak=-1)
+    admin.until(lambda state: state["exports"] and state["exports"][-1]["state"] == "done", 60, "the export")
+    return secret
+
+
+def main(name, folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    studio = Studio(DRIVERS[name][1] + 10, faster=1)
+    browser = None
+    try:
+        secret = prepare(studio)
+        browser = Browser(name, folder)
+        person = Person(browser, studio, secret)
+        steps = [("comes in", person.comes_in)]
+        for language, size in SIZES.items():
+            steps.append((f"every page, {language}, {size[0]} wide", lambda language=language, size=size: person.every_page(language, *size)))
+            steps.append((f"questions, {language}", lambda language=language: person.dialogs(language)))
+        steps += [("plays the keys", person.plays_the_keys), ("listens", person.listens)]
+        for what, step in steps:
+            began = time.monotonic()
+            try:
+                step()
+            except AssertionError as error:
+                person.wrong.append(f"{what}: {error}")
+                print("WRONG", person.wrong[-1], flush=True)
+                browser.shot("wrong")
+                if step == person.comes_in:
+                    break
+            print(f"{what}: {time.monotonic() - began:.0f} seconds", flush=True)
+        print(f"{browser.count} pictures,", f"{len(person.wrong)} faults" if person.wrong else "nothing wrong")
+        return 1 if person.wrong else 0
+    finally:
+        if browser:
+            browser.end()
+        studio.end()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1], Path(sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp(prefix="geeknet-pages-"))))

@@ -1,5 +1,5 @@
 """A studio with something in it for somebody who looks at it in Safari and on an iPad, and what it hears meanwhile.
-python3 prepare.py PROGRAM FOLDER"""
+python3 prepare.py PROGRAM FOLDER ADDRESS"""
 
 import atexit
 import json
@@ -46,10 +46,8 @@ code = re.search(r"Setup code: (\S+)", (FOLDER / "output.txt").read_text())[1]
 admin.set_up(code, "admin", PASSWORD)
 admin.do("card", input="test", output="test", buffer=256)
 admin.until(lambda state: (state["whole"]["card"] or {}).get("output") == "test", 60, "the card for tests")
-secrets = {}
-for name in ("safari", "tablet"):
-    admin.post("users", {"do": "add", "name": name, "password": PASSWORD, "role": "engineer"})
-    secrets[name] = Client(admin.address).sign_in(name, PASSWORD).secret
+admin.post("users", {"do": "add", "name": "tablet", "password": PASSWORD, "role": "engineer"})
+tablet = Client(f"https://{sys.argv[3]}:8490").sign_in("tablet", PASSWORD)
 admin.upload("library-file", tone(6, 220, 330), name="עוד, לה 3.wav")
 admin.upload("library-file", tone(3, 440), name="Kanun 440 take with a rather long name.wav")
 admin.do("create", name="ליל אהבה", client="להקת הגליל", rate=RATE, tempo=90, beats=4)
@@ -70,17 +68,20 @@ for track in admin.project()["tracks"]:
 admin.do("export", stems=False, format="wav", peak=-1)
 admin.until(lambda state: state["exports"] and state["exports"][-1]["state"] != "working", 120, "an export")
 say("notes", admin.whole()["notes"])
-(FOLDER / "ready.json").write_text(json.dumps({"password": PASSWORD, "secrets": secrets}))
+(FOLDER / "ready.json").write_text(json.dumps({"cookie": tablet.cookie}))
 say("ready")
 
-before, loud, said = None, 0.0, 0.0
+before, loud, said, strips = None, 0.0, 0.0, None
 while not (FOLDER / "stop").exists():
     try:
-        now = admin.state()["now"]
+        now, strips_now = admin.state()["now"], [[track["name"], track["strip"]["volume"], track["strip"]["pan"]] for track in admin.project()["tracks"]]
     except OSError as error:
         say("no answer", error)
         time.sleep(1)
         continue
+    if strips != strips_now:
+        strips = strips_now
+        say("volumes and sides", json.dumps(strips, ensure_ascii=False))
     loud = max(loud, *now["mix"]) if now.get("mix") else loud
     if time.monotonic() - said > 1 and round(loud, 3) != before:
         say("mix", round(loud, 3))

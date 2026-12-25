@@ -39,7 +39,8 @@ As of 25 December 2026, version 0.3.2.
 | --- | --- | --- |
 | `cargo test` | Linux, also on an ARM processor | 109 tests of the engine, mixer, keys, tuning, sounds, plug-ins, files, copies, library, KORG sets and sign-in |
 | `cargo test -- --ignored` | Linux | The 30 minutes |
-| `tests/test_*.py` | Linux, also on an ARM processor, and a Mac before its application is released | 75 tests of the whole program through its own address, as people and strangers use it. Those with a file server need Samba, so a Mac runs 67 of them |
+| `tests/test_*.py` | Linux, also on an ARM processor, and a Mac before its application is released | 81 tests of the whole program through its own address, as people and strangers use it. Those with a file server need Samba, so a Mac runs 73 of them |
+| `tests/pages.py` | Chrome and Firefox on Linux, Safari on a Mac | Every page and its questions in Hebrew, Arabic and English, at 1440, 1024 and 800 wide: nothing is cut or lies on something else, no word is missing, and no page has a fault. A hand plays the keys, and listens to a file and to an export |
 | `python3 licenses.py --check` | Linux | The list of licences against what is built in |
 | `tests/soundcard.py` | A small virtual computer with Ubuntu's kernel | The cable at two rates and buffers; measuring; a computer that stands still for 0.4 seconds; the card's own levels; the card pulled out and put back; three cards with other samples, one of them with 18 inputs; a keyboard and a KORG at its MIDI plugs |
 | `tests/application.py` | A Mac of GitHub, before the application is released | Another program opens it as a person does, reads its window and presses its buttons: the first setup with the code from the window, what the studio says when macOS blocks the microphones and when it waits for an answer, the network switched on and off while somebody works in the browser of that Mac and on another computer, the window closed and opened, quitting while recording, a studio that runs already, Hebrew and Arabic |
@@ -86,6 +87,14 @@ As of 25 December 2026, version 0.3.2.
 - A sound card that another program held was reported with a code instead of words.
 - When a Mac let tablets in, its own browser had to come with encryption as well. The page that was open lost the studio, and Safari warned of the certificate.
 - On an ARM processor with Linux the program could not be built.
+- Some versions of Safari on an iPad open no WebSocket to a studio whose certificate nobody signed. The page would have said there that the studio cannot be reached, with no meters and no keys.
+- A key that was held when its page lost the studio went on sounding until somebody silenced all of them.
+- A line that broke without a word, as when a tablet leaves the network, was noticed only when the browser gave up. Now it takes ten seconds.
+- The studio's certificate counted for twenty years and did not say what it is for. Apple's devices ask for both.
+- Safari on a tablet would have enlarged the page whenever a field was touched, because its letters were small.
+- Between Hebrew and Arabic words "90 Hz" read "Hz 90", and so did the sample rates of a new project and the levels of an export.
+- In Firefox the sliders were nearly white on the dark pages.
+- With a finger the sliders lay too close to each other, and on an upright tablet those of the keys were as short as a fingertip.
 
 ## What only a real device can tell
 

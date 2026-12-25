@@ -1,5 +1,6 @@
 """What a browser does with a computer whose certificate nobody signed, after its warning was accepted: a page that tries
-it and tells. python3 probe.py CERTIFICATE KEY PORT"""
+it and tells; and at /studio one that opens the studio for somebody who has signed in already.
+python3 probe.py CERTIFICATE KEY PORT READY"""
 
 import base64
 import hashlib
@@ -78,6 +79,11 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/":
             self.say("page", self.headers.get("User-Agent"))
             self.answer(PAGE.encode())
+        elif path == "/studio":
+            self.say("studio")
+            place = f"https://{self.headers['Host'].split(':')[0]}:8490/"
+            self.answer(f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Door</title><body style="margin: 4rem"><a href="{place}" style="font: 30px sans-serif">Open the studio</a>'.encode(),
+                        Set_Cookie=f"{COOKIE}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200; Secure")
         elif path == "/live":
             self.say("asked for the socket")
             key = base64.b64encode(hashlib.sha1((self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
@@ -122,7 +128,8 @@ class Server(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
-    certificate, key, port = sys.argv[1:]
+    certificate, key, port, ready = sys.argv[1:]
+    COOKIE = json.load(open(ready))["cookie"]
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(certificate, key)
     server = Server(("0.0.0.0", int(port)), Handler)

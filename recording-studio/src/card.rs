@@ -371,10 +371,12 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
         while !stop.load(Relaxed) && !faults.lost.load(Relaxed) {
             let time = |frame: u64| base + (frame as u128 * 1_000_000_000 / rate as u128) as u64;
             faults.alive.fetch_add(1, Relaxed);
+            #[cfg(test)]
+            let throws = faults.throws.swap(false, Relaxed);    // never the one that is being made while a test asks for it
             out.fill(0.0);
             out_of(&mut out, time(frame + TEST_OUT));
             #[cfg(test)]
-            if faults.throws.swap(false, Relaxed) {
+            if throws {
                 faults.new_gap[1].store(true, Relaxed);
                 out_of(&mut out, time(frame + TEST_OUT));
             }

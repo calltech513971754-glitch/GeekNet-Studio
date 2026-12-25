@@ -784,7 +784,7 @@ class Strangers(unittest.TestCase):
             self.assertEqual(self.people["engineer"].send("POST", "/api/users", json.dumps(body), {"Content-Type": "application/json"})[0], 403)
 
     def lines(self, person):
-        """The two that a page can have: a socket, and what an iPad gets."""
+        """The two that a page can have: a socket, and what a browser gets that refuses it."""
         for line, status in ((person.live(), 101), (person.other(), 200)):
             self.assertEqual(line.status, status)
             self.assertIn("now", line.hear())

@@ -355,7 +355,8 @@ def asked(application):
     application.open()
     application.enter()
     until(lambda: notes(application) == ["microphones_asked"], "that macOS asks")
-    question = lambda: sorted(buttons(QUESTIONS), key=lambda button: button.title.startswith("Don"))        # "Don't Allow" is the last
+    # "Don't Allow" is the last, and macOS 15 has one without a name before them.
+    question = lambda: sorted(buttons(QUESTIONS), key=lambda button: (not button.title, button.title.startswith("Don")))
     try:
         until(question, "the question", 60)
     except AssertionError:

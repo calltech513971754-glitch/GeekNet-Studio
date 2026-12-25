@@ -583,7 +583,7 @@ async fn converse(mut page: Page, mut socket: WebSocket) {
     }
 }
 
-/// The same line for a browser that refuses the socket, as those of an iPad do as long as the certificate is
+/// The same line for a browser that refuses the socket, as some of those of an iPad do as long as the certificate is
 /// home-made: what the page hears is an answer that never ends, and what it says comes in requests of its own.
 async fn hear(State(app): State<Arc<App>>, Extension(way): Extension<Way>, headers: HeaderMap) -> Reply {
     let (page, number) = (Arc::new(Mutex::new(Page::new(app.clone(), way, &headers)?)), disk::random(16));

@@ -24,7 +24,7 @@ flowchart LR
 
 **No recorded sound passes through the browser.** It sends commands and receives numbers for the meters. Closing it changes nothing in the studio.
 
-The meters and the keys go over a WebSocket. Safari on an iPad opens none to a studio whose certificate nobody signed, also after its warning was accepted. A page that gets no socket hears an answer that never ends instead (server-sent events), and says with requests which keys are pressed.
+The meters and the keys go over a WebSocket. Some versions of Safari on an iPad open none to a studio whose certificate nobody signed, although its warning was accepted; that of iPadOS 26.5 does. A page that gets no socket hears an answer that never ends instead (server-sent events), and says with requests which keys are pressed.
 
 ## Two processes
 

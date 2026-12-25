@@ -60,53 +60,44 @@ jobs:
             rm -r "$RUNNER_TEMP/built"
           fi
       - run: cargo build --locked --config 'profile.dev.package."*".opt-level=1' --config 'profile.dev.opt-level=0'
-      - name: Keep what was built
-        continue-on-error: true
-        run: tar -czf "$RUNNER_TEMP/built.tar.gz" "$HOME/.cargo/registry" "$PWD/target/debug" && ls -l "$RUNNER_TEMP/built.tar.gz"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        continue-on-error: true
-        with:
-          name: built-${{ matrix.os }}
-          path: ${{ runner.temp }}/built.tar.gz
-          compression-level: 0
-          retention-days: 2
       - name: A studio with something in it
         run: |
-          mkdir -p "$RUNNER_TEMP/look"
-          nohup python3 -u -B ../.github/look/prepare.py "$PWD/target/debug/geeknet-recording" "$RUNNER_TEMP/look/studio" > "$RUNNER_TEMP/look/studio.txt" 2>&1 &
+          here=$(ipconfig getifaddr en0 || ipconfig getifaddr en1); echo "HERE=$here" >> "$GITHUB_ENV"; echo "this Mac: $here"
+          mkdir -p "$RUNNER_TEMP/look/ipad"
+          nohup python3 -u -B ../.github/look/prepare.py "$PWD/target/debug/geeknet-recording" "$RUNNER_TEMP/look/studio" "$here" > "$RUNNER_TEMP/look/studio.txt" 2>&1 &
           for _ in $(seq 180); do [ -f "$RUNNER_TEMP/look/studio/ready.json" ] && break; sleep 1; done
-          tail -20 "$RUNNER_TEMP/look/studio.txt"; uptime; tail -3 "$RUNNER_TEMP/boot.txt"
-      - name: Every page in Safari
-        continue-on-error: true
-        timeout-minutes: 15
-        run: |
-          sudo safaridriver --enable
-          nohup safaridriver -p 4444 > "$RUNNER_TEMP/look/driver.txt" 2>&1 &
-          sleep 3
-          node ../.github/look/look.js http://localhost:4444 http://localhost:8490 "$RUNNER_TEMP/look" || true
-          cat "$RUNNER_TEMP/look/driver.txt"
-          for one in "$RUNNER_TEMP"/look/pages/*.png; do
-            name=$(basename "$one" .png); sips -Z 1000 -s format jpeg -s formatOptions 50 "$one" --out "$RUNNER_TEMP/look/pages/$name.jpg" > /dev/null
-            echo "$name.jpg, a JPEG in base64: $(base64 -i "$RUNNER_TEMP/look/pages/$name.jpg")"
-          done
-      - name: The studio on an iPad
-        if: ${{ !cancelled() }}
-        timeout-minutes: 30
-        run: |
-          [ -n "$PAD" ] || { echo "no iPad here"; exit 0; }
-          here=$(ipconfig getifaddr en0 || ipconfig getifaddr en1); echo "this Mac: $here"; pictures="$RUNNER_TEMP/look/ipad"; mkdir -p "$pictures"
-          curl -sk "https://$here:8490/api/setup"; echo
-          nohup python3 -u -B ../.github/look/probe.py "$RUNNER_TEMP/look/studio/data/tls.crt" "$RUNNER_TEMP/look/studio/data/tls.key" 8491 > "$RUNNER_TEMP/look/probe.txt" 2>&1 &
+          tail -20 "$RUNNER_TEMP/look/studio.txt"
+          nohup python3 -u -B ../.github/look/probe.py "$RUNNER_TEMP/look/studio/data/tls.crt" "$RUNNER_TEMP/look/studio/data/tls.key" 8491 "$RUNNER_TEMP/look/studio/ready.json" > "$RUNNER_TEMP/look/probe.txt" 2>&1 &
           for _ in $(seq 60); do grep -q "Device already booted\|Finished" "$RUNNER_TEMP/boot.txt" && break; sleep 5; done; tail -5 "$RUNNER_TEMP/boot.txt"; uptime
-          secret=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["secrets"]["tablet"])' "$RUNNER_TEMP/look/studio/ready.json")
-          export TEST_RUNNER_STUDIO="https://$here:8490" TEST_RUNNER_PROBE="https://$here:8491/" TEST_RUNNER_PICTURES="$pictures" TEST_RUNNER_NAME=tablet TEST_RUNNER_PASSWORD="a password for tests" TEST_RUNNER_SECRET="$secret"
+          sudo safaridriver --enable
+      - name: A person with an iPad
+        continue-on-error: true
+        timeout-minutes: 17
+        run: |
+          export TEST_RUNNER_PROBE="https://$HERE:8491/" TEST_RUNNER_PICTURES="$RUNNER_TEMP/look/ipad"
           cd ../.github/look
-          xcodebuild test -project Look.xcodeproj -scheme Look -destination "id=$PAD" -derivedDataPath "$RUNNER_TEMP/derived" 2>&1 | grep -vE "^\s+(cd|export|/Applications|builtin-)|^$" | cut -c1-1500 | tail -900 || true
+          xcodebuild test -project Look.xcodeproj -scheme Look -destination "id=$PAD" -derivedDataPath "$RUNNER_TEMP/derived" > "$RUNNER_TEMP/look/xcode.txt" 2>&1
+      - name: Every page on the iPad
+        continue-on-error: true
+        timeout-minutes: 9
+        run: PROGRAM="$PWD/target/debug/geeknet-recording" python3 -u -B ../.github/look/pad.py "$PAD" "$RUNNER_TEMP/look/pad" > "$RUNNER_TEMP/look/pad.txt" 2>&1
+      - name: Every page in Safari on the Mac
+        continue-on-error: true
+        timeout-minutes: 8
+        run: PROGRAM="$PWD/target/debug/geeknet-recording" python3 -u -B tests/pages.py safari "$RUNNER_TEMP/look/mac" > "$RUNNER_TEMP/look/mac.txt" 2>&1
       - name: What was seen and heard
         if: ${{ !cancelled() }}
         run: |
-          cat "$RUNNER_TEMP/look/probe.txt"; echo; cat "$RUNNER_TEMP/look/studio.txt"
-          for one in "$RUNNER_TEMP"/look/ipad/*.jpg; do
-            sips -Z 1000 -s formatOptions 50 "$one" > /dev/null; echo "$(basename "$one"), a JPEG in base64: $(base64 -i "$one")"
+          cd "$RUNNER_TEMP/look"
+          grep -aE "LOOK|Test Case|error:|failed" xcode.txt | cut -c1-500 | tail -150; sleep 5
+          cut -c1-900 pad.txt | tail -90; sleep 5
+          cut -c1-700 mac.txt | tail -60; sleep 5
+          tail -60 probe.txt; cut -c1-1000 studio.txt | tail -80; sleep 5
+          touch studio/stop
+          chosen=$(ls pad/*{sign-in,pad-projects,pad-song,pad-song-4,pad-keys,pad-library,pad-korg,pad-settings,pad-dialog-export,keys-played,mixes,strip,around,writes,sample,listens}.png pad/*failed*.png pad/*wrong*.png mac/*{sign-in,he-song,he-song-4,he-keys,he-library,he-korg,he-settings,he-dialog-export,ar-song,en-song,en-keys,sample,key,wrong}.png 2>/dev/null || true)
+          for one in ipad/*.jpg $chosen; do
+            [ -f "$one" ] || continue
+            sips -Z 1000 -s format jpeg -s formatOptions 50 "$one" --out picture.jpg > /dev/null
+            echo "$(echo "$one" | tr / _ | sed 's/\.[a-z]*$/.jpg/'), a JPEG in base64: $(base64 -i picture.jpg)"; sleep 1
           done
-          touch "$RUNNER_TEMP/look/studio/stop"
+          sleep 10
