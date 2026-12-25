@@ -31,11 +31,10 @@ jobs:
       - name: Where the time goes
         run: |
           sysctl -n hw.ncpu machdep.cpu.brand_string; uptime
-          tests=$(ls -t target/release/deps/geeknet_recording-* | grep -v '\.d$' | head -1)
           for round in 1 2 3 4; do
             for way in "" b p; do
               echo "== way '$way' $(date +%T) $(sysctl -n vm.loadavg)"
-              BENCH_WAY=$way "$tests" a_voice_is_heard --test-threads=1 --nocapture 2>&1 | grep -a "BENCH\|test result\|panicked" | cut -c1-1500
+              BENCH_WAY=$way cargo test --release --locked a_voice_is_heard -- --test-threads=1 --nocapture 2>&1 | grep -a "BENCH\|test result\|panicked" | cut -c1-1500
             done
           done
           top -l 2 -n 12 -o cpu -stats pid,command,cpu,state | tail -14
