@@ -30,14 +30,6 @@ jobs:
       - run: cargo build --release --locked
       - name: A keyboard and a KORG, as it was before
         continue-on-error: true
-        run: GEEKNET_BEFORE=1 PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest -v tests/test_midi.py
+        run: GEEKNET_BEFORE=1 PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_midi.py -v
       - name: A keyboard and a KORG
-        continue-on-error: true
-        run: for _ in 1 2 3; do PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest -v tests/test_midi.py; done
-      - name: The engine, four times
-        run: |
-          cargo test --release --locked --no-run
-          for round in 1 2 3 4; do
-            uptime
-            cargo test --release --locked -- --test-threads=1 2>&1 | grep -a "FAILED\|panicked\|never in time\|test result" | cut -c1-300
-          done
+        run: for _ in 1 2 3; do PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_midi.py -v; done
