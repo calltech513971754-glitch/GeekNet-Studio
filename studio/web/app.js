@@ -154,6 +154,8 @@ function signIn(message = "") {
   sourceFilter = "all";
   sourceSearch = "";
   reports = { ...NO_REPORTS };
+  fault = noFault();
+  comingFrom = "production";
   guideTopic = 0;
   upload?.request.abort();
   document.querySelector("dialog")?.remove();
@@ -303,13 +305,13 @@ function refresh() {
 const ROLES = ["viewer", "operator", "admin"];
 const is = (needed) => ROLES.indexOf(state.me.role) >= ROLES.indexOf(needed);
 
-const PAGE_NAMES = { outputs: "outputs_short", users: "users_short" };
+const PAGE_NAMES = { outputs: "outputs_short", users: "users_short", faults: "faults_short" };
 
 function draw() {
   parts = [];
   const pages = { production: productionPage, ...(is("admin") && { sources: sourcesPage }),
     ...(is("operator") && { outputs: outputsPage }), ...(is("admin") && { users: usersPage, reports: reportsPage }),
-    settings: settingsPage, guide: guidePage };
+    faults: faultsPage, settings: settingsPage, guide: guidePage };
   if (!(page in pages)) page = "production";
   const content = [state.channel || !["production", "sources", "outputs"].includes(page) ? pages[page]()
     : h("p", { className: "empty no-channel" }, t("no_channel"))].flat().filter(Boolean);
@@ -319,7 +321,11 @@ function draw() {
   refresh();
 }
 
-function show(name) { page = name; draw(); }
+function show(name) {
+  if (page !== "faults") comingFrom = page;
+  page = name;
+  draw();
+}
 
 function openChannel(id) {
   wantedChannel = id;
@@ -899,67 +905,143 @@ function newsButton() {
         h("h2", {}, t("version", entry.version), h("span", { className: "muted numbers ltr" }, entry.date.split("-").reverse().join("."))),
         h("ul", {}, entry.changes.map((change) => h("li", {}, change[Object.keys(LANGUAGES).indexOf(language)])))))),
       h("div", { className: "actions" }, h("button", { type: "submit", className: "main", autofocus: true }, t("close")),
-        button(t("report_fault"), () => { box.close(); faultDialog(); }, "", { symbol: "fault" }))));
+        button(t("report_fault"), () => { box.close(); show("faults"); }, "", { symbol: "fault" }))));
     app.append(box);
     box.showModal();
   }, { className: seen() ? "item" : "item new" });
   return open;
 }
 
-// A fault report, as in What's New: words, a picture, technical details, and how to answer.
-function faultDialog(start = "") {
-  const words = h("textarea", { rows: 5, maxLength: 5000, required: true, dir: "auto", value: start, placeholder: t("fault_example") });
-  const contact = h("input", { maxLength: 150, dir: "auto", placeholder: t("fault_contact_example") });
-  const details = h("input", { type: "checkbox", checked: true });
-  const shown = h("pre", { className: "ltr details", hidden: true, tabIndex: 0 });
-  const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", hidden: true, onchange: () => { use(file.files[0]); file.value = ""; } });
-  const preview = h("div", { className: "shot" });
-  let shot = null;
-  const draw = () => preview.replaceChildren(...shot ? [h("img", { src: `data:image/jpeg;base64,${shot}`, alt: t("fault_picture") }),
-    button(t("remove"), () => { shot = null; draw(); }, "quiet", { symbol: "remove" }), h("p", { className: "muted" }, t("fault_picture_note"))] : []);
-  async function use(picture) {
-    if (!picture) return;
-    try { shot = await readImage(picture, 1920, 1920, "image/jpeg"); draw(); } catch (error) { toast(error.message); }
+// ---------------------------------------------------------------- faults and ideas
+
+// What is written here stays when the screen changes. It goes when it is sent, or when the person signs out.
+const noFault = () => ({ kind: "bug", words: "", contact: "", details: true, pictures: [] });
+let fault = noFault();
+let adding = Promise.resolve();     // the pictures that are still being read, so that a quick send does not leave them out
+let comingFrom = "production";      // the screen before this one, which is what a screenshot shows
+const MAX_PICTURES = 4, MAX_SHOT = 3_900_000;
+const IDEA = "[improvement]";       // in English, for whoever sorts the reports
+
+// A report carries one picture, so several are put one below the other, each with its number.
+async function joinPictures(pictures) {
+  if (pictures.length < 2) return pictures[0]?.data ?? null;
+  const images = await Promise.all(pictures.map(async ({ data }) => {
+    const image = h("img", { src: `data:image/jpeg;base64,${data}` });
+    await image.decode();
+    return image;
+  }));
+  const bar = 48, width = Math.max(...images.map((image) => image.naturalWidth));
+  const canvas = h("canvas", { width, height: images.reduce((sum, image) => sum + bar + image.naturalHeight, 0) });
+  const context = canvas.getContext("2d");
+  context.font = "bold 32px sans-serif";
+  context.textBaseline = "middle";
+  let top = 0;
+  images.forEach((image, index) => {
+    context.fillStyle = "#fff";
+    context.fillText(`(${index + 1})`, 16, top + bar / 2);
+    context.drawImage(image, 0, top + bar);
+    top += bar + image.naturalHeight;
+  });
+  for (const quality of [0.9, 0.75, 0.6, 0.4]) {
+    const data = canvas.toDataURL("image/jpeg", quality).split(",")[1];
+    if (data.length * 0.75 < MAX_SHOT) return data;
   }
-  // The browser asks which window; this dialog steps aside while the picture is taken.
+  throw new Error(t("bad_image"));
+}
+
+const faultText = () => [`${fault.kind === "idea" ? `${IDEA} ` : ""}${fault.words.trim()}`,
+  ...fault.pictures.map(({ note }, index) => note.trim() && `(${index + 1}) ${note.trim()}`)].filter(Boolean).join("\n\n");
+
+function faultForm() {
+  const pictures = h("div", { className: "shots" });
+  const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", multiple: true, hidden: true,
+    onchange: () => { const chosen = [...file.files]; file.value = ""; chosen.forEach(add); } });
+  const shown = h("pre", { className: "ltr details", hidden: true, tabIndex: 0 });
+  const error = h("p", { className: "error", role: "alert" });
+  const send = h("button", { type: "submit", className: "main" }, t("fault_send"));
+  const words = h("textarea", { rows: 5, maxLength: 4000, required: true, dir: "auto", value: fault.words, oninput: () => { fault.words = words.value; } });
+  const kinds = ["bug", "idea"].map((kind) => h("label", { className: "check" }, h("input", { type: "radio", name: "kind", value: kind, checked: fault.kind === kind,
+    onchange: () => { fault.kind = kind; words.placeholder = t(`${kind}_example`); } }), t(`kind_${kind}`)));
+  words.placeholder = t(`${fault.kind}_example`);
+
+  function drawPictures() {
+    pictures.replaceChildren(...fault.pictures.map((picture, index) => h("div", { className: "shot" },
+      h("img", { src: `data:image/jpeg;base64,${picture.data}`, alt: t("fault_picture_number", index + 1) }),
+      field(t("fault_picture_number", index + 1), h("input", { maxLength: 200, dir: "auto", value: picture.note, placeholder: t("fault_note_example"),
+        oninput: (event) => { picture.note = event.target.value; } })),
+      button(t("remove"), () => { fault.pictures.splice(index, 1); drawPictures(); }, "quiet", { symbol: "remove", "aria-label": `${t("remove")}: ${t("fault_picture_number", index + 1)}` }))),
+    ...fault.pictures.length ? [h("p", { className: "muted" }, t("fault_picture_note"))] : []);
+  }
+  const add = (picture) => adding = adding.then(async () => {
+    if (fault.pictures.length >= MAX_PICTURES) return toast(t("fault_enough_pictures", MAX_PICTURES));
+    const draft = fault;
+    try { draft.pictures.push({ data: await readImage(picture, 1920, 1920, "image/jpeg"), note: "" }); } catch (problem) { return toast(problem.message); }
+    if (pictures.isConnected) drawPictures(); else if (state && page === "faults") draw();
+  });
+  // The browser asks which window. The screen before this one comes back while the picture is taken.
   async function capture() {
     let stream;
     try { stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false }); } catch { return; }
-    const box = words.closest("dialog"), video = h("video", { muted: true });
+    const video = h("video", { muted: true });
     try {
       video.srcObject = stream;
-      box.classList.add("aside");
+      show(comingFrom);
       await video.play();
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      await new Promise((resolve) => setTimeout(resolve, 1000));
       const canvas = h("canvas", { width: video.videoWidth, height: video.videoHeight });
       canvas.getContext("2d").drawImage(video, 0, 0);
-      await use(await new Promise((resolve) => canvas.toBlob(resolve, "image/png")));
+      await add(await new Promise((resolve) => canvas.toBlob(resolve, "image/png")));
     } finally {
       stream.getTracks().forEach((track) => track.stop());
-      box.classList.remove("aside");
+      if (state) show("faults");
     }
   }
-  const content = h("div", { className: "fault", onpaste: (event) => {
+  drawPictures();
+  return h("form", { className: "card fault", onpaste: (event) => {
     const picture = [...event.clipboardData.files].find((item) => item.type.startsWith("image/"));
-    if (picture) { event.preventDefault(); use(picture); }
+    if (picture) { event.preventDefault(); add(picture); }
+  }, onsubmit: async (event) => {
+    event.preventDefault();
+    send.disabled = true;
+    error.textContent = "";
+    try {
+      await adding;
+      const { number } = await post("report", { text: faultText(), contact: fault.contact, shot: await joinPictures(fault.pictures), details: fault.details, language });
+      toast(number ? t("fault_sent", `#${number}`) : t("fault_waiting"));
+      fault = noFault();
+      if (page === "faults") draw();
+    } catch (problem) { error.textContent = problem.message; }
+    send.disabled = false;
   } },
+    h("div", { className: "row", role: "radiogroup", "aria-label": t("fault_kind") }, kinds),
     field(t("fault_what"), words),
     h("div", { className: "actions" }, navigator.mediaDevices?.getDisplayMedia && button(t("fault_capture"), capture, "", { symbol: "all" }),
       button(t("fault_attach"), () => file.click(), "", { symbol: "picture" }), file),
-    preview,
-    h("div", { className: "row" }, h("label", { className: "check" }, details, t("fault_details")),
+    pictures,
+    h("div", { className: "row" }, h("label", { className: "check" }, h("input", { type: "checkbox", checked: fault.details,
+      onchange: (event) => { fault.details = event.target.checked; } }), t("fault_details")),
       button(t("fault_show"), async () => {
-        if (shown.hidden) try { shown.textContent = JSON.stringify(await post("report-details", { language }), null, 2); } catch (error) { return toast(error.message); }
+        if (shown.hidden) try { shown.textContent = JSON.stringify(await post("report-details", { language }), null, 2); } catch (problem) { return toast(problem.message); }
         shown.hidden = !shown.hidden;
       }, "quiet")),
     shown,
-    field(t("fault_contact"), contact),
-    h("p", { className: "muted" }, t("fault_who", state.support.number)));
-  dialog(t("report_fault"), content, t("fault_send"), async () => {
-    const { number } = await post("report", { text: words.value, contact: contact.value, shot, details: details.checked, language });
-    toast(number ? t("fault_sent", `#${number}`) : t("fault_waiting"));
-  });
-  words.focus();
+    field(t("fault_contact"), h("input", { maxLength: 150, dir: "auto", value: fault.contact, placeholder: t("fault_contact_example"), oninput: (event) => { fault.contact = event.target.value; } })),
+    h("p", { className: "muted" }, t("fault_who", state.support.number)),
+    error, h("div", { className: "actions" }, send));
+}
+
+function faultsPage() {
+  return [
+    faultForm(),
+    heading(t("faults_sent")),
+    part("ul", "list", () => state.support.reports, () => state.support.reports.length ? state.support.reports.map((item) => {
+      const idea = item.text.startsWith(IDEA);
+      return h("li", {}, avatar(idea ? "edit" : "fault"),
+        h("div", { className: "what" }, h("bdi", {}, idea ? item.text.slice(IDEA.length).trim() : item.text), h("div", { className: "muted" }, t(`kind_${idea ? "idea" : "bug"}`), " · ",
+          item.user ? h("bdi", {}, item.user) : t("the_studio"), " · ", h("bdi", { className: "ltr numbers" }, fullTime(item.time)), " · ", t("version", item.version))),
+        h("div", { className: "state" }, h("span", { className: `lamp ${item.number === null ? "wait" : "good"}` }, item.number === null ? t("fault_queued") : t("fault_number", `#${item.number}`))));
+    }) : h("li", { className: "empty" }, t("no_faults"))),
+  ];
 }
 
 function aboutPage() {
@@ -984,17 +1066,11 @@ function aboutPage() {
       }, "", { symbol: "refresh" }), support.available && support.service && button(t("update_now"), install, "main", { symbol: "download", disabled: support.installing })),
       h("p", {}, support.installing ? t("update_started") : !support.service ? t("update_by_hand") : support.available ? [t("update_ready", support.available), support.waiting && support.automatic_updates && ` ${t("update_waiting")}`]
         : support.error ? t(support.error) : support.checked ? t("update_none") : t("update_soon")),
-      support.failed && h("p", { className: "error" }, t("update_failed", support.failed), " ", button(t("report_fault"), () => faultDialog(t("update_failed", support.failed)), "quiet")),
+      support.failed && h("p", { className: "error" }, t("update_failed", support.failed), " ", button(t("report_fault"), () => { fault.words ||= t("update_failed", support.failed); show("faults"); }, "quiet")),
       support.service && [tick("automatic_updates", "update_automatic"), support.automatic_updates && [tick("interrupt", "update_interrupt"), tick("trial", "update_trial"), h("p", { className: "muted" }, t("update_trial_help"))]]],
-      heading(t("faults"), button(t("report_fault"), () => faultDialog(), "main", { symbol: "fault" })),
-      h("p", {}, t("faults_help")),
+      heading(t("faults"), button(t("report_fault"), () => show("faults"), "main", { symbol: "fault" })),
       admin && [tick("automatic_reports", "fault_automatic"), tick("office", "office_tick"), h("p", { className: "muted" }, t("office_help"),
         support.office && ` ${support.office_seen ? t(support.approved ? "office_approved" : "office_waiting") : t("office_soon")}`)],
-      h("ul", { className: "list" }, support.reports.length ? support.reports.map((item) => h("li", {}, avatar("fault"),
-        h("div", { className: "what" }, h("bdi", {}, item.text), h("div", { className: "muted" }, item.user ? h("bdi", {}, item.user) : t("the_studio"), " · ",
-          h("bdi", { className: "ltr numbers" }, fullTime(item.time)), " · ", t("version", item.version))),
-        h("div", { className: "state" }, h("span", { className: `lamp ${item.number === null ? "wait" : "good"}` }, item.number === null ? t("fault_queued") : t("fault_number", `#${item.number}`)))))
-        : h("li", { className: "empty" }, t("no_faults"))),
     ].flat(3);
   });
 }
