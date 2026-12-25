@@ -23,32 +23,57 @@ index e575e0b..f6f7bbe 100644
  objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AUComponent", "AudioComponent", "AudioUnitProperties", "AudioUnitUtilities", "bitflags", "block2", "objc2-core-audio-types", "objc2-core-foundation"] }
  objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
 diff --git a/recording-studio/src/apple.rs b/recording-studio/src/apple.rs
-index 2c616cf..deb3b8f 100644
+index 2c616cf..f1f56ba 100644
 --- a/recording-studio/src/apple.rs
 +++ b/recording-studio/src/apple.rs
-@@ -134,6 +134,12 @@ pub fn plugged(id: &str) -> bool {
-     [kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypeThunderbolt, kAudioDeviceTransportTypeFireWire, kAudioDeviceTransportTypePCI].map(Some).contains(&kind)
+@@ -1,7 +1,7 @@
+ //! What is different on a Mac: the card's own volumes are those of Core Audio, the same ones that macOS shows in its
+ //! settings. macOS keeps them itself.
+ 
+-use crate::card::{Level, Setting};
++use crate::card::{Joined, Level, Setting};
+ use objc2_core_audio::*;
+ use objc2_core_audio_types::AudioValueTranslation;
+ use objc2_core_foundation::{CFRetained, CFString};
+@@ -128,10 +128,23 @@ pub fn changes() -> u64 {
+     CHANGES.load(Relaxed)
  }
  
+-/// Whether somebody plugged it in: it is not built in, no screen, no loudspeaker in the air, and not made by a program.
+-pub fn plugged(id: &str) -> bool {
++/// How a card came to this Mac. An iPhone that lies near it is one of those in the air.
++#[allow(non_upper_case_globals)]
++pub fn joined(id: &str) -> Joined {
+     let kind = card(id).ok().and_then(|card| Spot { card, scope: kAudioObjectPropertyScopeGlobal, plug: kAudioObjectPropertyElementMain }.get(kAudioDevicePropertyTransportType, 0u32));
+-    [kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypeThunderbolt, kAudioDeviceTransportTypeFireWire, kAudioDeviceTransportTypePCI].map(Some).contains(&kind)
++    match kind.unwrap_or(kAudioDeviceTransportTypeUnknown) {
++        kAudioDeviceTransportTypeUSB | kAudioDeviceTransportTypeThunderbolt | kAudioDeviceTransportTypeFireWire | kAudioDeviceTransportTypePCI => Joined::Plugged,
++        kAudioDeviceTransportTypeBuiltIn => Joined::Inside,
++        kAudioDeviceTransportTypeBluetooth | kAudioDeviceTransportTypeBluetoothLE | kAudioDeviceTransportTypeAirPlay => Joined::Air,
++        kAudioDeviceTransportTypeContinuityCaptureWired | kAudioDeviceTransportTypeContinuityCaptureWireless => Joined::Air,
++        _ => Joined::Else,
++    }
++}
++
 +/// The rate that it works at. Every program may change it.
 +pub fn rate(id: &str) -> Option<u32> {
 +    let spot = Spot { card: card(id).ok()?, scope: kAudioObjectPropertyScopeGlobal, plug: kAudioObjectPropertyElementMain };
 +    spot.get(kAudioDevicePropertyNominalSampleRate, 0f64).map(|rate| rate.round() as u32)
-+}
-+
+ }
+ 
  /// The service of macOS behind all of this may hang. The studio does not wait for it.
- fn soon<T: Send + 'static>(job: impl FnOnce() -> Result<T, &'static str> + Send + 'static) -> Result<T, &'static str> {
-     let (sender, answer) = mpsc::channel();
-@@ -203,6 +209,7 @@ mod tests {
+@@ -202,7 +215,8 @@ mod tests {
+             return;
          };
          println!("{before:#?}");
-         assert!(!plugged(CARD) && !plugged("coreaudio:nothing"));
+-        assert!(!plugged(CARD) && !plugged("coreaudio:nothing"));
++        assert!(joined(CARD) == Joined::Else && joined("coreaudio:nothing") == Joined::Else);
 +        assert!(matches!(rate(CARD), Some(44100 | 48000)) && rate("coreaudio:nothing").is_none());
          // Core Audio may tell for a moment what it was before.
          let becomes = |name: &str, input: bool, right: &dyn Fn(&Level) -> bool| {
              let find = || levels(CARD).unwrap().into_iter().find(|level| (level.name.as_str(), level.input) == (name, input)).unwrap_or_else(|| panic!("{name} {input}"));
 diff --git a/recording-studio/src/card.rs b/recording-studio/src/card.rs
-index d6e6820..2f30772 100644
+index d6e6820..fede282 100644
 --- a/recording-studio/src/card.rs
 +++ b/recording-studio/src/card.rs
 @@ -87,6 +87,8 @@ pub fn set(_: &str, _: &Setting) -> Result<(), &'static str> {
@@ -60,7 +85,49 @@ index d6e6820..2f30772 100644
      pub gaps: AtomicU32,        // times the card said that it could not keep up
      pub new_gap: [AtomicBool; 2], // of the input and of the output, until it is dealt with
      pub alive: AtomicU64,       // counts the calls of both sides
-@@ -188,12 +190,19 @@ pub struct Wish {
+@@ -108,20 +110,35 @@ pub const RATES: [u32; 3] = [44100, 48000, 96000];
+ pub fn list(test: bool) -> Vec<Found> {
+     let mut found = real();
+     #[cfg(target_os = "macos")]
+-    prefer(&mut found, crate::apple::plugged);
++    prefer(&mut found, crate::apple::joined);
+     if test {
+         found.push(Found { id: TEST_CARD.into(), name: "Test card (no sound)".into(), inputs: 8, outputs: 4, rates: RATES.to_vec(), least: 32, most: 2048, first_input: found.is_empty(), first_output: found.is_empty() });
+     }
+     found
+ }
+ 
++/// How a card came to the computer: from what is the least to what is the best for a microphone.
++#[cfg(any(target_os = "macos", test))]
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
++pub enum Joined {
++    Air,
++    Else, // a screen, another program
++    Inside,
++    Plugged,
++}
++
+ /// The card that a singer would choose, when nobody has chosen one yet: one that was plugged in and both hears and is
+-/// heard, because it has one clock for both. Without such a card it is what the computer uses for itself.
++/// heard, because it has one clock for both. Without such a card it is what the computer uses for itself, but no
++/// microphone in the air: it is late, earphones that speak too sound like a telephone, and an iPhone is somebody's own.
+ #[cfg(any(target_os = "macos", test))]
+-fn prefer(found: &mut [Found], plugged: impl Fn(&str) -> bool) {
+-    let best = found.iter().filter(|card| card.inputs > 0 && card.outputs > 0 && plugged(&card.id)).max_by_key(|card| card.inputs + card.outputs).map(|card| card.id.clone());
+-    if let Some(best) = best {
+-        found.iter_mut().for_each(|card| (card.first_input, card.first_output) = (card.id == best, card.id == best));
++fn prefer(found: &mut [Found], joined: impl Fn(&str) -> Joined) {
++    let ways: Vec<Joined> = found.iter().map(|card| joined(&card.id)).collect();
++    let best = |able: &dyn Fn(usize) -> bool| (0..ways.len()).filter(|at| able(*at)).max_by_key(|at| (ways[*at], found[*at].inputs + found[*at].outputs));
++    let whole = best(&|at| ways[at] == Joined::Plugged && found[at].inputs > 0 && found[at].outputs > 0);
++    let hears = found.iter().position(|card| card.first_input);
++    let hears = hears.filter(|at| ways[*at] != Joined::Air).or_else(|| best(&|at| ways[at] >= Joined::Inside && found[at].inputs > 0));
++    for (at, card) in found.iter_mut().enumerate() {
++        (card.first_input, card.first_output) = (whole.or(hears) == Some(at), whole.map_or(card.first_output, |whole| whole == at));
+     }
+ }
+ 
+@@ -188,12 +205,19 @@ pub struct Wish {
  
  /// An open card. Dropping it closes it.
  pub struct Open {
@@ -81,7 +148,7 @@ index d6e6820..2f30772 100644
  impl Drop for Open {
      fn drop(&mut self) {
          if let Some((closing, thread)) = self.test.take() {
-@@ -242,7 +251,7 @@ pub fn open(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u16
+@@ -242,7 +266,7 @@ pub fn open(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u16
      for stream in &streams {
          stream.play().map_err(code)?;
      }
@@ -90,7 +157,7 @@ index d6e6820..2f30772 100644
  }
  
  /// The card as cpal knows it, how many channels of it are opened, and the kind of samples.
-@@ -321,17 +330,33 @@ fn first(called: &mut bool) {
+@@ -321,17 +345,33 @@ fn first(called: &mut bool) {
      }
  }
  
@@ -127,7 +194,7 @@ index d6e6820..2f30772 100644
  const LONGEST: usize = 8192 * 64;
  
  fn take<T: SizedSample + Send + 'static>(device: &cpal::Device, config: StreamConfig, mut into: TakeIn, faults: Arc<Faults>) -> Result<cpal::Stream, &'static str>
-@@ -352,7 +377,7 @@ where
+@@ -352,7 +392,7 @@ where
                  }
                  into(samples, time);
              },
@@ -136,7 +203,7 @@ index d6e6820..2f30772 100644
              Some(Duration::from_secs(5)),
          )
          .map_err(code)
-@@ -373,7 +398,7 @@ fn give<T: SizedSample + FromSample<f32> + Send + 'static>(device: &cpal::Device
+@@ -373,7 +413,7 @@ fn give<T: SizedSample + FromSample<f32> + Send + 'static>(device: &cpal::Device
                      *value = T::from_sample_(*sample);
                  }
              },
@@ -145,7 +212,7 @@ index d6e6820..2f30772 100644
              Some(Duration::from_secs(5)),
          )
          .map_err(code)
-@@ -447,7 +472,7 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
+@@ -447,7 +487,7 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
              }
          }
      });
@@ -154,8 +221,38 @@ index d6e6820..2f30772 100644
  }
  
  #[cfg(test)]
+@@ -456,15 +496,21 @@ mod tests {
+ 
+     #[test]
+     fn a_card_that_was_plugged_in_and_has_both_sides_comes_first() {
+-        let card = |id: &str, inputs, outputs, first| Found { id: id.into(), name: id.into(), inputs, outputs, rates: vec![48000], least: 32, most: 4096, first_input: first && inputs > 0, first_output: first && outputs > 0 };
+-        let first = |plugged: &[&str]| {
+-            let mut found = vec![card("loudspeaker", 0, 2, true), card("microphone", 1, 0, true), card("interface", 2, 4, false), card("mixer", 18, 20, false)];
+-            prefer(&mut found, |id| plugged.contains(&id));
++        use Joined::*;
++        let first = |cards: &[(&str, Joined, u16, u16, bool)]| {
++            let mut found: Vec<Found> = cards.iter().map(|&(id, _, inputs, outputs, own)| Found { id: id.into(), name: id.into(), inputs, outputs, rates: vec![48000], least: 32, most: 4096, first_input: own && inputs > 0, first_output: own && outputs > 0 }).collect();
++            prefer(&mut found, |id| cards.iter().find(|card| card.0 == id).unwrap().1);
+             [|card: &&Found| card.first_input, |card: &&Found| card.first_output].map(|side| found.iter().filter(side).map(|card| card.id.clone()).collect::<Vec<_>>().join(" "))
+         };
+-        assert_eq!(first(&[]), ["microphone", "loudspeaker"]);
+-        assert_eq!(first(&["microphone"]), ["microphone", "loudspeaker"]);
+-        assert_eq!(first(&["microphone", "interface"]), ["interface", "interface"]);
+-        assert_eq!(first(&["interface", "mixer"]), ["mixer", "mixer"]);
++        let (loudspeaker, microphone) = (("loudspeaker", Inside, 0, 2, true), ("microphone", Inside, 1, 0, true));
++        assert_eq!(first(&[loudspeaker, microphone]), ["microphone", "loudspeaker"]);
++        assert_eq!(first(&[loudspeaker, ("cable", Else, 2, 2, false), microphone]), ["microphone", "loudspeaker"]);
++        assert_eq!(first(&[loudspeaker, microphone, ("interface", Plugged, 2, 4, false)]), ["interface", "interface"]);
++        assert_eq!(first(&[("interface", Plugged, 2, 4, false), ("mixer", Plugged, 18, 20, false), loudspeaker]), ["mixer", "mixer"]);
++        // What macOS chose itself, also when a program made it, but nothing in the air.
++        assert_eq!(first(&[loudspeaker, ("program", Else, 2, 2, true)]), ["program", "loudspeaker program"]);
++        assert_eq!(first(&[loudspeaker, ("iPhone", Air, 1, 0, true)]), ["", "loudspeaker"]);
++        assert_eq!(first(&[("earphones", Air, 1, 2, true), ("microphone", Inside, 1, 0, false)]), ["microphone", "earphones"]);
++        assert_eq!(first(&[loudspeaker, ("iPhone", Air, 1, 0, true), ("USB microphone", Plugged, 1, 0, false), ("microphone", Inside, 2, 0, false)]), ["USB microphone", "loudspeaker"]);
+     }
+ }
 diff --git a/recording-studio/src/engine.rs b/recording-studio/src/engine.rs
-index 95bfedc..5413a06 100644
+index 95bfedc..f5a1a01 100644
 --- a/recording-studio/src/engine.rs
 +++ b/recording-studio/src/engine.rs
 @@ -1227,7 +1227,7 @@ impl Recording {
@@ -176,6 +273,15 @@ index 95bfedc..5413a06 100644
          Ok(())
      }
  
+@@ -1825,7 +1825,7 @@ impl Engine {
+         for which in [false, true] {
+             let chosen: Vec<usize> = (0..reels.len()).filter(|index| own(&reels[*index]) == which).collect();
+             if !chosen.is_empty() {
+-                let (roll, catch) = roll(&reels, chosen, which, rate, rate as usize * 10 * faster.ceil().min(4.0) as usize)?;
++                let (roll, catch) = roll(&reels, chosen, which, rate, faster.ceil().min(4.0) as usize)?;
+                 rolls.push(roll);
+                 catches.push(catch);
+             }
 @@ -1991,14 +1991,17 @@ impl Engine {
              if alive != device.alive.0 || held {
                  device.alive = (alive, Instant::now());
@@ -199,6 +305,29 @@ index 95bfedc..5413a06 100644
          }
          if self.device.is_none() && self.tried.elapsed() > Duration::from_secs(2) && let Some((wish, extra)) = self.wanted.clone() {
              self.tried = Instant::now();
+@@ -2090,8 +2093,10 @@ impl Engine {
+ 
+ const PARTS: [Part; 8] = [Part::Intro, Part::One, Part::Two, Part::Three, Part::Four, Part::Fill, Part::Break, Part::Ending];
+ 
+-/// Makes the files of a recording, and starts the thread that writes them. room: frames that may wait for the disk.
+-fn roll(reels: &[Reel], chosen: Vec<usize>, own: bool, rate: u32, room: usize) -> Result<(Roll, Box<Catch>), &'static str> {
++/// Makes the files of a recording, and starts the thread that writes them. Half a minute of sound may wait in memory for a
++/// disk that stands still, and less, but never under ten seconds, when that is more than a quarter of a gigabyte.
++/// faster: how much faster than time a test card is.
++fn roll(reels: &[Reel], chosen: Vec<usize>, own: bool, rate: u32, faster: usize) -> Result<(Roll, Box<Catch>), &'static str> {
+     let mut inputs: Vec<u16> = chosen.iter().flat_map(|index| reels[*index].inputs.clone()).collect();
+     inputs.sort();
+     inputs.dedup();
+@@ -2101,7 +2106,8 @@ fn roll(reels: &[Reel], chosen: Vec<usize>, own: bool, rate: u32, room: usize) -
+         let writer = Writer::create(&path, reel.inputs.len() as u16, rate).map_err(|error| if error.raw_os_error() == Some(28) { "disk_full" } else { "disk" })?;
+         writers.push((writer, path, reel.inputs.iter().filter_map(|input| inputs.binary_search(input).ok()).collect()));
+     }
+-    let width = inputs.len();
++    let (width, second) = (inputs.len(), rate as usize);
++    let room = (second * 30).min((1 << 26) / width).max(second * 10) * faster;
+     let (ring, consumer) = RingBuffer::new(room * width);
+     let (gaps, gaps_out) = RingBuffer::new(1024);
+     let trouble = Arc::new(AtomicBool::new(false));
 diff --git a/recording-studio/src/midi.rs b/recording-studio/src/midi.rs
 index 38f08a0..27bc4bd 100644
 --- a/recording-studio/src/midi.rs
@@ -273,20 +402,33 @@ index 38f08a0..27bc4bd 100644
          let there = !cfg!(target_os = "linux") || std::path::Path::new("/dev/snd/seq").exists();
          let ins = there.then(|| MidiInput::new(NAME).ok()).flatten();
 diff --git a/recording-studio/src/studio.rs b/recording-studio/src/studio.rs
-index 10e8b41..7252a90 100644
+index 10e8b41..739e7a6 100644
 --- a/recording-studio/src/studio.rs
 +++ b/recording-studio/src/studio.rs
-@@ -921,7 +921,7 @@ impl Studio {
+@@ -849,7 +849,7 @@ impl Studio {
+     fn open_card(&mut self) {
+         if !self.settings.chosen {
+             let output = self.cards.iter().filter(|card| card.outputs > 0).max_by_key(|card| card.first_output);
+-            let input = self.cards.iter().filter(|card| card.inputs > 0).max_by_key(|card| card.first_input);
++            let input = self.cards.iter().find(|card| card.inputs > 0 && card.first_input);
+             for card in [output, input].into_iter().flatten() {
+                 self.settings.buffer = self.settings.buffer.clamp(card.least, card.most.max(card.least));
+             }
+@@ -921,7 +921,11 @@ impl Studio {
              }
              "lost" => {
                  self.card = Value::Null;
 -                self.note("card_lost", Value::Null);
++                if !self.settings.chosen && self.now["playing"] != true {
++                    self.version += 1;
++                    return; // the loudspeaker of a screen goes whenever the screen sleeps, and nobody misses it
++                }
 +                self.note(if said["changed"] == true { "card_changed" } else { "card_lost" }, Value::Null);
              }
              "refused" => {
                  let error = said["error"].as_str().unwrap_or("internal").to_string();
 diff --git a/recording-studio/tests/test_cards.py b/recording-studio/tests/test_cards.py
-index 9030b45..b693c4b 100644
+index 9030b45..3175c69 100644
 --- a/recording-studio/tests/test_cards.py
 +++ b/recording-studio/tests/test_cards.py
 @@ -1,6 +1,6 @@
@@ -348,10 +490,39 @@ index 9030b45..b693c4b 100644
          core.CFDataCreate.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long]
          core.CFPropertyListCreateWithData.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p]
          core.CFDataCreate.restype = core.CFPropertyListCreateWithData.restype = ctypes.c_void_p
-@@ -75,6 +108,42 @@ class Cards(unittest.TestCase):
+@@ -68,13 +101,78 @@ class Cards(unittest.TestCase):
+         later.put_in()
+         client.until(lambda state: there(state) and opened(state), 30, "the card again")
+         client.do("play", **{"from": 0})
+-        client.until(lambda state: state["now"]["position"] > RATE, 20, "music again")
++        client.until(lambda state: state["now"].get("position", 0) > RATE, 20, "music again")
+         client.do("stop")
+         time.sleep(4)
+         version = client.state()["version"]
          time.sleep(4)
          self.assertEqual(client.state()["version"], version, "it rests while no card comes or goes")
  
++    def test_a_loudspeaker_that_goes_with_its_screen_is_not_missed(self):
++        """A screen takes its loudspeaker along when it sleeps. When nobody has chosen a card and nothing plays, the studio
++        goes on with the next one and says nothing."""
++        studio = Studio(18524, faster=1)
++        self.addCleanup(studio.end)
++        client = studio.administrator()
++        inside = next(card["id"] for card in client.whole()["cards"] if card["first_output"])
++        screen = Later(inside.removeprefix("coreaudio:"))
++        self.addCleanup(screen.pull_out)
++        opened = lambda card: lambda state: (state["whole"]["card"] or {}).get("output") == card
++        client.until(opened(inside), 10, "the computer's own card")
++        somebody = Another(inside.removeprefix("coreaudio:"))
++        screen.put_in()
++        somebody.does("Set", 1, b"dOut", 0, None, ctypes.c_uint32(4), ctypes.byref(screen.device))
++        client.until(opened(screen.ID), 20, "the one that the computer uses now")
++        time.sleep(3)
++        screen.pull_out()
++        client.until(opened(inside), 20, "the computer's own card again")
++        time.sleep(3)
++        self.assertEqual([code for code in codes(client) if "card" in code or code == "refused"], [])
++
 +    def test_another_program_changes_the_rate_of_the_card(self):
 +        studio = Studio(18523, faster=1)
 +        self.addCleanup(studio.end)
@@ -385,7 +556,15 @@ index 9030b45..b693c4b 100644
 +        client.until(at(RATE), 10, "the card at the rate of the song again")
 +        self.assertEqual(another.rate(), RATE)
 +        client.do("play", **{"from": 0})
-+        client.until(lambda state: state["now"]["position"] > RATE, 20, "music again")
++        place = client.until(lambda state: state["now"].get("position", 0) > RATE and state["now"]["position"], 20, "music again")
++
++        # Another rate for a moment only: the music goes on, or the studio says what stopped it.
++        known = codes(client).count("card_changed")
++        another.rate(44100)
++        another.rate(RATE)
++        client.until(lambda state: codes(client).count("card_changed") > known or state["now"].get("position", 0) > place + 2 * RATE, 20, "that it goes on")
++        client.until(at(RATE), 10, "the card at the rate of the song")
++        self.assertNotIn("card_lost", codes(client))
 +        client.do("stop")
 +
  
