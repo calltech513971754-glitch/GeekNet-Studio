@@ -140,7 +140,8 @@ def recording_studio(folder, computer, patience):
         # The sound card of a virtual computer is not made for the shortest buffers.
         person.do("card", input=card["input"], output=card["output"], buffer=1024)
         person.until(lambda state: (state["whole"]["card"] or {}).get("buffer") == 1024, 30, "a longer buffer")
-        first = over_ssh(folder, "ps -eLo rtprio,comm | grep cpal").stdout.split()
+        # With sudo, because an ordinary account does not see the processes of others.
+        first = over_ssh(folder, f"echo '{PASSWORD}' | sudo -S -p '' ps -eLo rtprio,comm | grep cpal").stdout.split()
         if first[::2] != ["70", "70"]:
             computer.give_up(f"the sound does not come before other work: {first}")
         song = person.do("create", name="שיר ניסיון", client="", rate=48000, tempo=120, beats=4)["id"]

@@ -1,5 +1,5 @@
 # Only for the owner's own test: one installation disc with GeekNet Studio 0.15.1 and the recording
-# studio. It stays with this run, for people who are signed in to GitHub, and is not released.
+# studio. The disc stays with this run, for people who are signed in to GitHub, and is not released.
 name: Test disc with both studios
 on:
   push:
