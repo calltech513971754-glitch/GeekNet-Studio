@@ -1320,9 +1320,13 @@ class StudioTest(unittest.TestCase):
         local = time.localtime(minute * 60)
         clock, date = time.strftime("%H:%M", local), time.strftime("%Y-%m-%d", local)
         self.addCleanup(setattr, self.studio, "minute", int(time.time() // 60))
+        keep = self.studio._keep_schedule
+        pause = mock.patch.object(self.studio, "_keep_schedule")        # or the studio's own watch would set the minute back
+        pause.start()
+        self.addCleanup(pause.stop)
         def run(now=minute):
             self.studio.minute = now - 1
-            self.studio._keep_schedule(now)
+            keep(now)
         for item in list(self.channel.state["schedule"]):
             self.command("schedule-remove", {"id": item["id"]})
         self.command("preview", {"id": one})
@@ -2147,6 +2151,18 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(found(0, 3 * 24 * 60), [daily])
         self.assertEqual(found(-9 * 24 * 60, 1), [daily, weekly])
         self.assertEqual(schedule.missed([self.once(monday, "live-stop")], monday - 60, monday + 25 * 24 * 60)[0]["action"], "live-stop")
+
+    def test_a_clock_that_is_set_back_does_not_stop_the_schedule(self):
+        with tempfile.TemporaryDirectory() as folder:
+            studio, now, done = Studio(folder), int(time.time() // 60), []
+            studio.state["channels"][0]["schedule"] = [{**self.once(now + 3, "record"), "id": "t1", "date": "", "days": list(range(7))}]
+            with mock.patch.object(studio, "command", lambda name, *_, **__: done.append(name)):
+                for ahead, minutes, times in ((180, range(now, now + 10), 1), (0, (now + 3, now + 2, now + 2, now + 3, now + 4), 1)):      # a small step does not repeat it
+                    done.clear()
+                    studio.minute = now + ahead
+                    for minute in minutes:
+                        studio._keep_schedule(minute)
+                    self.assertEqual(done, ["record"] * times)
 
     def test_every_destination_ends_even_when_one_fails(self):
         with tempfile.TemporaryDirectory() as folder:

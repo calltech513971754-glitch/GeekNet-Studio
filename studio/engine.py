@@ -324,6 +324,8 @@ class Studio:
                     log.warning("the computer is too slow for these video settings")
 
     def _keep_schedule(self, now):
+        if now < self.minute - schedule.LATE_MINUTES:       # the clock was ahead, and was corrected; a small step back just waits
+            self.minute = now - 1
         before, self.minute = self.minute, max(self.minute, now)
         with self.lock:
             due = [(channel, item) for channel in self.channels.values() for item in schedule.due(channel.state["schedule"], before, now)]
