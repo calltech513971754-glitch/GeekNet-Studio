@@ -55,7 +55,7 @@ jobs:
         run: |
           here=$(ipconfig getifaddr en0 || ipconfig getifaddr en1); echo "HERE=$here" >> "$GITHUB_ENV"; echo "this Mac: $here"
           nohup python3 -u -B ../.github/look/prepare.py "$PROGRAM" "$RUNNER_TEMP/look/studio" "$here" > "$RUNNER_TEMP/look/studio.txt" 2>&1 &
-          for _ in $(seq 180); do [ -f "$RUNNER_TEMP/look/studio/ready.json" ] && break; sleep 1; done
+          for _ in $(seq 300); do [ -f "$RUNNER_TEMP/look/studio/ready.json" ] && break; sleep 1; done
           tail -20 "$RUNNER_TEMP/look/studio.txt"
           nohup python3 -u -B ../.github/look/probe.py "$RUNNER_TEMP/look/studio/data/tls.crt" "$RUNNER_TEMP/look/studio/data/tls.key" 8491 "$RUNNER_TEMP/look/studio/ready.json" > "$RUNNER_TEMP/look/probe.txt" 2>&1 &
           for _ in $(seq 100); do grep -q "Device already booted\|Finished" "$RUNNER_TEMP/boot.txt" && break; sleep 5; done; tail -5 "$RUNNER_TEMP/boot.txt"
