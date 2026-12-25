@@ -1,4 +1,4 @@
-# Only for a while: the disc on computers that are not empty.
+# Only for a while: what keeps Safari from standing still after a password was sent.
 name: Again
 on:
   push:
@@ -7,39 +7,17 @@ on:
 permissions:
   contents: read
 jobs:
-  over:
+  mac:
     strategy:
       fail-fast: false
       matrix:
-        what: [earlier, windows]
-        kind: ["", "--bios"]
-        include:
-          - {what: two, kind: ""}
-          - {what: two-before, kind: ""}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+        which: [1, 2, 3]
+    runs-on: macos-26-intel
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: afd0475f0d21408c6279db57940a0d5e51908248
-          path: live
-          persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso qemu-system-x86 qemu-utils ovmf python3-pil ntfs-3g dosfstools fdisk
-      - name: Keep the test studios away from the makers' servers
-        run: grep -oh "https://[a-z0-9.-]*workers\.dev" live/studio/*.py studio/*.py | sort -u | sed "s,https://,0.0.0.0 ," | sudo tee -a /etc/hosts
-      - run: |
-          sudo mkdir -p /mnt/over && sudo chown "$USER" /mnt/over && sudo chmod 666 /dev/kvm && df -h /mnt
-          cd /mnt/over
-          curl -fsSLO https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/download/disc-2026.12.24/geeknet-studio.iso
-          curl -fsSLO https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/download/disc-all-2026.12.25-81/geeknet-all.iso
-          sha256sum ./*.iso
-      - run: python3 -u .github/look/over.py /mnt/over/geeknet-all.iso /mnt/over/${{ matrix.what }} ${{ matrix.what }} /mnt/over/geeknet-studio.iso ${{ matrix.kind }} | grep -v "a PNG in base64"
-        shell: bash
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ !cancelled() }}
-        with:
-          name: over-${{ matrix.what }}${{ matrix.kind }}
-          path: /mnt/over/*/*/*.png
+      - run: sudo mdutil -a -i off || true
+      - run: curl -fsSLO https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/download/mac-2026.12.25-75/GeekNet-Recording-Mac.zip && shasum -a 256 GeekNet-Recording-Mac.zip
+      - run: python3 -u -B .github/look/again.py GeekNet-Recording-Mac.zip "$RUNNER_TEMP/again" out
