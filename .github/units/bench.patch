@@ -23,11 +23,99 @@ index 061c111..e575e0b 100644
  edition = "2024"
  description = "GeekNet Recording Studio: multitrack recording for singers and musicians"
  publish = false
+diff --git a/recording-studio/src/apple.rs b/recording-studio/src/apple.rs
+index b4c82fe..2c616cf 100644
+--- a/recording-studio/src/apple.rs
++++ b/recording-studio/src/apple.rs
+@@ -5,8 +5,10 @@ use crate::card::{Level, Setting};
+ use objc2_core_audio::*;
+ use objc2_core_audio_types::AudioValueTranslation;
+ use objc2_core_foundation::{CFRetained, CFString};
+-use std::ptr::{NonNull, null};
+-use std::sync::mpsc;
++use std::ffi::c_void;
++use std::ptr::{NonNull, null, null_mut};
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++use std::sync::{Once, mpsc};
+ use std::time::Duration;
+ 
+ /// A volume with its decibels, and a switch with what it says while there is sound.
+@@ -110,6 +112,28 @@ fn card(id: &str) -> Result<AudioObjectID, &'static str> {
+     if said == 0 && card != kAudioObjectUnknown { Ok(card) } else { Err("card_gone") }
+ }
+ 
++/// How often a card came or went. macOS tells it by itself, so nobody waits for an answer here.
++pub fn changes() -> u64 {
++    static CHANGES: AtomicU64 = AtomicU64::new(0);
++    static ASKED: Once = Once::new();
++    unsafe extern "C-unwind" fn changed(_: AudioObjectID, _: u32, _: NonNull<AudioObjectPropertyAddress>, _: *mut c_void) -> i32 {
++        CHANGES.fetch_add(1, Relaxed);
++        0
++    }
++    ASKED.call_once(|| {
++        let address = AudioObjectPropertyAddress { mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain };
++        // SAFETY: what macOS calls from then on is there for as long as the program, and only counts.
++        unsafe { AudioObjectAddPropertyListener(kAudioObjectSystemObject as AudioObjectID, NonNull::from(&address), Some(changed), null_mut()) };
++    });
++    CHANGES.load(Relaxed)
++}
++
++/// Whether somebody plugged it in: it is not built in, no screen, no loudspeaker in the air, and not made by a program.
++pub fn plugged(id: &str) -> bool {
++    let kind = card(id).ok().and_then(|card| Spot { card, scope: kAudioObjectPropertyScopeGlobal, plug: kAudioObjectPropertyElementMain }.get(kAudioDevicePropertyTransportType, 0u32));
++    [kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypeThunderbolt, kAudioDeviceTransportTypeFireWire, kAudioDeviceTransportTypePCI].map(Some).contains(&kind)
++}
++
+ /// The service of macOS behind all of this may hang. The studio does not wait for it.
+ fn soon<T: Send + 'static>(job: impl FnOnce() -> Result<T, &'static str> + Send + 'static) -> Result<T, &'static str> {
+     let (sender, answer) = mpsc::channel();
+@@ -178,6 +202,7 @@ mod tests {
+             return;
+         };
+         println!("{before:#?}");
++        assert!(!plugged(CARD) && !plugged("coreaudio:nothing"));
+         // Core Audio may tell for a moment what it was before.
+         let becomes = |name: &str, input: bool, right: &dyn Fn(&Level) -> bool| {
+             let find = || levels(CARD).unwrap().into_iter().find(|level| (level.name.as_str(), level.input) == (name, input)).unwrap_or_else(|| panic!("{name} {input}"));
 diff --git a/recording-studio/src/card.rs b/recording-studio/src/card.rs
-index e7ac11f..7fccefd 100644
+index e7ac11f..d6e6820 100644
 --- a/recording-studio/src/card.rs
 +++ b/recording-studio/src/card.rs
-@@ -382,6 +382,12 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
+@@ -107,15 +107,32 @@ pub const RATES: [u32; 3] = [44100, 48000, 96000];
+ 
+ pub fn list(test: bool) -> Vec<Found> {
+     let mut found = real();
++    #[cfg(target_os = "macos")]
++    prefer(&mut found, crate::apple::plugged);
+     if test {
+         found.push(Found { id: TEST_CARD.into(), name: "Test card (no sound)".into(), inputs: 8, outputs: 4, rates: RATES.to_vec(), least: 32, most: 2048, first_input: found.is_empty(), first_output: found.is_empty() });
+     }
+     found
+ }
+ 
++/// The card that a singer would choose, when nobody has chosen one yet: one that was plugged in and both hears and is
++/// heard, because it has one clock for both. Without such a card it is what the computer uses for itself.
++#[cfg(any(target_os = "macos", test))]
++fn prefer(found: &mut [Found], plugged: impl Fn(&str) -> bool) {
++    let best = found.iter().filter(|card| card.inputs > 0 && card.outputs > 0 && plugged(&card.id)).max_by_key(|card| card.inputs + card.outputs).map(|card| card.id.clone());
++    if let Some(best) = best {
++        found.iter_mut().for_each(|card| (card.first_input, card.first_output) = (card.id == best, card.id == best));
++    }
++}
++
+ /// Changes when a card is plugged in or pulled out, where that can be seen without asking every card.
+ pub fn there() -> String {
+-    if cfg!(target_os = "linux") { std::fs::read_to_string("/proc/asound/pcm").unwrap_or_default() } else { String::new() }
++    #[cfg(target_os = "linux")]
++    return std::fs::read_to_string("/proc/asound/pcm").unwrap_or_default();
++    #[cfg(target_os = "macos")]
++    return crate::apple::changes().to_string();
++    #[cfg(windows)]
++    String::new()
+ }
+ 
+ #[cfg(target_os = "linux")]
+@@ -382,6 +399,12 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
      let (rate, size, closing) = (wish.rate as u64, wish.buffer as usize, Arc::new(AtomicBool::new(false)));
      let stop = closing.clone();
      let thread = std::thread::spawn(move || {
@@ -40,6 +128,29 @@ index e7ac11f..7fccefd 100644
          let (began, base) = (Instant::now(), now());
          let mut air = std::collections::VecDeque::from(vec![[0f32; 2]; (TEST_OUT + TEST_IN) as usize]);
          let outs = outputs as usize;
+@@ -426,3 +449,22 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
+     });
+     Open { _streams: vec![], test: Some((closing, thread)), inputs, outputs }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_card_that_was_plugged_in_and_has_both_sides_comes_first() {
++        let card = |id: &str, inputs, outputs, first| Found { id: id.into(), name: id.into(), inputs, outputs, rates: vec![48000], least: 32, most: 4096, first_input: first && inputs > 0, first_output: first && outputs > 0 };
++        let first = |plugged: &[&str]| {
++            let mut found = vec![card("loudspeaker", 0, 2, true), card("microphone", 1, 0, true), card("interface", 2, 4, false), card("mixer", 18, 20, false)];
++            prefer(&mut found, |id| plugged.contains(&id));
++            [|card: &&Found| card.first_input, |card: &&Found| card.first_output].map(|side| found.iter().filter(side).map(|card| card.id.clone()).collect::<Vec<_>>().join(" "))
++        };
++        assert_eq!(first(&[]), ["microphone", "loudspeaker"]);
++        assert_eq!(first(&["microphone"]), ["microphone", "loudspeaker"]);
++        assert_eq!(first(&["microphone", "interface"]), ["interface", "interface"]);
++        assert_eq!(first(&["interface", "mixer"]), ["mixer", "mixer"]);
++    }
++}
 diff --git a/recording-studio/src/chain.rs b/recording-studio/src/chain.rs
 index 397c1ea..88d16a8 100644
 --- a/recording-studio/src/chain.rs
@@ -72,7 +183,7 @@ index bab4077..a5376ba 100644
      #[cfg(target_os = "linux")]
      crate::linux::come_first(60);
 diff --git a/recording-studio/src/midi.rs b/recording-studio/src/midi.rs
-index 5331b67..933aa9e 100644
+index 5331b67..38f08a0 100644
 --- a/recording-studio/src/midi.rs
 +++ b/recording-studio/src/midi.rs
 @@ -38,14 +38,28 @@ impl Wish {
@@ -145,7 +256,7 @@ index 5331b67..933aa9e 100644
      }
  
      /// Another sound card was opened, and the ticks come from it.
-@@ -95,72 +133,74 @@ impl Wires {
+@@ -95,72 +133,72 @@ impl Wires {
  
      pub fn send(&self, bytes: &[u8]) -> Result<(), &'static str> {
          let mut out = self.out.lock().map_err(|_| "internal")?;
@@ -166,9 +277,7 @@ index 5331b67..933aa9e 100644
 +        let port = |name: Option<String>, id: String| name.map(|name| Port { name: plain(&name), mark: mark(id) });
 +        let list = |ports: Vec<Option<Port>>| -> Vec<Port> { ports.into_iter().flatten().filter(|port| !port.name.starts_with(NAME) && !port.name.starts_with("Midi Through")).collect() };
 +        #[cfg(target_os = "macos")]
-+        if !std::env::var("GEEKNET_BEFORE").is_ok_and(|before| before.contains('n')) {
-+            hear_news();
-+        }
++        hear_news();
          // Without it, asking would only fill the journal of the computer.
          let there = !cfg!(target_os = "linux") || std::path::Path::new("/dev/snd/seq").exists();
          let ins = there.then(|| MidiInput::new(NAME).ok()).flatten();
@@ -248,16 +357,14 @@ index 5331b67..933aa9e 100644
      }
  }
  
-@@ -196,11 +236,13 @@ impl Baton {
+@@ -196,11 +234,11 @@ impl Baton {
  /// Sends the ticks when they are due. The sound card's thread counts them, so they are as even as the music, and the
  /// KORG plays together with what is heard, however long the buffer is.
  fn keep_time(out: Out, on: Arc<AtomicBool>, cards: Receiver<Consumer<Tick>>) {
 -    #[cfg(target_os = "linux")]
 -    crate::linux::come_first(60);
 +    #[cfg(unix)]
-+    if !std::env::var("GEEKNET_BEFORE").is_ok_and(|before| before.contains('c')) {
-+        crate::foreign::come_first(48_000);
-+    }
++    crate::foreign::come_first(48_000);
      let (mut ticks, mut waiting, mut baton, mut ready) = (None::<Consumer<Tick>>, VecDeque::new(), Baton::default(), 0);
      // Gives back whether there is a KORG that hears it.
 -    let send = |bytes: &[u8]| out.lock().is_ok_and(|mut out| out.as_mut().is_some_and(|(_, connection)| connection.send(bytes).is_ok()));
@@ -265,7 +372,7 @@ index 5331b67..933aa9e 100644
      loop {
          let (wanted, card) = (on.load(Relaxed), cards.try_recv().ok());
          let closed = card.is_some() || ticks.as_ref().is_some_and(Consumer::is_abandoned);
-@@ -222,7 +264,9 @@ fn keep_time(out: Out, on: Arc<AtomicBool>, cards: Receiver<Consumer<Tick>>) {
+@@ -222,7 +260,9 @@ fn keep_time(out: Out, on: Arc<AtomicBool>, cards: Receiver<Consumer<Tick>>) {
                  }
              }
          }
@@ -487,6 +594,92 @@ index 39d90ae..c0188ae 100644
              for _ in range(sys.argv[3:].count(check.__name__) if sys.argv[3:] else 1):
                  began = time.monotonic()
                  print(f"{check.__name__}: {check(client, computer)} ({time.monotonic() - began:.0f} seconds)", flush=True)
+diff --git a/recording-studio/tests/test_cards.py b/recording-studio/tests/test_cards.py
+new file mode 100644
+index 0000000..9030b45
+--- /dev/null
++++ b/recording-studio/tests/test_cards.py
+@@ -0,0 +1,80 @@
++"""A sound card at a Mac that comes while the studio runs, goes while it records, and comes again. It is made of software:
++macOS puts the computer's own card into another one, which every program sees. On Linux tests/soundcard.py does this
++with the drivers of the kernel."""
++
++import ctypes
++import plistlib
++import sys
++import time
++import unittest
++
++from test_whole import RATE, Studio, codes
++
++
++class Later:
++    """The card that is plugged in and pulled out."""
++
++    UID = "geeknet.test.later"
++    ID = f"coreaudio:{UID}"
++
++    def __init__(self, inside):
++        self.audio, core = (ctypes.CDLL(f"/System/Library/Frameworks/{name}.framework/{name}") for name in ("CoreAudio", "CoreFoundation"))
++        core.CFDataCreate.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long]
++        core.CFPropertyListCreateWithData.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p]
++        core.CFDataCreate.restype = core.CFPropertyListCreateWithData.restype = ctypes.c_void_p
++        about = plistlib.dumps({"uid": self.UID, "name": "A card that comes later", "private": 0, "subdevices": [{"uid": inside}], "master": inside})
++        self.about = ctypes.c_void_p(core.CFPropertyListCreateWithData(None, core.CFDataCreate(None, about, len(about)), 0, None, None))
++        self.device = ctypes.c_uint32()
++
++    def put_in(self):
++        error = self.audio.AudioHardwareCreateAggregateDevice(self.about, ctypes.byref(self.device))
++        assert not error, f"macOS made no card: {error}"
++
++    def pull_out(self):
++        if self.device.value:
++            self.audio.AudioHardwareDestroyAggregateDevice(self.device)
++        self.device.value = 0
++
++
++@unittest.skipUnless(sys.platform == "darwin", "on Linux tests/soundcard.py does this")
++class Cards(unittest.TestCase):
++    def test_a_card_that_comes_later_and_goes_while_it_records(self):
++        studio = Studio(18522, faster=1)
++        self.addCleanup(studio.end)
++        client = studio.administrator()
++        later = Later(next(card["id"] for card in client.whole()["cards"] if card["first_output"]).removeprefix("coreaudio:"))
++        self.addCleanup(later.pull_out)
++        there = lambda state: later.ID in [card["id"] for card in state["whole"]["cards"]]
++        opened = lambda state: (state["whole"]["card"] or {}).get("output") == later.ID
++        later.put_in()
++        client.until(there, 10, "the card that was plugged in")
++        client.do("card", input=None, output=later.ID, buffer=512)
++        client.until(opened, 10, "the card that was chosen")
++
++        # The studio's own keys are recorded, so that macOS asks nobody for the microphone.
++        client.do("create", name="a card that goes", client="", rate=RATE, tempo=120, beats=4)
++        client.do("add_track", name="keys")
++        client.do("track", track=1, name="keys", inputs=[100, 101], armed=True, monitor=False)
++        client.until(lambda state: opened(state) and state["whole"]["card"]["rate"] == RATE, 10, "the card at the rate of the song")
++        client.do("record", **{"from": 0})
++        place = client.until(lambda state: state["now"].get("recording") and state["now"].get("position", 0) > RATE * 2 and state["now"]["position"], 20, "two seconds")
++        later.pull_out()
++        client.until(lambda state: not state["whole"]["card"] and "card_lost" in codes(client), 20, "the loss of the card")
++        client.until(lambda state: client.project()["tracks"][0]["takes"], 20, "the take")
++        take = client.project()["tracks"][0]["takes"][-1]
++        self.assertGreater(take["at"] + take["length"], place - RATE // 5)
++        client.until(lambda state: not there(state), 20, "a list without it")
++
++        later.put_in()
++        client.until(lambda state: there(state) and opened(state), 30, "the card again")
++        client.do("play", **{"from": 0})
++        client.until(lambda state: state["now"]["position"] > RATE, 20, "music again")
++        client.do("stop")
++        time.sleep(4)
++        version = client.state()["version"]
++        time.sleep(4)
++        self.assertEqual(client.state()["version"], version, "it rests while no card comes or goes")
++
++
++if __name__ == "__main__":
++    unittest.main()
 diff --git a/recording-studio/tests/test_midi.py b/recording-studio/tests/test_midi.py
 new file mode 100644
 index 0000000..343174b
