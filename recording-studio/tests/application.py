@@ -213,18 +213,18 @@ def first(application):
 def answer(yes):
     """Writes down what somebody would have answered to macOS about the microphones. Its question seldom comes onto the
     screen of GitHub's Macs, where the service that draws the pictures of applications hangs. The part of macOS that keeps
-    these answers stops for that, and starts by itself when somebody asks: with a change behind its back it once said no
-    to everything from then on, also to System Events."""
+    these answers, tccd, does not expect that. When it was busy at that moment, it could not open its list any more and
+    said no to everything, also to System Events. So it gets the time to finish, and a new start when that was not enough."""
     columns = "service, client, client_type, auth_value, auth_reason, auth_version, flags"
-    run("killall", "tccd")
+    time.sleep(3)
     done = run("sqlite3", ANSWERS, f"insert or replace into access ({columns}) values ('kTCCServiceMicrophone', '{NAME}', 0, {2 if yes else 0}, 2, 1, 0)")
     assert done.returncode == 0, done.stderr
+    presses = lambda: script('tell application "System Events" to count processes')
     try:
-        until(lambda: script('tell application "System Events" to count processes'), "a Mac that lets this test press", 60)
+        until(presses, "a Mac that lets this test press", 20)
     except AssertionError:
-        print(run("sqlite3", ANSWERS, "select client, auth_value from access where service = 'kTCCServiceAppleEvents'").stdout)
-        print(*run("log", "show", "--last", "2m", "--style", "compact", "--predicate", "process == 'tccd'").stdout.splitlines()[-60:], sep="\n")
-        raise
+        print(run("sudo", "-n", "killall", "-9", "tccd"))
+        until(presses, "a Mac that lets this test press again", 60)
 
 
 def blocked():

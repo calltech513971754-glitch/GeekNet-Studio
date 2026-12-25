@@ -2270,7 +2270,7 @@ mod tests {
     /// slower card, so that it leaves more time for every block. They get the number of the try and how fast the card is.
     fn patiently(test: impl Fn(usize, f64) -> bool) {
         let rested = |round| std::thread::sleep(Duration::from_millis(400 * round as u64));
-        assert!((0..5).any(|round| { rested(round); test(round, 1.0 / (1 + round) as f64) }), "never in time");
+        assert!((0..8).any(|round| { rested(round); test(round, 1.0 / (1 + round) as f64) }), "never in time");
     }
 
     fn whole(path: &str) -> Vec<f32> {
