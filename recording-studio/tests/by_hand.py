@@ -226,6 +226,7 @@ class Hands:
         events(f"keystroke {json.dumps(key)} using {{{', '.join(f'{one.lower()} down' for one in held)}}}")
 
     def size(self, width, height):
+        self.until(lambda: events("count windows") != "0", "a window of Safari", 60)     # the page may be there before it
         beside, above = self.run("() => [outerWidth - innerWidth, outerHeight - innerHeight]")
         events(f"set position of window 1 to {{0, 25}}\nset size of window 1 to {{{width + beside}, {height + above}}}")
         time.sleep(0.5)

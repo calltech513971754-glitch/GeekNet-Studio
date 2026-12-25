@@ -151,8 +151,13 @@ def speaks_midi(client, plugs):
         counted.append(ticks)
         assert 4 * 48 - 2 <= ticks <= 4 * 48 + 48, f"{ticks} ticks in a little more than four seconds"
 
-    # When it is connected while the song plays, it goes on from there.
-    goes_on = lambda heard: [message[0] for message in heard[:3]] == [0xF2, 0xFB, 0xF8] and heard[0][1] >= 8
+    # When it is connected while the song plays, it goes on from there. If no tick was due while it was away, it hears first,
+    # a second time, that it stops.
+    def goes_on(heard):
+        while heard[:1] == [(0xFC,)]:
+            heard = heard[1:]
+        return [message[0] for message in heard[:3]] == [0xF2, 0xFB, 0xF8] and heard[0][1] >= 8
+
     korg.heard.clear()
     client.do("play", **{"from": 0})
     korg.until(lambda heard: heard.count((0xF8,)) > 48, "a beat or two")
@@ -166,7 +171,7 @@ def speaks_midi(client, plugs):
     for _ in range(3):
         plugs.pull_out()
         keyboard, korg = plugs.put_in()
-        korg.until(lambda heard: goes_on([message for message in heard if message != (0xFC,)]), "the place in the song after a loose cable")
+        korg.until(goes_on, "the place in the song after a loose cable")
     client.do("stop")
     client.until(connected, 20, "both are still connected")
     asks(korg)
