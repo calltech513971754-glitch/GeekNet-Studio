@@ -105,10 +105,10 @@ def healthy(port):
         return False
 
 
-def over_ssh(folder, command):
+def over_ssh(folder, command, password=PASSWORD):
     """As a person at another computer. ssh asks a program for the password when it has no terminal."""
     helper = folder / "password"
-    helper.write_text(f"#!/bin/sh\necho '{PASSWORD}'\n")
+    helper.write_text(f"#!/bin/sh\necho '{password}'\n")
     helper.chmod(0o700)
     return subprocess.run(["ssh", "-p", str(SSH_PORT), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10",
                            "-o", "PubkeyAuthentication=no", "studio@127.0.0.1", command], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
@@ -168,10 +168,19 @@ def main():
         time.sleep(10)
     print("over SSH:", answer.stdout.strip().splitlines()[-1], flush=True)
     checks = over_ssh(folder, "journalctl -u geeknet-studio -n 1 -q -o cat | grep -q . && echo log; ls /var/lib/geeknet-studio 2>/dev/null && echo secrets; "
-                              "git -C geeknet-studio rev-parse HEAD > /dev/null && echo ok").stdout.split()
-    if checks != ["log", "ok"]:
+                              "git -C geeknet-studio rev-parse HEAD > /dev/null && echo ok; "
+                              "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' ' | grep -q 'studio ru[n]' && echo processes; "
+                              "loginctl show-user studio > /dev/null && echo login; systemctl is-active geeknet-studio systemd-logind fail2ban").stdout.split()
+    if checks != ["log", "ok", "login", *["active"] * 3]:
         computer.give_up(f"what the person can reach is not right: {checks}")
     computer.show("repair-screen")
+    # Whoever guesses the password is kept out, so this is the last thing that is tried.
+    for _ in range(4):
+        over_ssh(folder, "true", "a-wrong-password")
+    time.sleep(10 * patience)
+    if over_ssh(folder, "true").returncode == 0:
+        computer.give_up("SSH is still open after 12 wrong passwords")
+    print("SSH is closed to an address that guesses passwords", flush=True)
     if "--keep" in sys.argv:
         print("running; monitor:", computer.monitor)
         return

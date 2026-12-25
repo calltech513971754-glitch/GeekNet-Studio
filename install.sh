@@ -29,6 +29,18 @@ done
 install -d -m 700 -o geeknet-studio -g geeknet-studio "$data"
 /usr/bin/python3 -I -B "$here/system/updater.py" place "$here"
 
+# FFmpeg gets camera addresses and stream keys on its command line, where every account on the
+# computer could read them. From the next start on, an account sees only its own processes. The two
+# system services that have to see the others are in a group of their own.
+if ! grep -q '^proc[[:space:]]' /etc/fstab; then
+    getent group geeknet-proc >/dev/null || groupadd --system geeknet-proc
+    for service in systemd-logind polkit; do
+        mkdir -p "/etc/systemd/system/$service.service.d"
+        printf '[Service]\nSupplementaryGroups=geeknet-proc\n' > "/etc/systemd/system/$service.service.d/geeknet-studio.conf"
+    done
+    echo "proc /proc proc defaults,hidepid=2,gid=$(getent group geeknet-proc | cut -d: -f3) 0 0" >> /etc/fstab
+fi
+
 if [ $image = yes ]; then
     geeknet-studio network on
     systemctl enable geeknet-studio.service geeknet-studio-update.path geeknet-studio-first.service

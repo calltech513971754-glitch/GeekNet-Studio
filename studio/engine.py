@@ -67,6 +67,7 @@ class Studio:
         self.system = System()
         self.started = time.time()
         self.finding = threading.Lock()
+        self.coming, self.coming_lock = 0, threading.Lock()     # bytes of uploads that are still on their way
         self.clip = {"making": False, "name": None, "channel": None}
         self.minute = int(time.time() // 60) - 1        # the last one whose schedule was carried out
         self.minute_file = self.store.folder / "schedule-minute"        # the same, for the next start
@@ -523,47 +524,60 @@ class Studio:
         """Every setting is replaced, except users. Files that are already here stay."""
         state, images = backup.unpack(data, password)
         images = {name: clean_image(base64.b64encode(image)) for name, image in images.items()}
-        with self.lock:
-            if any(channel.busy() for channel in self.channels.values()):
-                raise Refused("stop_first")
-            self._require_memory(store.video_settings(state), [channel["delay"]["seconds"] for channel in state["channels"]])
-            here = {item["id"]: (item, channel["id"]) for channel in self.state["channels"] for item in channel["library"]}
-            for channel in state["channels"]:
-                channel["library"] = [item for item in channel["library"] if item["id"] in here and here[item["id"]][0]["bytes"] == item["bytes"]]
-                for item in channel["library"]:
-                    del here[item["id"]]
-            for item, owner in here.values():
-                next((channel for channel in state["channels"] if channel["id"] == owner), state["channels"][0])["library"].append(item)
-            for channel in state["channels"]:
-                if channel["player"]["file"] not in [item["id"] for item in channel["library"]]:
-                    channel["player"].update(on=False, file=None)
-            state["next_number"] = max(state["next_number"], self.state["next_number"], *(int(number) for number in re.findall(r'"id": "[a-z](\d+)"', json.dumps(state))), 0) + 1
-            if state["video"]["encoder"] == "h264_nvenc" and not self.nvenc:
-                state["video"]["encoder"] = "libx264"
-            self.captions.stop(self.captions.owner)
-            self._stop_media()
-            for channel in self.channels.values():
-                channel.stop_media()
-            for path in self.store.images.iterdir():
-                path.unlink()
-            for name, image in images.items():
-                store.write_private_bytes(self.store.images / name, image)
-            before = dict(self.state["alerts"])
+        coming = self.store.write_images(images)        # before anything stops
+        try:
+            with self.lock:
+                self._replace_settings(state, images, coming)
+                self.activity.add(user, "restore", "", (), address)
+        finally:
+            shutil.rmtree(coming, ignore_errors=True)
+        with self.changed:
+            self.changed.notify_all()
+
+    def _replace_settings(self, state, images, folder):
+        if any(channel.busy() for channel in self.channels.values()):
+            raise Refused("stop_first")
+        self._require_memory(store.video_settings(state), [channel["delay"]["seconds"] for channel in state["channels"]])
+        here = {item["id"]: (item, channel["id"]) for channel in self.state["channels"] for item in channel["library"]}
+        for channel in state["channels"]:
+            channel["library"] = [item for item in channel["library"] if item["id"] in here and here[item["id"]][0]["bytes"] == item["bytes"]]
+            for item in channel["library"]:
+                del here[item["id"]]
+        for item, owner in here.values():
+            next((channel for channel in state["channels"] if channel["id"] == owner), state["channels"][0])["library"].append(item)
+        for channel in state["channels"]:
+            if channel["player"]["file"] not in [item["id"] for item in channel["library"]]:
+                channel["player"].update(on=False, file=None)
+            for kind in ("logo", "background", "green"):
+                if f"{kind}-{channel['id']}.png" not in images:
+                    channel[kind]["version"] = 0
+                    channel[kind].update({"on": False} if kind == "logo" else {})
+        state["next_number"] = max(state["next_number"], self.state["next_number"], *(int(number) for number in re.findall(r'"id": "[a-z](\d+)"', json.dumps(state))), 0) + 1
+        if state["video"]["encoder"] == "h264_nvenc" and not self.nvenc:
+            state["video"]["encoder"] = "libx264"
+        before = copy.deepcopy(self.state)
+        self.captions.stop(self.captions.owner)
+        self._stop_media()
+        for channel in self.channels.values():
+            channel.stop_media()
+        try:
             self.state.clear()
             self.state.update(state)
-            for channel in self.state["channels"]:
-                for kind in ("logo", "background", "green"):
-                    if f"{kind}-{channel['id']}.png" not in images:
-                        channel[kind]["version"] = 0
-                        channel[kind].update({"on": False} if kind == "logo" else {})
+            self.store.exchange_images(folder)
+            try:
+                self.store.save()
+            except BaseException:
+                self.store.exchange_images(folder)
+                raise
+        except BaseException:       # such as a full disk: the studio goes on with what it had
+            self.state.clear()
+            self.state.update(before)
+            raise
+        finally:
             self.channels = {channel["id"]: Channel(self, channel) for channel in self.state["channels"]}
             self.images, self.outages = {}, {}
             self._start_media()
-            self.alerts.changed(before)
-            self.store.save()
-            self.activity.add(user, "restore", "", (), address)
-        with self.changed:
-            self.changed.notify_all()
+        self.alerts.changed(before["alerts"])
 
     def find_cameras(self):
         if not self.finding.acquire(blocking=False):
@@ -615,6 +629,9 @@ class Studio:
             raise Refused("not_found")
         if not store.allowed(role, "operator" if name in self.OPERATOR_COMMANDS else "admin"):
             raise Refused("not_allowed")
+        if name in self.IMAGE_COMMANDS and request.get("image") is not None:
+            # Up to a second or two of work, so before the lock, or every picture on air waits for it.
+            request = {**request, "image": clean_image(request["image"])}
         with self.lock:
             channel = None
             if name not in self.SHARED_COMMANDS:
@@ -637,6 +654,7 @@ class Studio:
 
     # What the activity log says about each command.
 
+    IMAGE_COMMANDS = ("logo", "background", "green-image")
     UNSEEN_FIELDS = ("password", "key", "logo", "background", "alert_address")       # reported only as replaced
     MERGED_COMMANDS = ("audio", "master", "transition", "rotation", "overlays", "green", "slide")
     SWITCHES = {"hide": ("show", "hide"), "record": ("record-stop", "record-start")}
@@ -930,7 +948,7 @@ class Studio:
                 path.unlink(missing_ok=True)
                 logo = {"on": False, "version": 0}
             else:
-                store.write_private_bytes(path, clean_image(request["image"]))
+                store.write_private_bytes(path, request["image"])
                 logo = {"on": True, "version": self.store.new_id("")[1]}
         elif logo["version"]:
             logo["on"] = flag(request.get("on"))
@@ -950,7 +968,7 @@ class Studio:
             if channel.state["preview"] == PLAYER and not channel.has_files():
                 channel.state["preview"] = None
         else:
-            store.write_private_bytes(path, clean_image(request["image"]))
+            store.write_private_bytes(path, request["image"])
             channel.state["background"] = {"version": self.store.new_id("")[1]}
         channel.load_images()
 
@@ -999,8 +1017,18 @@ class Studio:
             channel.state["preview"] = None
         (self.store.library / item["id"]).unlink(missing_ok=True)
 
-    def room_for(self, size):
-        return self._free_bytes() - size >= MIN_FREE_BYTES
+    def expect(self, size):
+        """Whether an upload of so many bytes fits, together with those that are still on their way."""
+        with self.coming_lock:
+            if self._free_bytes() - self.coming - size < MIN_FREE_BYTES:
+                return False
+            self.coming += size
+            return True
+
+    def arrived(self, size):
+        """So many of the expected bytes are on the disk, or will not come."""
+        with self.coming_lock:
+            self.coming -= size
 
     def add_file(self, channel, path, name, user="", address=""):
         """Take a finished upload, or a second name of a recording, into the channel's library.
@@ -1053,7 +1081,9 @@ class Studio:
             channel.behind.change()
 
     def _set_green_image(self, channel, request):
-        store.write_private_bytes(channel.image_path("green"), clean_image(request.get("image")))
+        if request.get("image") is None:
+            raise Refused("bad_image")
+        store.write_private_bytes(channel.image_path("green"), request["image"])
         channel.state["green"].update(version=self.store.new_id("")[1], behind="image")
         channel.behind.change()
         channel.load_images()
@@ -1373,7 +1403,7 @@ def clean_image(encoded):
             if max(image.size) > MAX_LOGO_SIDE:
                 raise Refused("bad_image")
             output = io.BytesIO()
-            Image.frombytes("RGBA", image.size, image.convert("RGBA").tobytes()).save(output, "PNG")
+            Image.frombytes("RGBA", image.size, image.convert("RGBA").tobytes()).save(output, "PNG", compress_level=1)
     except (OSError, ValueError, TypeError, SyntaxError, Image.DecompressionBombError, binascii.Error):
         raise Refused("bad_image") from None
     return output.getvalue()

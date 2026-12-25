@@ -53,9 +53,11 @@ def newer(version, than):
         return False
 
 
-def masked(line, names=()):
+def masked(line, names=(), people=()):
     """A log line without names, addresses or long numbers."""
     line = redactor.clean(line)
+    for name in people:         # whole words only: a user may be called "a"
+        line = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "<user>", line)
     for identifier, name in names:
         line = line.replace(name, identifier)
     line = re.sub(r"[a-z]+://\S+", "<address>", line, flags=re.I)
@@ -95,6 +97,7 @@ class Support:
             saved = {}
         self.state = {"number": new_number(), "automatic_reports": True, "automatic_updates": True, "interrupt": False, "trial": False, "office": True, "found": None,
                       "reports": [], "times": [], "seen": {}, **(saved if isinstance(saved, dict) else {})}
+        self.people = list              # the names of the users, when there is a server
         self.available = None           # a newer version that can be installed
         self.update_error = None
         self.checked = 0.0
@@ -153,6 +156,7 @@ class Support:
                 "recording": sum(bool(channel.recorder) for channel in studio.channels.values()),
                 "picture": f"{studio.video['height']}p{studio.video['fps']} {studio.video['encoder']}"}
         named.sort(key=lambda pair: -len(pair[1]))
+        people = sorted(self.people(), key=len, reverse=True)
         try:
             memory = {line.split(":")[0]: int(line.split()[1]) // 1024 for line in Path("/proc/meminfo").read_text().splitlines()[:3]}
         except (OSError, ValueError, IndexError):
@@ -162,7 +166,7 @@ class Support:
                 "load": round(os.getloadavg()[0], 1), "memoryMB": memory.get("MemTotal"), "freeMB": memory.get("MemAvailable"),
                 "diskFreeGB": shutil.disk_usage(self.folder).free // 10 ** 9,
                 "uptimeMin": round((time.time() - self.started) / 60), "lang": str(language)[:5], "browser": str(browser)[:200],
-                **facts, "log": [f"{time.strftime('%d.%m %H:%M:%S', time.localtime(when))} {level} {masked(line, named)}"
+                **facts, "log": [f"{time.strftime('%d.%m %H:%M:%S', time.localtime(when))} {level} {masked(line, named, people)}"
                                  for when, level, line in self.faults.lines]}
 
     @staticmethod

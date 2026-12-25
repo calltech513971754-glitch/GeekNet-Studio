@@ -1684,6 +1684,7 @@ function systemPage() {
         line(t("system_disk"), gigabytes(found.disk.free), full < 5 && t("system_full"), t("system_disk_help", howLong(full * 3600))),
         line(t("system_sent"), megabits(found.sent), found.live > 0 && found.sent < found.needed * 0.7 && t("system_upload"), found.live ? t("system_needed", megabits(found.needed)) : t("system_not_live")),
         line(t("system_received"), megabits(found.received), null),
+        found.video_fixes !== null && line(t("system_fixes"), "", !found.video_fixes && t("system_fixes_missing"), found.video_fixes ? null : t("system_fixes_help")),
         line(t("system_up"), howLong(found.up), null, t("system_studio_up", howLong(found.studio_up)))),
       ...(found.destinations.length ? [heading(t("destinations")), h("ul", { className: "list" }, found.destinations.map((item) => h("li", {}, avatar("outputs"),
         h("div", { className: "what" }, h("bdi", {}, item.name), item.channel && h("div", { className: "muted" }, h("bdi", {}, item.channel))),

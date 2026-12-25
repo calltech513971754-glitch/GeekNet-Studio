@@ -153,6 +153,7 @@ class Server(ThreadingHTTPServer):
         super().__init__(address, Handler)
         self.studio = studio
         self.sessions = Sessions(users)
+        studio.support.people = lambda: [user["name"] for user in users.list()]
         self.connections = collections.Counter()
         self.connections_lock = threading.Lock()
         self.opened = {}            # (user, recording, action): when it was last reported
@@ -453,12 +454,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.refuse(403, "not_allowed")
         if not length.isdigit() or not 0 < int(length) <= MAX_FILE_BYTES:
             return self.refuse(413, "too_large")
-        if not studio.room_for(int(length)):
+        left = int(length)
+        if not studio.expect(left):
             return self.refuse(400, "library_full")
         path = None
         try:
             descriptor, path = tempfile.mkstemp(prefix="upload-", dir=studio.store.library)
-            path, left = Path(path), int(length)
+            path = Path(path)
             with open(descriptor, "wb") as handle:
                 while left > 0:
                     data = self.rfile.read(min(left, 1 << 20))
@@ -466,7 +468,10 @@ class Handler(BaseHTTPRequestHandler):
                         self.close_connection = True
                         return None
                     handle.write(data)
+                    studio.arrived(len(data))
                     left -= len(data)
+                    if studio.disk_is_full():       # filled by something else, and recordings come first
+                        return self.refuse(400, "library_full")
             user = self.server.sessions.user(self.token())      # a long upload may outlast the permission
             if not user or not allowed(user.role, "operator") or studio.channel_for(user.channels, channel.id) is not channel:
                 return self.refuse(403, "not_allowed")
@@ -478,6 +483,7 @@ class Handler(BaseHTTPRequestHandler):
             log.error("an upload failed: %s", error)
             return self.refuse(500, "internal")
         finally:
+            studio.arrived(left)
             if path:
                 Path(path).unlink(missing_ok=True)
 
@@ -494,7 +500,11 @@ class Handler(BaseHTTPRequestHandler):
             data = base64.b64decode(request.get("file"), validate=True)
         except (TypeError, ValueError):
             raise Refused("not_a_backup") from None
-        studio.restore(data, request.get("password"), user.name, address)
+        try:
+            studio.restore(data, request.get("password"), user.name, address)
+        except OSError as error:
+            log.error("the backup was not restored: %s", error)
+            raise Refused("restore_failed") from None
         return self.reply(200, {})
 
     def recording_to_library(self, user, request):

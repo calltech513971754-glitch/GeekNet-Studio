@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import struct
 import tempfile
 import threading
@@ -200,11 +201,15 @@ def write_private(path, data):
 
 def write_private_bytes(path, data):
     descriptor, temporary = tempfile.mkstemp(dir=path.parent)       # created with mode 600
-    with os.fdopen(descriptor, "wb") as handle:
-        handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, path)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except BaseException:       # on a full disk, half a file only takes more room
+        os.unlink(temporary)
+        raise
 
 
 def read_json(path, default):
@@ -220,7 +225,12 @@ class Store:
         self.recordings = self.folder / "recordings"
         self.recordings.mkdir(parents=True, exist_ok=True)
         self.images = self.folder / "images"            # logos and backgrounds
+        self.images_aside = self.folder / "images-aside"
+        if self.images_aside.exists() and not self.images.exists():     # the power went in the middle of an exchange
+            self.images_aside.rename(self.images)
         self.images.mkdir(exist_ok=True)
+        for left in self.folder.glob("images-*"):
+            shutil.rmtree(left, ignore_errors=True)
         self.library = self.folder / "library"
         self.library.mkdir(exist_ok=True)
         for unfinished in self.library.glob("upload-*"):
@@ -237,6 +247,23 @@ class Store:
             log.error("the settings file is damaged (%s); it was kept as %s", error, kept.name)
             self.state = copy.deepcopy(DEFAULTS)
             self.state["channels"].append(new_channel(FIRST_CHANNEL, "ראשי"))
+
+    def write_images(self, images):
+        """name -> PNG, into a folder of their own, which exchange_images() puts to use."""
+        folder = Path(tempfile.mkdtemp(prefix="images-", dir=self.folder))
+        try:
+            for name, image in images.items():
+                write_private_bytes(folder / name, image)
+        except BaseException:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        return folder
+
+    def exchange_images(self, folder):
+        """The images in use and those in the folder change places. It needs no room on the disk."""
+        self.images.rename(self.images_aside)
+        folder.rename(self.images)
+        self.images_aside.rename(folder)
 
     def _load(self):
         self.state = copy.deepcopy(DEFAULTS)

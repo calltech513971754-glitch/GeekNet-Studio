@@ -49,6 +49,7 @@
   --bar: rgb(var(--bar-rgb) / .92); --bar-ink: var(--text2);
   --surface: rgb(var(--surface-rgb) / var(--surface-part)); --solid: rgb(var(--surface-rgb));
   --hairline: color-mix(in srgb, var(--text) 11%, transparent); --border: color-mix(in srgb, var(--text) 19%, transparent);
+  --edge: color-mix(in srgb, var(--text) 52%, transparent);       /* around a field: at least 3 to 1 against what is behind it */
   --hover: color-mix(in srgb, var(--text) 7%, transparent); --selected: color-mix(in srgb, var(--text) 11%, transparent);
   --control: color-mix(in srgb, var(--text) 4%, transparent); --field: rgb(var(--input-rgb));
   --ink: var(--text); --muted: color-mix(in srgb, var(--text) var(--muted-part), rgb(var(--surface-rgb)));
@@ -92,7 +93,7 @@ button.hide-picture[aria-pressed=true], button.hide-picture[aria-pressed=true]:h
 :is([data-theme=clean], [data-theme=light]) button.hide-picture[aria-pressed=true] { color: #ffffff; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 input:not([type=checkbox], [type=radio], [type=range]), select { width: 100%; min-height: 38px; padding: 8px 13px; background: var(--field); font-size: 13.5px;
-  border: 1px solid var(--border); border-radius: 8px; }
+  border: 1px solid var(--edge); border-radius: 8px; }
 input:not([type=checkbox], [type=radio], [type=range]):focus, select:focus { outline: none; border-color: var(--line); box-shadow: 0 0 0 3px color-mix(in srgb, var(--line) 20%, transparent); }
 input::placeholder { color: var(--muted); opacity: 1; }
 /* An empty box with dir=auto counts as left to right, which turns a Hebrew example around. */
@@ -155,7 +156,7 @@ html { scroll-padding-bottom: 96px; }
 main.production { display: grid; grid-template-columns: 320px minmax(0, 1fr); grid-template-rows: auto 1fr; align-items: start; min-height: 100vh; }
 .side-panel { grid-row: 1 / span 2; position: sticky; top: 8px; height: calc(100vh - 100px); margin: 8px 8px 8px 6px; display: flex; flex-direction: column; overflow: hidden;
   background: var(--wa-panel); border: 1px solid rgb(var(--rim-rgb) / .22); border-radius: 14px; box-shadow: var(--panel-shadow); }
-.side-panel input { background: var(--wa-header); border-color: transparent; }
+.side-panel input { background: var(--wa-header); }
 .side-panel > * { flex: none; padding: 10px 12px; border-bottom: 1px solid var(--wa-div); }
 .side-panel .filters { display: flex; justify-content: space-around; padding-block: 8px; }
 .filters button { position: relative; width: 36px; min-height: 36px; padding: 0; border: 0; border-radius: 50%; background: none; }
@@ -198,7 +199,7 @@ button.tile:focus-visible { outline-offset: -2px; }
 .channels button { min-height: 32px; max-width: 220px; border-radius: 16px; background: none; }
 .channels button .lamp, .channels button bdi { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .channels button[aria-pressed=true], .channels button[aria-pressed=true]:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-textarea { width: 100%; padding: 8px 10px; font: inherit; color: var(--ink); background: var(--field); border: 1px solid var(--border); border-radius: 8px; resize: vertical; }
+textarea { width: 100%; padding: 8px 10px; font: inherit; color: var(--ink); background: var(--field); border: 1px solid var(--edge); border-radius: 8px; resize: vertical; }
 textarea::placeholder { color: var(--muted); opacity: 1; }
 textarea:focus { outline: none; border-color: var(--line); box-shadow: 0 0 0 3px color-mix(in srgb, var(--line) 20%, transparent); }
 .files { display: grid; gap: 10px; }
