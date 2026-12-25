@@ -34,7 +34,8 @@ jobs:
       - run: cargo build --locked
       - name: The engine
         if: ${{ !cancelled() }}
-        run: cargo test --locked -- au:: apple:: --nocapture --test-threads=1
+        run: |
+          cargo test --locked -- au:: apple:: --nocapture --test-threads=1
       - name: The whole program
         if: ${{ !cancelled() }}
         run: PROGRAM="$PWD/target/debug/geeknet-recording" python3 -u -B -m unittest discover -v -s tests -k AudioUnits -k Volumes -k Trouble
