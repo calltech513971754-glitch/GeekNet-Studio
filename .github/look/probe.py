@@ -47,6 +47,13 @@ document.getElementById("start").onclick = () => {
 </script>"""
 
 
+LIGHT = """<script>(async () => {
+  let said = "secure " + isSecureContext + ", known " + ("wakeLock" in navigator);
+  try { const lock = await navigator.wakeLock.request("screen"); said += ", the screen stays on: " + !lock.released; } catch (error) { said += ", " + error.name + " " + error.message; }
+  fetch("/found", { method: "POST", body: JSON.stringify({ light: said }) });
+})();</script>"""
+
+
 def tone():
     out = io.BytesIO()
     with wave.open(out, "wb") as file:
@@ -82,7 +89,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/studio":
             self.say("studio")
             place = f"https://{self.headers['Host'].split(':')[0]}:8490/"
-            self.answer(f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Door</title><body style="margin: 4rem"><a href="{place}" style="font: 30px sans-serif">Open the studio</a>'.encode(),
+            self.answer(f'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Door</title><body style="margin: 4rem"><a href="{place}" style="font: 30px sans-serif">Open the studio</a>{LIGHT}'.encode(),
                         Set_Cookie=f"{COOKIE}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200; Secure")
         elif path == "/live":
             self.say("asked for the socket")

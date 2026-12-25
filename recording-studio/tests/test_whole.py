@@ -25,6 +25,7 @@ import unittest
 import wave
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 from client import Client, Live, Refused, one_time_code
@@ -829,6 +830,35 @@ class Strangers(unittest.TestCase):
                 line.say({"holds": True})
                 self.assertGreater(self.client.state()["now"]["mix"][0], 0.02)
             self.client.until(lambda state: state["now"]["mix"][0] < 0.001, 5, "silence")
+
+    def test_a_line_that_nobody_empties_keeps_no_key(self):
+        """A tablet that lost its network takes nothing any more either, and in a big song the line to it is full at once."""
+        def narrow(address, timeout=None, source=None):
+            line = socket.socket()
+            line.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
+            line.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 512)
+            line.settimeout(timeout)
+            line.connect(address)
+            return line
+
+        self.client.do("create", name="גדול", client="", rate=RATE, tempo=120, beats=4)
+        for number in range(40):
+            self.client.do("add_track", name=f"קול {number + 1}")
+        self.client.do("keys", keys={**self.client.whole()["keys"], "sound": 9})
+        self.client.do("play", **{"from": 0})
+        try:
+            for kind in ("live", "other"):
+                with mock.patch("socket.create_connection", narrow):
+                    line = getattr(self.client, kind)()
+                if kind == "other":
+                    time.sleep(3)       # what is played comes another way there, so it can come late
+                line.say({"play": "on", "key": 72, "strength": 1})
+                self.client.until(lambda state: state["now"]["mix"][0] > 0.02, 3, "a sound")
+                self.client.until(lambda state: state["now"]["mix"][0] < 0.001, 5, f"silence ({kind})")
+                line.close()
+        finally:
+            self.client.do("stop")
+            self.client.do("open", id=self.song)
 
     def test_a_line_belongs_to_one_session(self):
         line = self.client.other()

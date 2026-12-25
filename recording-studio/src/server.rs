@@ -487,10 +487,30 @@ const OFTEN: Duration = Duration::from_millis(40);
 const HELD: Duration = Duration::from_millis(2500);
 
 impl Page {
-    fn new(app: Arc<App>, way: Way, headers: &HeaderMap) -> Result<Page, Failed> {
+    fn new(app: Arc<App>, way: Way, headers: &HeaderMap) -> Result<Arc<Mutex<Page>>, Failed> {
         let user = signed_in(&app, headers, Role::Preview)?;
         let token = token(headers).unwrap_or_default().to_string();
-        Ok(Page { app, way, token, user, count: 0, last: String::new(), holds: vec![], held: Instant::now(), talks: None })
+        let page = Arc::new(Mutex::new(Page { app, way, token, user, count: 0, last: String::new(), holds: vec![], held: Instant::now(), talks: None }));
+        // Apart from the line, which stands still as soon as nobody takes at its other end what is sent there.
+        let watched = Arc::downgrade(&page);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(HELD / 10).await;
+                let Some(page) = watched.upgrade() else { return };
+                open(&page).forget();
+            }
+        });
+        Ok(page)
+    }
+
+    /// Lets go of what the page has not spoken of for too long.
+    fn forget(&mut self) {
+        if self.talks.is_some_and(|said| said.elapsed() > HELD) {
+            self.talk(false);
+        }
+        if self.held.elapsed() > HELD {
+            self.let_go();
+        }
     }
 
     /// What is new since the last time. Err: nobody may listen here any more.
@@ -499,12 +519,6 @@ impl Page {
             return Err(()); // the studio was closed to the network meanwhile
         }
         self.count += 1;
-        if self.talks.is_some_and(|said| said.elapsed() > HELD) {
-            self.talk(false);
-        }
-        if self.held.elapsed() > HELD {
-            self.let_go();
-        }
         if self.count % 50 == 0 {
             // The session may have ended, or the person may do less than before.
             self.user = self.app.users.user(&self.token).ok_or(())?;
@@ -564,18 +578,18 @@ async fn live(State(app): State<Arc<App>>, Extension(way): Extension<Way>, heade
     Ok(upgrade.max_message_size(4096).on_upgrade(move |socket| converse(page, socket)))
 }
 
-async fn converse(mut page: Page, mut socket: WebSocket) {
+async fn converse(page: Arc<Mutex<Page>>, mut socket: WebSocket) {
     let mut clock = ticks();
     loop {
         tokio::select! {
             _ = clock.tick() => {
-                let Ok(now) = page.hears() else { return };
+                let Ok(now) = open(&page).hears() else { return };
                 if let Some(now) = now && socket.send(Message::Text(now.into())).await.is_err() {
                     return;
                 }
             }
             said = socket.recv() => match said {
-                Some(Ok(Message::Text(text))) => serde_json::from_str(&text).into_iter().for_each(|said| page.says(said)),
+                Some(Ok(Message::Text(text))) => serde_json::from_str(&text).into_iter().for_each(|said| open(&page).says(said)),
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
                 Some(Ok(_)) => {}
             }
@@ -586,7 +600,7 @@ async fn converse(mut page: Page, mut socket: WebSocket) {
 /// The same line for a browser that refuses the socket, as some of those of an iPad do as long as the certificate is
 /// home-made: what the page hears is an answer that never ends, and what it says comes in requests of its own.
 async fn hear(State(app): State<Arc<App>>, Extension(way): Extension<Way>, headers: HeaderMap) -> Reply {
-    let (page, number) = (Arc::new(Mutex::new(Page::new(app.clone(), way, &headers)?)), disk::random(16));
+    let (page, number) = (Page::new(app.clone(), way, &headers)?, disk::random(16));
     let mut pages = open(&app.pages);
     pages.retain(|_, page| page.strong_count() > 0);
     pages.insert(number.clone(), Arc::downgrade(&page));
@@ -612,12 +626,13 @@ struct Line {
 
 /// What was said there, in its order.
 async fn say(State(app): State<Arc<App>>, headers: HeaderMap, Query(line): Query<Line>, body: Bytes) -> Reply {
-    signed_in(&app, &headers, Role::Preview)?;
+    let user = signed_in(&app, &headers, Role::Preview)?;
     let page = open(&app.pages).get(&line.page).and_then(std::sync::Weak::upgrade).ok_or(wrong("not_found"))?;
     let mut page = open(&page);
     if token(&headers) != Some(&page.token) {
         return Err(wrong("not_found")); // the page of somebody else
     }
+    page.user = user;
     read::<Vec<Said>>(&body)?.into_iter().for_each(|said| page.says(said));
     reply(json!({}))
 }

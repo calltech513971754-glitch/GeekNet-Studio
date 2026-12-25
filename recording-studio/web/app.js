@@ -362,6 +362,7 @@ function listen() {
     }
     const flags = JSON.stringify([recording, now.playing, now.card, now.loading, now.band?.playing, now.band?.part]);
     if (flags !== shown) { shown = flags; refresh(); }
+    stayOn(recording || now.playing || now.band?.playing);
     followers = followers.filter((follower) => follower.element.isConnected);
     for (const follower of followers) follower.move();
   }, () => { open = true; if (lost) { lost = false; refresh(); } }, over);
@@ -376,6 +377,7 @@ function listen() {
     if (!open && !straight) return listen(); // the browser may allow only the other one
     lost = true;
     now = { card: false };
+    stayOn(false);
     refresh();
     setTimeout(retry, 1000);
   }
@@ -383,6 +385,21 @@ function listen() {
 async function retry() {
   if (!me || live) return;
   try { me = await ask("me"); await load(); refresh(); listen(); } catch { if (me) setTimeout(retry, 2000); }
+}
+let light = null;
+/** The screen of a tablet does not go out in the middle of a song. A browser that cannot do that does as it always does. */
+function stayOn(on) {
+  if (on && !light && !document.hidden) {
+    const asked = light = { release() {} };
+    navigator.wakeLock?.request("screen").then((lock) => {
+      if (light !== asked) return lock.release();
+      light = lock;
+      lock.addEventListener("release", () => { if (light === lock) light = null; }); // the page was covered
+    }, () => {}); // as when the battery is low. The next song asks again
+  } else if (!on && light) {
+    light.release();
+    light = null;
+  }
 }
 /** What a hand plays goes straight to the engine. */
 const touch = (what) => live?.say(what);

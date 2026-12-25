@@ -195,7 +195,7 @@ struct Inside {
     words: &'static Words,
     rtl: bool,
     face: OnceCell<Face>,
-    shown: RefCell<Option<Door>>,
+    shown: RefCell<Option<(Door, Option<String>)>>,
     looks: Cell<u32>,
     hears: Cell<Option<Option<bool>>>, // as it was told last
 }
@@ -380,15 +380,17 @@ impl Host {
     fn refresh(&self) {
         let inside = self.ivars();
         let (Some(face), Some(door)) = (inside.face.get(), inside.front.door()) else { return };
-        if inside.shown.borrow().as_ref() == Some(&door) {
+        // A Mac that is carried to another network has another address there.
+        let far = door.network.then(address).flatten().map(|address| format!("https://{address}:{}", door.port));
+        let now = Some((door.clone(), far.clone()));
+        if *inside.shown.borrow() == now {
             return;
         }
-        let before = inside.shown.replace(Some(door.clone()));
+        let before = inside.shown.replace(now);
         let set = |label: &NSTextField, text: Option<String>| {
             label.setHidden(text.is_none());
             label.setStringValue(&NSString::from_str(&text.unwrap_or_default()));
         };
-        let far = door.network.then(address).flatten().map(|address| format!("https://{address}:{}", door.port));
         set(&face.state, Some(inside.words.runs.into()));
         set(&face.address, Some(door.here()));
         set(&face.code, door.code());

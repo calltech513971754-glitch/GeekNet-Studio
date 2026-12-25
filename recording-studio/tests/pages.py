@@ -66,13 +66,15 @@ WATCH = """() => {
   addEventListener("unhandledrejection", (event) => window.faults.push(String(event.reason?.stack ?? event.reason)));
   const play = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function () { window.heard = this; return play.call(this); };
+  const request = navigator.wakeLock?.request.bind(navigator.wakeLock);
+  if (request) navigator.wakeLock.request = async (kind) => window.light = await request(kind);
 }"""
 
 
 class Browser:
     def __init__(self, name, folder):
         command, port, options = DRIVERS[name]
-        self.folder, self.count, self.place = folder, 0, f"http://127.0.0.1:{port}"
+        self.name, self.folder, self.count, self.place = name, folder, 0, f"http://127.0.0.1:{port}"
         self.output = open(folder / "driver.txt", "wb")     # noqa: SIM115, it lives as long as the driver
         self.driver = subprocess.Popen([word.format(port) for word in command], stdout=self.output, stderr=subprocess.STDOUT)
         self.until(lambda: self.ask("GET", "/status")["ready"], "the driver")
@@ -242,6 +244,17 @@ class Person:
         browser.click("#press")
         browser.until(lambda: browser.run("() => document.querySelector('dialog audio').currentTime > 0.3"), "an export that is heard", 15)
 
+    def stays_on(self):
+        """The screen of a tablet does not go out in the middle of a song."""
+        browser, client = self.browser, self.studio.client
+        self.go("song")
+        if not browser.run("() => 'wakeLock' in navigator"):
+            return print(f"{browser.name} does not let a page keep the screen on, or not without encryption")
+        client.do("play", **{"from": 0})
+        browser.until(lambda: browser.run("() => window.light?.released === false"), "a screen that stays on", 10)
+        client.do("stop")
+        browser.until(lambda: browser.run("() => window.light.released"), "a screen that may go out again", 10)
+
 
 def prepare(studio):
     """A song with three voices, two sounds, and an export."""
@@ -280,7 +293,7 @@ def main(name, folder):
         for language, size in SIZES.items():
             steps.append((f"every page, {language}, {size[0]} wide", lambda language=language, size=size: person.every_page(language, *size)))
             steps.append((f"questions, {language}", lambda language=language: person.dialogs(language)))
-        steps += [("plays the keys", person.plays_the_keys), ("listens", person.listens)]
+        steps += [("plays the keys", person.plays_the_keys), ("listens", person.listens), ("stays on", person.stays_on)]
         for what, step in steps:
             began = time.monotonic()
             try:
