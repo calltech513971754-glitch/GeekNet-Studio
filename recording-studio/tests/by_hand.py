@@ -17,19 +17,21 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 ASKS = """(async () => {
-  const ask = fetch;
+  const ask = fetch, pause = () => new Promise((go) => setTimeout(go, 40));
   performance.setResourceTimingBufferSize(100000);      // the questions for work would soon leave no room for the page's own
-  for (;;) {
+  for (let number = 0;;) {
     try {
-      const work = await (await ask("/by-hand/work")).json();
+      const work = await (await ask(`/by-hand/work?${number}`)).json();
       if (work) {
         let done;
+        number = work.number;
         try { done = [await (0, eval)(`(${work.what})`)(...work.given) ?? null]; } catch (error) { done = [null, `${error} ${error?.stack}`]; }
-        await ask("/by-hand/done", { method: "POST", body: JSON.stringify({ number: work.number, done }) });
+        const body = JSON.stringify({ number, done });
+        while (!await ask("/by-hand/done", { method: "POST", body }).catch(() => null)) await pause();
         continue;
       }
     } catch { /* the page goes, or the server */ }
-    await new Promise((go) => setTimeout(go, 40));
+    await pause();
   }
 })();"""
 # What CoreGraphics calls the events of a mouse, and macOS two keys.
@@ -52,11 +54,12 @@ def pump(source, target):
 
 class Between(socketserver.ThreadingTCPServer):
     allow_reuse_address = daemon_threads = True
+    request_queue_size = 128
 
     def __init__(self, studio):
         super().__init__(("127.0.0.1", 0), Passes)
         self.studio, self.address = studio, f"http://127.0.0.1:{self.server_address[1]}/"
-        self.number, self.work, self.done, self.news = 0, None, {}, threading.Condition()
+        self.number, self.work, self.done, self.news, self.asked = 0, None, {}, threading.Condition(), time.monotonic()
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def handle_error(self, request, client_address):
@@ -102,12 +105,14 @@ class Passes(socketserver.BaseRequestHandler):
         with server.news:
             if path.endswith("page.js"):
                 kind, answer = "text/javascript", ASKS
-            elif path.endswith("work") and server.work:
-                answer, server.work = json.dumps(server.work), None
             elif path.endswith("done"):
                 said = json.loads(body)
-                server.done[said["number"]] = said["done"]
+                server.done[said["number"]], server.work = said["done"], None
                 server.news.notify_all()
+            else:       # what the page has last says whether this came to it. One that is loaded anew has nothing yet.
+                server.asked = time.monotonic()
+                if server.work and server.work["number"] > int(path.partition("?")[2]):
+                    answer = json.dumps(server.work)
         text = answer.encode()
         self.request.sendall(f"HTTP/1.1 200 OK\r\nContent-Type: {kind}; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: {len(text)}\r\nConnection: close\r\n\r\n".encode() + text)
 
@@ -150,7 +155,7 @@ class Hands:
             between.number += 1
             number = between.number
             between.work = {"number": number, "what": what, "given": given}
-            assert between.news.wait_for(lambda: number in between.done, 60), f"no answer from the page: {what[:80]}"
+            assert between.news.wait_for(lambda: number in between.done, 60), f"no answer from the page, which asked {time.monotonic() - between.asked:.0f} seconds ago: {what[:80]}"
             value, *error = between.done.pop(number)
         assert not error, error[0]
         return value
