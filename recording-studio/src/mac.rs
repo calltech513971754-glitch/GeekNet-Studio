@@ -12,7 +12,7 @@ use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::error::Error;
-use std::net::{IpAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -146,9 +146,41 @@ pub fn is_application() -> bool {
 
 /// Where others on the network find this Mac. To look for the way to an address, nothing has to be sent.
 fn address() -> Option<IpAddr> {
-    let way = UdpSocket::bind("0.0.0.0:0").ok()?;
-    way.connect("192.0.2.1:9").ok()?;
-    way.local_addr().ok().map(|address| address.ip()).filter(|address| !address.is_loopback() && !address.is_unspecified())
+    let out = || {
+        let way = UdpSocket::bind("0.0.0.0:0").ok()?;
+        way.connect("192.0.2.1:9").ok()?;
+        way.local_addr().ok().map(|address| address.ip()).filter(|address| !address.is_loopback() && !address.is_unspecified())
+    };
+    pick(out(), &in_the_room())
+}
+
+/// The way out, but not through a tunnel (VPN), which a tablet in the same room cannot go. Without any way out there may
+/// still be a network.
+fn pick(out: Option<IpAddr>, room: &[IpAddr]) -> Option<IpAddr> {
+    out.filter(|address| room.contains(address)).or(room.first().copied()).or(out)
+}
+
+/// The addresses of the cards that reach everybody in the room, by cable or Wi-Fi. One that the Mac gave itself, because
+/// nobody else did, comes last.
+fn in_the_room() -> Vec<IpAddr> {
+    const READY: i32 = libc::IFF_UP | libc::IFF_RUNNING | libc::IFF_BROADCAST;
+    let (mut found, mut list): (Vec<Ipv4Addr>, _) = (vec![], std::ptr::null_mut());
+    // SAFETY: macOS makes the list, and nothing of it is kept when it is given back. The family says what an address is.
+    unsafe {
+        if libc::getifaddrs(&mut list) != 0 {
+            return vec![];
+        }
+        let mut next = list;
+        while let Some(card) = next.as_ref() {
+            next = card.ifa_next;
+            if card.ifa_flags as i32 & READY == READY && card.ifa_addr.as_ref().is_some_and(|address| i32::from(address.sa_family) == libc::AF_INET) {
+                found.push((*card.ifa_addr.cast::<libc::sockaddr_in>()).sin_addr.s_addr.to_ne_bytes().into());
+            }
+        }
+        libc::freeifaddrs(list);
+    }
+    found.sort_by_key(Ipv4Addr::is_link_local);
+    found.into_iter().map(IpAddr::V4).collect()
 }
 
 #[link(name = "AVFoundation", kind = "framework")]
@@ -610,4 +642,20 @@ pub fn application(folder: PathBuf) -> Result<(), Box<dyn Error>> {
 
 fn work(folder: &Path, front: &Arc<Front>) -> Result<(), String> {
     crate::run(folder, false, front).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tablet_is_sent_to_the_card_in_the_room() {
+        let [card, other, tunnel] = ["192.168.1.20", "10.0.0.7", "100.64.0.9"].map(|address| address.parse().ok());
+        let room: Vec<IpAddr> = [card, other].into_iter().flatten().collect();
+        assert_eq!((pick(other, &room), pick(tunnel, &room), pick(None, &room)), (other, card, card));
+        assert_eq!((pick(tunnel, &[]), pick(None, &[])), (tunnel, None));
+        let here = in_the_room();
+        println!("{here:?} {:?}", address());
+        assert!(here.iter().all(|address| !address.is_loopback()) && (here.is_empty() || address().is_some_and(|address| here.contains(&address))));
+    }
 }

@@ -1,6 +1,6 @@
 # QA report
 
-As of 25 December 2026, version 0.4.2.
+As of 25 December 2026, version 0.4.3.
 
 **No real sound card, microphone, KORG, tablet or QNAP has been tried yet, and no person has opened the application on a Mac.** Everything below ran on computers of GitHub and on a developer's computer without sound. The sound cards were these three:
 
@@ -38,7 +38,7 @@ As of 25 December 2026, version 0.4.2.
 
 | | Where | |
 | --- | --- | --- |
-| `cargo test` | Linux, also on an ARM processor | 113 tests of the engine, mixer, keys, tuning, sounds, plug-ins, files, copies, library, KORG sets and sign-in. A Mac has 8 more, for its Audio Units and the volumes of its card |
+| `cargo test` | Linux, also on an ARM processor | 113 tests of the engine, mixer, keys, tuning, sounds, plug-ins, files, copies, library, KORG sets and sign-in. A Mac has 9 more, for its Audio Units, the volumes of its card and its address |
 | `cargo test -- --ignored` | Linux | The 30 minutes |
 | `tests/test_*.py` | Linux, also on an ARM processor, and a Mac before its application is released | 87 tests of the whole program through its own address, as people and strangers use it. Those with a file server need Samba, so a Mac runs 79 of them, and 10 of its own: Audio Units, that the volumes of the card are the same as in macOS, a card that comes later and goes while it records, one whose rate another program changes, a loudspeaker that goes with its screen, and a keyboard and a KORG that come later, also with a loose cable |
 | `tests/pages.py` | Chrome and Firefox on Linux, Safari on a Mac | Every page and its questions in Hebrew, Arabic and English, at 1440, 1024 and 800 wide: nothing is cut or lies on something else, no word is missing, and no page has a fault. A hand plays the keys, listens to a file and to an export, and connects a KORG by both of its names. The screen stays on while a song plays |
@@ -117,6 +117,7 @@ As of 25 December 2026, version 0.4.2.
 - On a Mac the studio could open the microphone of earphones or of an iPhone by itself. The earphones then sound like a telephone, and an iPhone belongs to somebody.
 - The list of licences lacked the libraries that only a Mac or Windows needs, when it was a library of Linux that asked for them. It was made for one system after the other, and a library that was there already was not looked into again.
 - A disk that stood still for more than ten seconds cost a part of the recording. GitHub's busy computer showed it on the installed disc. Now half a minute may wait.
+- With a VPN on, the window on a Mac gave tablets the address of the tunnel, where they cannot reach it. On a network without a way out it gave none.
 
 ## What only a real device can tell
 
