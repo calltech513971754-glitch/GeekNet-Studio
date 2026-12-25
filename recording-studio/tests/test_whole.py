@@ -16,6 +16,7 @@ import re
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -704,8 +705,8 @@ class Strangers(unittest.TestCase):
 
     def test_nobody_comes_in_without_signing_in(self):
         nobody = Client(self.client.address)
-        paths = [("GET", path) for path in ("state", "projects", "users", "exports", "exports/x.wav", "activity", "copies", "me", "korg", "korg/0123456789ab", "korg/0123456789ab/zip", "wave?track=1&take=1", "voice?track=1&take=1", "library", "library/0123456789ab", "instruments", "instruments/0123456789ab", "instruments/0123456789ab/file?as=kmp&name=x", "sample/0123456789ab", "live")]
-        paths += [("POST", path) for path in ("do", "voice", "users", "copies", "pack", "password", "korg", "rhythm", "library", "sample/0123456789ab", "library-file?name=x.wav", "import?name=x.wav", "korg-file?id=x&path=y", "korg-zip?name=x&model=")]
+        paths = [("GET", path) for path in ("state", "projects", "users", "exports", "exports/x.wav", "activity", "copies", "me", "korg", "korg/0123456789ab", "korg/0123456789ab/zip", "wave?track=1&take=1", "voice?track=1&take=1", "library", "library/0123456789ab", "instruments", "instruments/0123456789ab", "instruments/0123456789ab/file?as=kmp&name=x", "sample/0123456789ab", "hear", "live")]
+        paths += [("POST", path) for path in ("do", "say?page=x", "voice", "users", "copies", "pack", "password", "korg", "rhythm", "library", "sample/0123456789ab", "library-file?name=x.wav", "import?name=x.wav", "korg-file?id=x&path=y", "korg-zip?name=x&model=")]
         for method, path in paths:
             headers = {"Content-Type": "application/json"} if method == "POST" else {}
             if path == "live":
@@ -782,23 +783,73 @@ class Strangers(unittest.TestCase):
         for body in ({"do": "add", "name": "friend", "password": PASSWORD, "role": "admin"}, {"do": "role", "name": "engineer", "role": "admin"}, {"do": "reset", "name": "admin", "password": PASSWORD}):
             self.assertEqual(self.people["engineer"].send("POST", "/api/users", json.dumps(body), {"Content-Type": "application/json"})[0], 403)
 
+    def lines(self, person):
+        """The two that a page can have: a socket, and what an iPad gets."""
+        for line, status in ((person.live(), 101), (person.other(), 200)):
+            self.assertEqual(line.status, status)
+            self.assertIn("now", line.hear())
+            yield line
+            line.close()
+
     def test_keys_of_a_preview_user_are_silent(self):
-        live = self.people["preview"].live()
-        self.assertEqual(live.status, 101)
-        for _ in range(3):
-            live.say({"play": "start", "part": "one"})
-        time.sleep(0.5)
-        self.assertFalse(self.client.state()["now"]["band"]["playing"])
-        live.close()
+        for line in self.lines(self.people["preview"]):
+            for _ in range(3):
+                line.say({"play": "start", "part": "one"})
+            time.sleep(0.5)
+            self.assertFalse(self.client.state()["now"]["band"]["playing"])
 
     def test_only_an_engineer_speaks_to_the_singer(self):
         for role, person in self.people.items():
-            live = person.live()
-            live.say({"talk": True})
-            time.sleep(0.3)
-            self.assertEqual(self.client.state()["now"]["talking"], role in ("engineer", "admin"), role)
-            live.close()
-            self.client.until(lambda state: not state["now"]["talking"], 2, "the end with the page")
+            for line in self.lines(person):
+                line.say({"talk": True})
+                time.sleep(0.3)
+                self.assertEqual(self.client.state()["now"]["talking"], role in ("engineer", "admin"), role)
+                line.close()
+                self.client.until(lambda state: not state["now"]["talking"], 2, "the end with the page")
+
+    def test_a_page_that_goes_lets_go_of_its_keys(self):
+        self.client.do("keys", keys={**self.client.whole()["keys"], "sound": 9})        # an organ
+        for line in self.lines(self.client):
+            line.say({"play": "on", "key": 72, "strength": 1})
+            line.say({"play": "on", "key": 76, "strength": 1})
+            line.say({"play": "off", "key": 76})
+            line.say({"play": "pedal", "down": True})
+            time.sleep(1)
+            self.client.until(lambda state: state["now"]["mix"][0] > 0.02, 5, "a sound that stays")
+            line.close()
+            self.client.until(lambda state: state["now"]["mix"][0] < 0.001, 5, "silence")
+
+    def test_a_key_that_nobody_speaks_of_any_more_is_let_go(self):
+        """A tablet that lost its network does not say goodbye."""
+        self.client.do("keys", keys={**self.client.whole()["keys"], "sound": 9})
+        for line in self.lines(self.client):
+            line.say({"play": "on", "key": 72, "strength": 1})
+            for _ in range(5):
+                time.sleep(1)
+                line.say({"holds": True})
+                self.assertGreater(self.client.state()["now"]["mix"][0], 0.02)
+            self.client.until(lambda state: state["now"]["mix"][0] < 0.001, 5, "silence")
+
+    def test_a_line_belongs_to_one_session(self):
+        line = self.client.other()
+        for role in ("engineer", "musician"):
+            self.assertEqual(self.people[role].send("POST", f"/api/say?page={line.page}", b'[{"play":"stop"}]', {"Content-Type": "application/json"})[0], 404)
+        for body, status in ((b'[{"play":"stop"},{"talk":false}]', 200), (b"[]", 200), (b'[{"play":"nothing"}]', 400), (b'{"play":"stop"}', 400)):
+            self.assertEqual(self.client.send("POST", f"/api/say?page={line.page}", body, {"Content-Type": "application/json"})[0], status, body)
+        line.close()
+        time.sleep(0.5)
+        self.assertEqual(self.client.send("POST", f"/api/say?page={line.page}", b"[]", {"Content-Type": "application/json"})[0], 404)
+
+    def test_a_line_ends_with_the_session(self):
+        self.client.post("users", {"do": "add", "name": "guest", "password": PASSWORD, "role": "musician"})
+        guest = Client(self.client.address).sign_in("guest", PASSWORD)
+        lines = [guest.live(), guest.other()]
+        guest.post("logout")
+        for line in lines:
+            end = time.monotonic() + 5
+            while line.hear() is not None:
+                self.assertLess(time.monotonic(), end)
+            line.close()
 
     def test_a_page_of_another_site(self):
         text = json.dumps({"do": "stop"})
@@ -832,6 +883,16 @@ class Strangers(unittest.TestCase):
             for word in ("__Host-recording-session=", "HttpOnly", "SameSite=Strict", "Secure", "Path=/"):
                 self.assertIn(word, headers["Set-Cookie"])
 
+    def test_the_certificate_is_one_that_apple_lets_pass(self):
+        """Its devices want to read there what it is for, and not more than 825 days."""
+        context = ssl.create_default_context(cafile=self.studio.data / "tls.crt")
+        context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+        with socket.create_connection(("127.0.0.1", self.studio.port)) as line, context.wrap_socket(line, server_hostname="localhost") as safe:
+            about, whole = safe.getpeercert(), safe.getpeercert(True)
+        begins, ends = (ssl.cert_time_to_seconds(about[name]) for name in ("notBefore", "notAfter"))
+        self.assertTrue(begins < time.time() < ends and ends - begins <= 825 * 86400, about)
+        self.assertIn(bytes.fromhex("2b06010505070301"), whole)      # for a server
+
     def test_a_path_leads_nowhere_else(self):
         for path in ("/api/exports/..%2fproject.json", "/api/exports/%2e%2e%2f%2e%2e%2f%2e%2e%2fusers.json", "/api/exports/%2fetc%2fpasswd", "/../users.json", "/%2e%2e/users.json", "/users.json",
                      "/api/pack/..%2f..%2fusers.json", "/api/library/..%2flist.json", "/api/korg/..%2f..%2fusers", "/api/korg/............", "/api/wave?track=1&take=../x"):
@@ -859,6 +920,20 @@ class Strangers(unittest.TestCase):
 
 class Doors(unittest.TestCase):
     """Signing in, one after the other because every wrong guess counts."""
+
+    def test_a_certificate_that_is_too_old_is_replaced(self):
+        studio = Studio(18516, network=True)
+        try:
+            place, made = studio.data / "tls.crt", studio.data / "tls.json"
+            certificates = [place.read_text()]
+            for change in (lambda: None, lambda: made.write_text(json.dumps({"from": int(time.time()) - 750 * 86400})), made.unlink):
+                studio.stop()
+                change()
+                studio.start()
+                certificates.append(place.read_text())
+            self.assertEqual([certificates.index(one) for one in certificates], [0, 0, 2, 3])
+        finally:
+            studio.end()
 
     def test_guessing_passwords_users_and_sessions(self):
         studio = Studio(18513)

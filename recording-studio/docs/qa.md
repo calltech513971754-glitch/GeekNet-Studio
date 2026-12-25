@@ -1,6 +1,6 @@
 # QA report
 
-As of 25 December 2026, version 0.3.1.
+As of 25 December 2026, version 0.3.2.
 
 **No real sound card, microphone, KORG, tablet or QNAP has been tried yet, and no person has opened the application on a Mac.** Everything below ran on computers of GitHub and on a developer's computer without sound. The sound cards were these three:
 

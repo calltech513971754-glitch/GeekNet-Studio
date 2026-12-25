@@ -312,12 +312,47 @@ async function load() {
   return loading;
 }
 
-let lost = false, shown = "";
+/** The line to the studio. Straight, it is a socket. An iPad refuses one as long as the certificate is home-made, so there
+ *  the studio speaks in an answer that never ends, and what the page says goes in requests, one after the other. */
+function connect(straight, heard, opened, closed) {
+  if (straight) {
+    const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/live`);
+    socket.onmessage = (event) => heard(JSON.parse(event.data));
+    socket.onopen = opened;
+    socket.onclose = closed;
+    setTimeout(() => { if (socket.readyState === 0) socket.close(); }, 5000);
+    return { say: (what) => { if (socket.readyState === 1) socket.send(JSON.stringify(what)); }, close: () => socket.close() };
+  }
+  const source = new EventSource("/api/hear"), waiting = [];
+  let number = null, sending = false;
+  source.onmessage = (event) => {
+    const said = JSON.parse(event.data);
+    if (said.page) { number = said.page; opened(); } else heard(said);
+  };
+  source.onerror = () => { source.close(); closed(); };
+  return {
+    async say(what) {
+      if (number === null) return;
+      waiting.push(what);
+      if (sending) return; // it goes with the next request
+      sending = true;
+      while (waiting.length) await ask(`say?page=${number}`, waiting.splice(0)).catch(() => {});
+      sending = false;
+    },
+    close: () => source.close(),
+  };
+}
+
+let lost = false, shown = "", straight = true;
 function listen() {
   if (live) return;
-  const socket = live = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/live`);
-  socket.onmessage = async (event) => {
-    const said = JSON.parse(event.data);
+  let open = false, silence = null;
+  // The studio says something at least every four seconds. A line that is silent for longer is dead, also when the
+  // browser does not know it yet, as when a tablet was asleep.
+  const alive = () => { clearTimeout(silence); silence = setTimeout(over, 10000); };
+  const line = live = connect(straight, async (said) => {
+    if (live !== line) return;
+    alive();
     [now, recording, begins, turned] = [said.now, said.recording, said.begins, said.turned ?? []];
     if (whole && said.version !== whole.version && !loading) {
       const before = whole.current?.id;
@@ -329,23 +364,28 @@ function listen() {
     if (flags !== shown) { shown = flags; refresh(); }
     followers = followers.filter((follower) => follower.element.isConnected);
     for (const follower of followers) follower.move();
-  };
-  socket.onopen = () => { if (lost) { lost = false; refresh(); } };
-  socket.onclose = () => {
-    if (live !== socket) return;
+  }, () => { open = true; if (lost) { lost = false; refresh(); } }, over);
+  alive();
+  function over() {
+    clearTimeout(silence);
+    if (live !== line) return;
     live = null;
+    line.close();
+    letGo();
+    if (!open) straight = !straight;
+    if (!open && !straight) return listen(); // the browser may allow only the other one
     lost = true;
     now = { card: false };
     refresh();
-    setTimeout(async () => { try { me = await ask("me"); await load(); refresh(); listen(); } catch (error) { if (error.code !== "signed_out") socket.onclose.again = setTimeout(retry, 2000); } }, 1000);
-  };
+    setTimeout(retry, 1000);
+  }
 }
 async function retry() {
   if (!me || live) return;
   try { me = await ask("me"); await load(); refresh(); listen(); } catch { if (me) setTimeout(retry, 2000); }
 }
 /** What a hand plays goes straight to the engine. */
-const touch = (what) => { if (live?.readyState === 1) live.send(JSON.stringify(what)); };
+const touch = (what) => live?.say(what);
 
 setInterval(async () => { if (me && live && !document.hidden) { try { await load(); refresh(); } catch { /* the connection says so itself */ } } }, 2000);
 

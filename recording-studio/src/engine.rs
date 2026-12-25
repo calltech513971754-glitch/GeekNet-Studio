@@ -212,7 +212,7 @@ impl Keys {
 }
 
 /// What a hand does, on the screen or on a keyboard that is plugged in.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "play", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Touch {
     On { key: u8, strength: f32 },
@@ -230,6 +230,17 @@ pub enum Touch {
 }
 
 impl Touch {
+    /// What ends it, when it goes on for as long as the hand is there.
+    pub fn end(self) -> Option<Touch> {
+        match self {
+            Touch::On { key, .. } => Some(Touch::Off { key }),
+            Touch::Try { key, .. } => Some(Touch::Try { key, strength: 0.0 }),
+            Touch::Pedal { .. } => Some(Touch::Pedal { down: false }),
+            Touch::Bend { .. } => Some(Touch::Bend { cents: 0.0 }),
+            _ => None,
+        }
+    }
+
     fn play(self) -> Play {
         match self {
             Touch::On { key, strength } => Play::On(key.min(127), if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.7 }),

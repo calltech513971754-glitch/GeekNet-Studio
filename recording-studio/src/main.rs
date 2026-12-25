@@ -208,17 +208,33 @@ fn user(folder: &Path, name: &str) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// A certificate of its own, so that nobody on the network can listen in.
+/// Since when the certificate counts, in seconds since 1970.
+#[derive(Serialize, Deserialize)]
+struct Made {
+    from: u64,
+}
+
+/// A certificate of its own, so that nobody on the network can listen in. Apple's devices want that it says what it is
+/// for, and that it does not count for more than 825 days, or some of their browsers do not even let anybody pass who
+/// knows better. So there is a new one after two years.
 fn certificate(folder: &Path, names: &[String]) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
-    let (certificate, key) = (folder.join("tls.crt"), folder.join("tls.key"));
-    if !certificate.exists() || !key.exists() {
-        let mut about = rcgen::CertificateParams::new(names.to_vec())?;
+    const DAY: u64 = 24 * 60 * 60;
+    let (certificate, key, made) = (folder.join("tls.crt"), folder.join("tls.key"), folder.join("tls.json"));
+    // The clock of a computer without a battery can be years behind, but it is not earlier than this program.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs().max(20_812 * DAY);
+    let from = disk::read_json::<Made>(&made).ok().flatten().map(|made| made.from).filter(|from| (*from..from + 740 * DAY).contains(&now));
+    if from.is_none() || !certificate.exists() || !key.exists() {
+        let (mut about, begins) = (rcgen::CertificateParams::new(names.to_vec())?, rcgen::date_time_ymd(1970, 1, 1));
         about.distinguished_name.push(rcgen::DnType::CommonName, "geeknet-recording");
-        about.not_before = rcgen::date_time_ymd(2026, 1, 1);
-        about.not_after = rcgen::date_time_ymd(2046, 1, 1);
+        about.key_usages.push(rcgen::KeyUsagePurpose::DigitalSignature);
+        about.extended_key_usages.push(rcgen::ExtendedKeyUsagePurpose::ServerAuth);
+        about.not_before = begins + Duration::from_secs(now - DAY);
+        about.not_after = begins + Duration::from_secs(now + 800 * DAY);
         let pair = rcgen::KeyPair::generate()?;
+        let _ = std::fs::remove_file(&made); // until both are there
         disk::write(&key, pair.serialize_pem().as_bytes())?;
         disk::write(&certificate, about.self_signed(&pair)?.pem().as_bytes())?;
+        disk::write_json(&made, &Made { from: now - DAY })?;
     }
     Ok((certificate, key))
 }
@@ -322,6 +338,7 @@ fn run(folder: &Path, open: bool, front: &Arc<Front>) -> Result<(), Box<dyn Erro
         sample: Default::default(),
         activity: activity::Activity::new(folder),
         network: net.network.into(),
+        pages: Default::default(),
         setup: Mutex::new(code),
         setup_done: Box::new(move || done.door().into_iter().for_each(|door| done.show(Door { code: None, ..door }))),
         names,

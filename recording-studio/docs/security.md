@@ -1,6 +1,6 @@
 # Security
 
-As of 25 December 2026, version 0.3.1. What was tried here was tried by programs and by the author, not by somebody independent.
+As of 25 December 2026, version 0.3.2. What was tried here was tried by programs and by the author, not by somebody independent.
 
 ## Who could want what
 
@@ -25,7 +25,7 @@ A studio's computer stands in a network with other people's computers and phones
 | --- | --- |
 | In the network | HTTPS with a certificate that the computer made itself, so the browser of a tablet or another computer warns the first time. Whoever comes from there without encryption is only told the encrypted address, before the studio looks at anything else. It can be closed to the network, on a Mac also while it runs: whoever is connected from another computer is out at once |
 | On the studio's own computer | Its browser comes without encryption, because nobody is on the way. Whether somebody is on this computer is taken from the connection, and not from what the request says |
-| Pages of other sites | The Origin has to be the studio's own, also for the WebSocket. Only JSON and raw files are accepted, which a form cannot send |
+| Pages of other sites | The Origin has to be the studio's own, also for the WebSocket. A page that a browser refuses the socket speaks with requests, and only the session that opened its line can send them. Only JSON and raw files are accepted, which a form cannot send |
 | Names that lead here (DNS rebinding) | Only the computer's own addresses and names are answered |
 | Scripts and frames | A content policy allows only what the studio itself sends. Nothing is loaded from elsewhere |
 | Too much | Requests are at most 256 KB, files 4 GB and a whole project 256 GB, and 500 MB of the disk stay free. What was uploaded and not used is removed after two hours |
@@ -90,7 +90,7 @@ It holds no recordings, no sounds or styles of KORG, no names of clients and no 
 ## Known limits
 
 - The recordings are not encrypted on the disk. Whoever takes the disk has them. The installation can encrypt the whole disk instead.
-- The certificate is self-made. On a tablet or another computer the first warning of the browser has to be accepted once, and it should only be accepted in the studio's own network.
+- The certificate is self-made. On a tablet or another computer the first warning of the browser has to be accepted once, and it should only be accepted in the studio's own network. Every two years there is a new one, and the warning comes once more, because Apple's devices want none that counts for more than 825 days.
 - The copies on another computer hold the projects. The library, the instruments, the backups of a KORG, the settings and the users stay on this computer only.
 - The application for the Mac is not signed with an Apple account.
 - A plug-in runs with the studio's own rights, as said above.

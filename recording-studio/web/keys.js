@@ -21,6 +21,7 @@ let chordKind = 0;
 let rhythmOpen = false;
 let korgStyles = [];                 // the rhythms that come with the studio
 const down = new Map();              // a finger or a letter → the key that it holds
+let pedalDown = false;
 
 const noteName = (key) => NOTES[language][(key % 12 + 12) % 12];
 const styleName = (style) => style.name || t(`style_${style.id}`);
@@ -92,12 +93,15 @@ function release(from) {
   if (![...down.values()].includes(key)) touch(page === "instrument" ? { play: "try", key, strength: 0 } : { play: "off", key });
   paintKeys();
 }
-function quiet() { down.clear(); touch({ play: "quiet" }); paintKeys(); }
+function quiet() { letGo(); touch({ play: "quiet" }); }
+/** As the studio does by itself when it hears nothing from the page: a tablet may have lost its network. */
+function letGo() { down.clear(); pedalDown = false; paintKeys(); }
+setInterval(() => { if (down.size || pedalDown) touch({ holds: true }); }, 1000);
 const paintKeys = () => { const held = new Set(down.values()); document.querySelectorAll("[data-key]").forEach((element) => element.classList.toggle("down", held.has(Number(element.dataset.key)))); };
 
 function pedal() {
-  const box = check(t("pedal"), false, (on) => touch({ play: "pedal", down: on }));
-  return box;
+  const box = check(t("pedal"), pedalDown, (on) => { pedalDown = on; touch({ play: "pedal", down: on }); });
+  return follow(box, () => { box.firstChild.checked = pedalDown; });
 }
 
 function keyboard() {

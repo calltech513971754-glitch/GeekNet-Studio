@@ -128,6 +128,9 @@ class Client:
     def live(self):
         return Live(self)
 
+    def other(self):
+        return Other(self)
+
 
 class Live:
     """The socket for the meters and the keys."""
@@ -170,3 +173,32 @@ class Live:
             pass
         self.file.close()
         self.socket.close()
+
+
+class Other:
+    """The same for a browser that refuses the socket: an answer that never ends, and requests."""
+
+    def __init__(self, client):
+        self.client, self.connection = client, client.connect(10)
+        self.connection.request("GET", "/api/hear", headers={"Cookie": client.cookie or ""})
+        self.answer = self.connection.getresponse()
+        self.status = self.answer.status
+        self.page = self.hear()["page"] if self.status == 200 else None
+
+    def hear(self):
+        """The next message, or None when the studio ended the answer."""
+        try:
+            line = self.answer.readline()
+        except http.client.IncompleteRead:
+            return None
+        if not line:
+            return None
+        assert line.startswith(b"data: ") and self.answer.readline() == b"\n", line
+        return json.loads(line[6:])
+
+    def say(self, *what):
+        self.client.ask("POST", f"/api/say?page={self.page}", json.dumps(what))
+
+    def close(self):
+        self.answer.close()
+        self.connection.close()

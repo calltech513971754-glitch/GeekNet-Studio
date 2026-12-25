@@ -14,7 +14,7 @@ flowchart LR
   end
   card[Sound card]
   korg[KORG or a MIDI keyboard]
-  pages -- "HTTPS and a WebSocket: commands, meters" --> studio
+  pages -- "HTTPS: commands. A line of its own: meters, keys" --> studio
   studio -- "JSON lines" --> engine
   engine -- "24-bit WAV" --> disk
   studio --> disk
@@ -23,6 +23,8 @@ flowchart LR
 ```
 
 **No recorded sound passes through the browser.** It sends commands and receives numbers for the meters. Closing it changes nothing in the studio.
+
+The meters and the keys go over a WebSocket. Safari on an iPad opens none to a studio whose certificate nobody signed, also after its warning was accepted. A page that gets no socket hears an answer that never ends instead (server-sent events), and says with requests which keys are pressed.
 
 ## Two processes
 

@@ -27,6 +27,7 @@ use futures_util::StreamExt;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -54,6 +55,7 @@ pub struct App {
     pub users: Users,
     pub activity: Activity,
     pub network: AtomicBool, // whether other computers may come
+    pub pages: Mutex<HashMap<String, std::sync::Weak<Mutex<Page>>>>, // those without a socket
     /// While there is no user yet: shown on the computer's own screen, so whoever has it stands there.
     pub setup: Mutex<Option<String>>,
     pub setup_done: Box<dyn Fn() + Send + Sync>,
@@ -84,6 +86,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/password", post(password))
         .route("/api/state", get(state))
         .route("/api/live", get(live))
+        .route("/api/hear", get(hear))
+        .route("/api/say", post(say))
         .route("/api/do", post(act))
         .route("/api/projects", get(projects))
         .route("/api/plugs", get(plugs))
@@ -452,87 +456,174 @@ async fn act(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body:
     reply(answer)
 }
 
-/// The meters and the place in the song, many times a second; and the keys that are played on the screen.
-async fn live(State(app): State<Arc<App>>, Extension(way): Extension<Way>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Reply {
-    let user = signed_in(&app, &headers, Role::Preview)?;
-    let token = token(&headers).unwrap_or_default().to_string();
-    Ok(upgrade.max_message_size(4096).on_upgrade(move |socket| converse(app, socket, way, token, user)))
-}
-
 /// What a page says without waiting for an answer.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Said {
     Touch(Touch),
     Talk { talk: bool },
+    /// Keys or the pedal are still down there, or they are not.
+    Holds { holds: bool },
 }
 
-/// The microphone at the desk, held open by one page. The page says so again every second, so that a tablet that
-/// lost its network does not leave it open.
-struct Talking {
+/// One page that is open, and its line to the studio: the meters and the place in the song, many times a second, and
+/// what is played and said there. When the line ends, for whatever reason, the page lets go of all that it held.
+pub struct Page {
     app: Arc<App>,
-    said: Option<Instant>,
+    way: Way,
+    token: String,
+    user: User,
+    count: u32,
+    last: String, // what it heard
+    holds: Vec<Touch>, // what ends the keys that are down
+    held: Instant, // when the page last said something about them
+    talks: Option<Instant>, // the microphone at the desk is open, and when the page last said so
 }
 
-const TALKS: Duration = Duration::from_millis(2500);
+/// How often a page hears of the studio.
+const OFTEN: Duration = Duration::from_millis(40);
+/// The page says again every second that keys or the button for the microphone are held, so that a tablet that lost its
+/// network does not leave a sound that never ends, or the microphone open.
+const HELD: Duration = Duration::from_millis(2500);
 
-impl Talking {
-    fn set(&mut self, on: bool) {
-        if on || self.said.is_some() {
+impl Page {
+    fn new(app: Arc<App>, way: Way, headers: &HeaderMap) -> Result<Page, Failed> {
+        let user = signed_in(&app, headers, Role::Preview)?;
+        let token = token(headers).unwrap_or_default().to_string();
+        Ok(Page { app, way, token, user, count: 0, last: String::new(), holds: vec![], held: Instant::now(), talks: None })
+    }
+
+    /// What is new since the last time. Err: nobody may listen here any more.
+    fn hears(&mut self) -> Result<Option<String>, ()> {
+        if !self.way.near && !self.app.network.load(Relaxed) {
+            return Err(()); // the studio was closed to the network meanwhile
+        }
+        self.count += 1;
+        if self.talks.is_some_and(|said| said.elapsed() > HELD) {
+            self.talk(false);
+        }
+        if self.held.elapsed() > HELD {
+            self.let_go();
+        }
+        if self.count % 50 == 0 {
+            // The session may have ended, or the person may do less than before.
+            self.user = self.app.users.user(&self.token).ok_or(())?;
+        }
+        let now = lock(&self.app.studio).live().to_string();
+        if now == self.last && self.count % 100 != 0 {
+            return Ok(None);
+        }
+        self.last.clone_from(&now);
+        Ok(Some(now))
+    }
+
+    fn says(&mut self, said: Said) {
+        match said {
+            Said::Touch(touch) if self.user.role >= Role::Musician => {
+                self.held = Instant::now();
+                self.holds.retain(|end| *end != touch && Some(*end) != touch.end() && touch != Touch::Quiet);
+                self.holds.extend(touch.end().filter(|end| *end != touch));
+                lock(&self.app.studio).touch(touch);
+            }
+            Said::Talk { talk } if self.user.role >= Role::Engineer => self.talk(talk),
+            Said::Holds { holds: true } => self.held = Instant::now(),
+            Said::Holds { holds: false } => self.let_go(),
+            _ => {}
+        }
+    }
+
+    fn talk(&mut self, on: bool) {
+        if on || self.talks.is_some() {
             lock(&self.app.studio).talk(on);
         }
-        self.said = on.then(Instant::now);
+        self.talks = on.then(Instant::now);
+    }
+
+    fn let_go(&mut self) {
+        for end in self.holds.drain(..) {
+            lock(&self.app.studio).touch(end);
+        }
     }
 }
 
-impl Drop for Talking {
+impl Drop for Page {
     fn drop(&mut self) {
-        self.set(false);
+        self.talk(false);
+        self.let_go();
     }
 }
 
-async fn converse(app: Arc<App>, mut socket: WebSocket, way: Way, token: String, mut user: User) {
-    let mut clock = tokio::time::interval(Duration::from_millis(40));
+fn ticks() -> tokio::time::Interval {
+    let mut clock = tokio::time::interval(OFTEN);
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let (mut count, mut last, mut talking) = (0u32, String::new(), Talking { app: app.clone(), said: None });
+    clock
+}
+
+async fn live(State(app): State<Arc<App>>, Extension(way): Extension<Way>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Reply {
+    let page = Page::new(app, way, &headers)?;
+    Ok(upgrade.max_message_size(4096).on_upgrade(move |socket| converse(page, socket)))
+}
+
+async fn converse(mut page: Page, mut socket: WebSocket) {
+    let mut clock = ticks();
     loop {
         tokio::select! {
             _ = clock.tick() => {
-                if !way.near && !app.network.load(Relaxed) {
-                    return; // the studio was closed to the network meanwhile
-                }
-                count += 1;
-                if talking.said.is_some_and(|said| said.elapsed() > TALKS) {
-                    talking.set(false);
-                }
-                if count % 50 == 0 {
-                    // The session may have ended, or the person may do less than before.
-                    match app.users.user(&token) {
-                        Some(now) => user = now,
-                        None => return,
-                    }
-                }
-                let now = lock(&app.studio).live().to_string();
-                if now != last || count % 100 == 0 {
-                    if socket.send(Message::Text(now.clone().into())).await.is_err() {
-                        return;
-                    }
-                    last = now;
+                let Ok(now) = page.hears() else { return };
+                if let Some(now) = now && socket.send(Message::Text(now.into())).await.is_err() {
+                    return;
                 }
             }
             said = socket.recv() => match said {
-                Some(Ok(Message::Text(text))) => {
-                    match serde_json::from_str(&text) {
-                        Ok(Said::Touch(touch)) if user.role >= Role::Musician => lock(&app.studio).touch(touch),
-                        Ok(Said::Talk { talk }) if user.role >= Role::Engineer => talking.set(talk),
-                        _ => {}
-                    }
-                }
+                Some(Ok(Message::Text(text))) => serde_json::from_str(&text).into_iter().for_each(|said| page.says(said)),
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
                 Some(Ok(_)) => {}
             }
         }
     }
+}
+
+/// The same line for a browser that refuses the socket, as those of an iPad do as long as the certificate is
+/// home-made: what the page hears is an answer that never ends, and what it says comes in requests of its own.
+async fn hear(State(app): State<Arc<App>>, Extension(way): Extension<Way>, headers: HeaderMap) -> Reply {
+    let (page, number) = (Arc::new(Mutex::new(Page::new(app.clone(), way, &headers)?)), disk::random(16));
+    let mut pages = open(&app.pages);
+    pages.retain(|_, page| page.strong_count() > 0);
+    pages.insert(number.clone(), Arc::downgrade(&page));
+    drop(pages);
+    let begins = futures_util::stream::once(async move { json!({"page": number}).to_string() });
+    let goes_on = futures_util::stream::unfold((page, ticks()), |(page, mut clock)| async move {
+        loop {
+            clock.tick().await;
+            let now = open(&page).hears();
+            if let Some(now) = now.ok()? {
+                return Some((now, (page, clock)));
+            }
+        }
+    });
+    let parts = begins.chain(goes_on).map(|said| Ok::<_, std::convert::Infallible>(format!("data: {said}\n\n")));
+    Ok(([(header::CONTENT_TYPE, "text/event-stream")], Body::from_stream(parts)).into_response())
+}
+
+#[derive(Deserialize)]
+struct Line {
+    page: String,
+}
+
+/// What was said there, in its order.
+async fn say(State(app): State<Arc<App>>, headers: HeaderMap, Query(line): Query<Line>, body: Bytes) -> Reply {
+    signed_in(&app, &headers, Role::Preview)?;
+    let page = open(&app.pages).get(&line.page).and_then(std::sync::Weak::upgrade).ok_or(wrong("not_found"))?;
+    let mut page = open(&page);
+    if token(&headers) != Some(&page.token) {
+        return Err(wrong("not_found")); // the page of somebody else
+    }
+    read::<Vec<Said>>(&body)?.into_iter().for_each(|said| page.says(said));
+    reply(json!({}))
+}
+
+fn open<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
 // ---------------------------------------------------------------- files
