@@ -148,7 +148,9 @@ def recording_studio(folder, computer, patience):
         computer.give_up("the recording studio shows no setup code")
     # Without the internet nobody sets the clock, and a computer that had Windows before is hours off.
     as_root = f"echo '{PASSWORD}' | sudo -S -p '' "
-    print("the studio's clock:", over_ssh(folder, as_root + "sh -c 'timedatectl set-ntp false; date -s \"+2 hours\"'").stdout.strip(), flush=True)
+    # It stays so after the power cut: a clock that goes back confuses what keeps those out who guess the password of SSH.
+    print("the studio's clock:", over_ssh(folder, as_root + "sh -c 'timedatectl set-ntp false; for i in 1 2 3 4 5; do "
+          "timedatectl set-time \"$(date -d \"+2 hours\" \"+%F %T\")\" && break; sleep 1; done; date; cat /sys/class/rtc/rtc0/time'").stdout.split("\n"), flush=True)
     person = Client(f"https://127.0.0.1:{RECORDING_PORT}")
     try:
         person.set_up(code[1], "admin", PASSWORD)
@@ -210,6 +212,7 @@ def recording_studio(folder, computer, patience):
         computer.tell("system_reset")
         computer.wait_for(RECORDING_PORT, 300 * patience)
         computer.wait_for(OTHER_PORT, 60 * patience)
+        print("the studio's clock:", over_ssh(folder, "date").stdout.strip(), flush=True)
         person.sign_in("admin", PASSWORD)
         if not person.get("projects")["projects"][0]["unfinished"]:
             computer.give_up("the studio forgot the recording that the power cut ended")

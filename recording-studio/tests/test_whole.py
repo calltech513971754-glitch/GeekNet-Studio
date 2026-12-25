@@ -82,7 +82,10 @@ class Studio:
 
     def card_for_tests(self):
         """The computer may have a card of its own as well."""
-        self.client.until(lambda state: state["whole"]["card"], 10, "a sound card")
+        try:
+            self.client.until(lambda state: state["whole"]["card"], 10, "a sound card")
+        except AssertionError as error:
+            raise AssertionError(f"{error}\n{computer.where(self.engine())}") from None
         if self.client.whole()["card"]["output"] != "test":
             self.client.do("card", input="test", output="test", buffer=256)
             self.client.until(lambda state: (state["whole"]["card"] or {}).get("output") == "test", 10, "the card for tests")

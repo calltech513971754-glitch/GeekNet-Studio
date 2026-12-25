@@ -43,6 +43,13 @@ def fall(program):
     _windows(program, "fall") if WINDOWS else os.kill(program, signal.SIGKILL)
 
 
+def where(program):
+    """What each thread of a program is doing, as a Mac tells it: a call of macOS may not come back. Elsewhere nothing."""
+    if sys.platform != "darwin" or not program:
+        return ""
+    return subprocess.run(["sudo", "-n", "sample", str(program), "1", "-mayDie", "-file", "/dev/stdout"], capture_output=True, text=True).stdout[:12000]
+
+
 def zeros(path, size):
     """A long file of nothing, which takes no time and no room on the disk."""
     with open(path, "wb") as file:
