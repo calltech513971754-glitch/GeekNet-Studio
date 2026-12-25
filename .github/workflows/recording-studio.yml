@@ -1,5 +1,6 @@
-# GeekNet Recording Studio, on its own branch: tests on Linux and on Macs, the application for the Mac, released when a
-# commit asks for it with [mac], and, when it asks with [disc], one installation disc with both studios.
+# GeekNet Recording Studio, on its own branch: tests on Linux and on Macs. When a commit asks for it, it releases the
+# application for the Mac with [mac], the recording studio alone for Linux with [linux], and with [disc] it builds one
+# installation disc with both studios, which goes out when the studio on it can be updated.
 # Nothing here updates a studio: the release is a preview, and never the latest.
 name: Recording studio
 on:
@@ -11,8 +12,8 @@ permissions:
   contents: read
 
 env:
-  # The version of GeekNet Studio that goes on the disc: 0.15.1, of pull request 5.
-  STUDIO: afd0475f0d21408c6279db57940a0d5e51908248
+  # The version of GeekNet Studio that goes on the disc: 0.15.2, of the branch claude/signed-update.
+  STUDIO: ea9a5eb13f55e45f429958ef721348a1df11fcd0
 
 jobs:
   linux:
@@ -92,6 +93,36 @@ jobs:
       - name: As a service, with updates that work and one that does not
         if: ${{ !cancelled() }}
         run: sudo python3 -u -B tests/installation.py linux/geeknet-recording newer/geeknet-recording
+
+  # For a computer that has Ubuntu: it updates the recording studio that is there, or adds it, also beside GeekNet Studio.
+  alone:
+    if: contains(github.event.head_commit.message, '[linux]')
+    needs: [linux, computer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The program that was tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n linux -D geeknet-recording
+          chmod +x geeknet-recording/geeknet-recording
+          cp -r recording-studio/install.sh recording-studio/system geeknet-recording/
+          tar --owner=0 --group=0 -czf geeknet-recording-linux.tar.gz geeknet-recording
+          sha256sum geeknet-recording-linux.tar.gz | tee geeknet-recording-linux.tar.gz.sha256
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "linux-$(date -u +%Y.%m.%d)-$GITHUB_RUN_NUMBER" geeknet-recording-linux.tar.gz geeknet-recording-linux.tar.gz.sha256 \
+            --target main --prerelease --latest=false --title "GeekNet Recording Studio for Ubuntu $(date -u +%d.%m.%Y)" \
+            --notes "A preview. The recording studio alone, for a computer with Ubuntu 24.04 and an Intel or AMD processor, that is on the internet while it is installed: \`tar -xzf geeknet-recording-linux.tar.gz\`, then \`sudo sh geeknet-recording/install.sh\`. It updates a recording studio that is there without losing anything, and it can stand beside GeekNet Studio, which works on meanwhile. Built from $GITHUB_SHA of $GITHUB_REF_NAME."
 
   # Macs are seldom free, but macos-26-intel mostly is. Whichever comes builds the application for both kinds and tests it,
   # and the first one that passes releases it. On macos-26-intel neither Safari nor Safari Technology Preview opens a window
@@ -194,6 +225,10 @@ jobs:
           chmod +x more/geeknet-recording/geeknet-recording
           cp -r recording-studio/install.sh recording-studio/system more/geeknet-recording/
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso squashfs-tools dpkg-dev qemu-system-x86 qemu-utils ovmf python3-pil
+      # A disc whose studio could not be updated is tried here like every other, and does not go out.
+      - name: Whether the studio on it can be updated
+        id: studio
+        run: if grep -q '^geeknet ' live/system/signers; then echo ready=yes; else echo ready=no; fi | tee -a "$GITHUB_OUTPUT"
       - name: Build
         run: |
           sudo STUDIO="$PWD/live" MORE="$PWD/more" iso/build.sh "$PWD/geeknet-all.iso" /mnt/disc
@@ -227,6 +262,7 @@ jobs:
       # GitHub refuses one on a commit that a newer push has overtaken when that commit changes a workflow.
       - name: Release
         id: release
+        if: steps.studio.outputs.ready == 'yes'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
