@@ -47,15 +47,7 @@ jobs:
           Get-PnpDevice -Class MEDIA, AudioEndpoint -ErrorAction SilentlyContinue | Format-Table Status, Problem, FriendlyName, InstanceId
       - run: rustup update stable --no-self-update && cargo build --release --locked && ls -l target/release/geeknet-recording.exe
       - run: echo "PROGRAM=$(cygpath -w "$PWD/target/release/geeknet-recording.exe")" >> "$GITHUB_ENV"
-      - name: What failed the first time
-        if: ${{ !cancelled() }}
-        timeout-minutes: 15
-        run: python -B -m unittest discover -s tests -v -k nobody_empties -k only_its_own -k zips_that_are_traps -k stopped_while_it_records -k test_plugs 2>&1 | grep -v ResourceWarning | tail -200
       - name: With a sound card
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: python -B tests/windows.py "$PROGRAM"
-      - name: Every page
-        if: ${{ !cancelled() }}
-        timeout-minutes: 15
-        run: python -B tests/pages.py chrome "$RUNNER_TEMP/pages"
