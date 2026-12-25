@@ -52,6 +52,14 @@ chmod 600 /etc/netplan/80-geeknet-studio-wired.yaml
 mkdir -p /etc/needrestart/conf.d
 echo '$nrconf{override_rc}{qr(^geeknet-studio)} = 0;' > /etc/needrestart/conf.d/geeknet-studio.conf
 
+# At its first start Ubuntu writes the keys of SSH and more over the first screen of the studio, while it asks for its
+# address. All of that is in the log too.
+cat > /etc/cloud/cloud.cfg.d/80-geeknet-studio.cfg <<'END'
+output: {all: ">> /var/log/cloud-init-output.log"}
+ssh: {emit_keys_to_console: false}
+no_ssh_fingerprints: true
+END
+
 # A studio on a laptop works on with its lid closed, and no key of a keyboard sends it to sleep.
 mkdir -p /etc/systemd/logind.conf.d
 cat > /etc/systemd/logind.conf.d/80-geeknet-studio.conf <<'END'

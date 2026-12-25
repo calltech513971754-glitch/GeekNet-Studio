@@ -101,6 +101,7 @@ LEVELS = {"cards": [{"id": "test", "name": "USB Audio CODEC", "levels": [
 WATCH = """(levels) => {
   if (window.faults) return;
   window.faults = [];
+  performance.setResourceTimingBufferSize(10000);       // it stops counting what was asked for at 250
   const ask = fetch;
   window.fetch = async (where, ...more) => {
     if (where === "/api/levels") return new Response(JSON.stringify(levels));

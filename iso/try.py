@@ -288,6 +288,10 @@ def main():
     if not bios and "enabled" not in over_ssh(folder, "mokutil --sb-state").stdout:
         computer.give_up("the computer did not start with Secure Boot")
     computer.show("repair-screen")
+    screen = over_ssh(folder, f"echo '{PASSWORD}' | sudo -S -p '' cat /dev/vcs1").stdout
+    if "Setup code" not in screen or "cloud-init" in screen or "SSH HOST KEY" in screen:
+        print(screen)
+        computer.give_up("something else stands on the first screen")
     if "--recording" in sys.argv:
         computer.press("ret")
         time.sleep(5 * patience)
