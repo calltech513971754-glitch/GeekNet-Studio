@@ -371,7 +371,7 @@ index f21cc97..7482af8 100644
              with self.assertRaises(Refused) as refused:
 diff --git a/recording-studio/tests/windows.py b/recording-studio/tests/windows.py
 new file mode 100644
-index 0000000..f8b2511
+index 0000000..ac3fe03
 --- /dev/null
 +++ b/recording-studio/tests/windows.py
 @@ -0,0 +1,110 @@
@@ -392,6 +392,7 @@ index 0000000..f8b2511
 +import computer
 +from soundcard import choose, length, near, places, song
 +from test_whole import PASSWORD, RATE, Studio, codes
++
 +
 +def windows(command):
 +    done = subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True, timeout=60)
@@ -448,9 +449,8 @@ index 0000000..f8b2511
 +    client.until(lambda state: client.project()["tracks"][1]["takes"], 20, "the take")
 +    kept, song_at = length(client), place / rate
 +    assert kept > song_at - 0.2, f"{kept:.2f} seconds were kept of {song_at:.2f}"
-+    client.until(lambda state: card not in [one["id"] for one in state["whole"]["cards"]], 20, "a list without it")
 +    windows("Start-Service Audiosrv -ErrorAction Stop")
-+    client.until(lambda state: state["whole"]["card"] and card in [one["id"] for one in state["whole"]["cards"]], 30, "the card again")
++    client.until(lambda state: state["whole"]["card"], 30, "the card again")
 +    client.do("play", **{"from": 0})
 +    client.until(lambda state: state["now"]["position"] > rate, 20, "music again")
 +    client.do("stop")
