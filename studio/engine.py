@@ -69,6 +69,7 @@ class Studio:
         self.finding = threading.Lock()
         self.clip = {"making": False, "name": None, "channel": None}
         self.minute = int(time.time() // 60) - 1        # the last one whose schedule was carried out
+        self.minute_file = self.store.folder / "schedule-minute"        # the same, for the next start
         self.asked = set()                  # guests who wait, and were announced
         self.known = {}                     # the state of each source and destination when last looked at
         self.outages = {}                   # source -> when it was lost, in the last day
@@ -82,6 +83,7 @@ class Studio:
     def start(self):
         self.activity.add("", "studio-start")
         self._start_media()
+        self._keep_missed_schedule(int(time.time() // 60))      # before anything goes live again
         for thread in self.threads:
             thread.start()
         with self.lock:
@@ -326,17 +328,64 @@ class Studio:
         with self.lock:
             due = [(channel, item) for channel in self.channels.values() for item in schedule.due(channel.state["schedule"], before, now)]
         for channel, item in due:
+            if not self._carry_out(channel, item):
+                self._schedule_failed([(channel, item)])
+            self._happened(item)
+        if self.minute != before:
+            self._write_minute()
+
+    def _keep_missed_schedule(self, now):
+        """At a start: what was due while the studio was off. An end still happens, or a broadcast would
+        come back after the time that was set for its end. A start does not, because nobody expects a
+        camera to go on air at another time. It is told about instead."""
+        before, failed = self._last_minute(now), []
+        for channel, item in [(channel, item) for channel in self.channels.values() for item in schedule.missed(channel.state["schedule"], before, now)]:
+            if item["action"] not in schedule.ENDS or not self._carry_out(channel, item):
+                failed.append((channel, item))
+            self._happened(item)
+        self._schedule_failed(failed)
+        self.minute = max(before, now - 1)
+        self._write_minute()
+
+    def _last_minute(self, now):
+        """The minute until which an earlier run kept the schedule. When that is not known, nothing was missed."""
+        try:
+            kept = int(self.minute_file.read_text(encoding="ascii"))
+            # Newer settings are from a version that did not write the minute, and that kept the schedule too.
+            changed = int(self.store.path.stat().st_mtime // 60) - 1
+        except (OSError, ValueError):
+            return now - 1
+        if kept > now + schedule.LATE_MINUTES:      # the clock was wrong then, or is now
+            return now - 1
+        return max(kept, min(changed, now - 1))
+
+    def _write_minute(self):
+        try:
+            store.write_private_bytes(self.minute_file, str(self.minute).encode())
+        except OSError as error:
+            log.warning("the minute of the schedule could not be written: %s", error)
+
+    def _carry_out(self, channel, item):
+        """Whether all of it was done."""
+        done = True
+        for name, request in self._scheduled(channel, item):
             try:
-                for name, request in self._scheduled(channel, item):
-                    self.command(name, {**request, "channel": channel.id}, user=SCHEDULE)
+                self.command(name, {**request, "channel": channel.id}, user=SCHEDULE)
             except Exception as error:      # the others of this minute still have their turn
+                done = False
                 if isinstance(error, Refused):
                     log.warning("the schedule could not be kept: %s", error.code)
                 else:
                     log.exception("the schedule could not be kept")
-                self.event("schedule_failed", item["time"], channel)
-                self.alerts.add("schedule_failed", [(item["time"] + (f" ({self.said(channel)})" if self.said(channel) else ""), time.time())])
-            self._happened(item)
+                if item["action"] not in schedule.ENDS:     # but every destination has to end
+                    break
+        return done
+
+    def _schedule_failed(self, items):
+        for channel, item in items:
+            self.event("schedule_failed", item["time"], channel)
+        if items:
+            self.alerts.add("schedule_failed", [(item["time"] + (f" ({self.said(channel)})" if self.said(channel) else ""), time.time()) for channel, item in items])
 
     def _happened(self, item):
         """What is set for one day happens once."""

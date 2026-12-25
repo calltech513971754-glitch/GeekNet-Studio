@@ -99,7 +99,7 @@ const GUIDE = [
       ["בזמן שידור או הקלטה, **קטע ממה ששודר עכשיו** שומר את הדקה האחרונה.", "أثناء البث أو التسجيل، **مقطع مما بُث الآن** يحفظ الدقيقة الأخيرة.", "While streaming or recording, **Clip what was just on air** keeps the last minute."],
       ["ליד הקלטה, **יצירת קטע** חותך חלק ממנה. צורה לאורך מתאימה ל-Shorts, ל-Reels ול-TikTok.", "بجانب تسجيل، **إنشاء مقطع** يقص جزءًا منه. الشكل الطولي مناسب لـ Shorts وReels وTikTok.", "Next to a recording, **Make a clip** cuts a part of it. The upright shape suits Shorts, Reels and TikTok."],
     ],
-    tip: ["אם המחשב כבוי בשעה שנקבעה, הפעולה לא מתבצעת אחר כך.", "إذا كان الحاسوب مطفأ في الساعة المحددة فلن يُنفّذ الإجراء لاحقًا.", "If the computer is off at the set time, the action is not carried out later."] },
+    tip: ["אם המחשב כבוי בשעה שנקבעה, סיום של שידור או הקלטה מתבצע מיד כשהוא נדלק. פעולה אחרת לא מתבצעת אחר כך, ויש על זה הודעה באירועים.", "إذا كان الحاسوب مطفأ في الساعة المحددة، فإن إنهاء البث أو التسجيل يُنفّذ فور تشغيله. أي إجراء آخر لا يُنفّذ لاحقًا، ويظهر ذلك في الأحداث.", "If the computer is off at the set time, the end of a stream or recording is carried out as soon as it is on again. Any other action is not carried out later, and the events say so."] },
   { symbol: "system", role: "admin", go: "settings",
     title: ["גיבוי ומצב המחשב", "النسخ الاحتياطي وحالة الحاسوب", "Backup and this computer"],
     steps: [

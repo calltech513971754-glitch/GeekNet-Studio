@@ -40,7 +40,7 @@ from aiortc import RTCPeerConnection, RTCSessionDescription
 from aiortc.mediastreams import AudioStreamTrack, VideoStreamTrack
 from PIL import Image
 
-from studio import VERSION, activity, alerts, backup, captions, clips, delay, discover, guests, media, office, picture, schedule, sound, store, support
+from studio import VERSION, activity, alerts, backup, captions, channel, clips, delay, discover, guests, media, office, picture, schedule, sound, store, support
 import network
 import repair
 import updater
@@ -2074,6 +2074,92 @@ class ScheduleTest(unittest.TestCase):
                     mock.patch.object(studio.store, "save", side_effect=OSError(28, "No space left on device")), self.assertLogs("studio", "ERROR"):
                 studio._keep_schedule(minute)
             self.assertEqual((done, [item["on"] for item in items]), (["record", "record"], [False, False]))
+
+    @staticmethod
+    def once(minute, action, target=""):
+        local = time.localtime(minute * 60)
+        return {"on": True, "days": [], "date": time.strftime("%Y-%m-%d", local), "time": time.strftime("%H:%M", local), "action": action, "target": target}
+
+    def switched_off(self, folder, minutes, *items, **channel):
+        """A studio with a destination on air and these items, as it is found when it was off for so many minutes."""
+        studio, now = Studio(folder), int(time.time() // 60)
+        studio.command("destination-save", {"name": "Local", "platform": "custom", "server": "rtmp://127.0.0.1:9/x", "key": "abcd1234"})
+        studio.command("alerts", {"on": True, "computer": False})
+        for item in items:
+            studio.command("schedule-save", item)
+        studio.state["channels"][0]["destinations"][0]["on"] = True
+        studio.state["channels"][0].update(channel)
+        studio.store.save()
+        (Path(folder) / "schedule-minute").write_text(str(now - minutes))       # the last thing that a running studio writes
+        os.utime(studio.store.path, ((now - minutes) * 60,) * 2)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def started(folder):
+        studio = Studio(folder)
+        studio.start()
+        try:
+            yield studio, studio.channels["program"]
+        finally:
+            studio.close()
+
+    def test_an_end_that_fell_while_the_studio_was_off(self):
+        """Nothing may be on air after the time that was set for its end."""
+        with tempfile.TemporaryDirectory() as folder:
+            now = int(time.time() // 60)
+            start = self.once(now - 7, "record")
+            self.switched_off(folder, 60, self.once(now - 9, "live-stop"), start, self.once(now - 90, "record"), self.once(now + 60, "record"))
+            went = []
+            with mock.patch.object(channel.Channel, "start_destination", lambda *_: went.append(1)), self.started(folder) as (studio, program):
+                self.assertEqual((went, program.state["destinations"][0]["on"]), ([], False))
+                self.assertFalse(json.loads((Path(folder) / "state.json").read_text())["channels"][0]["destinations"][0]["on"])
+                self.assertEqual(studio.activity.read(user="(schedule)")[0][0]["action"], "destination-stop")
+                # The start is told about and does not happen. What was due before the studio went off, or is still to come, stays.
+                self.assertIsNone(program.recorder)
+                self.assertEqual([event["name"] for event in studio.events if event["code"] == "schedule_failed"], [start["time"]])
+                self.assertIn(start["time"], studio.alerts.waiting[0][1]["message"])
+                self.assertEqual([item["on"] for item in sorted(program.state["schedule"], key=lambda item: (item["date"], item["time"]))], [True, False, False, True])
+            with self.started(folder) as (studio, program):
+                self.assertNotIn("schedule_failed", [event["code"] for event in studio.events])
+
+    def test_what_was_live_comes_back_when_no_end_was_missed(self):
+        now = int(time.time() // 60)
+        def comes_back(minutes, prepare=lambda folder: None):
+            with tempfile.TemporaryDirectory() as folder:
+                self.switched_off(folder, minutes, self.once(now - 9, "live-stop"))
+                prepare(Path(folder))
+                with self.started(folder) as (_, program):
+                    return program.state["destinations"][0]["on"]
+        self.assertFalse(comes_back(60))
+        self.assertTrue(comes_back(5))                      # the end was kept, and then somebody went live again
+        self.assertTrue(comes_back(-180))                   # the clock was wrong when the studio went off
+        self.assertTrue(comes_back(60, lambda folder: (folder / "schedule-minute").unlink()))               # the first start of this version
+        self.assertTrue(comes_back(60, lambda folder: os.utime(folder / "state.json", (now * 60,) * 2)))    # a version without the file ran since
+
+    def test_what_was_missed_counts_once(self):
+        monday = int(time.mktime((2026, 2, 2, 20, 0, 0, 0, 0, -1)) // 60)
+        item = {"on": True, "date": "", "target": "", "time": "20:00"}
+        daily, weekly, off = {**item, "days": list(range(7)), "action": "record"}, {**item, "days": [1], "action": "live-stop"}, {**item, "days": [1], "action": "live-stop", "on": False}
+        found = lambda before, now: schedule.missed([daily, weekly, off], monday + before, monday + now)
+        self.assertEqual(found(-1, 0), [weekly])            # a start in this very minute is still on time
+        self.assertEqual(found(-1, 1), [daily, weekly])
+        self.assertEqual(found(0, 60), [])
+        self.assertEqual(found(0, 3 * 24 * 60), [daily])
+        self.assertEqual(found(-9 * 24 * 60, 1), [daily, weekly])
+        self.assertEqual(schedule.missed([self.once(monday, "live-stop")], monday - 60, monday + 25 * 24 * 60)[0]["action"], "live-stop")
+
+    def test_every_destination_ends_even_when_one_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            studio, minute = Studio(folder), int(time.time() // 60)
+            for number in "12":
+                studio.command("destination-save", {"name": number, "platform": "custom", "server": "rtmp://127.0.0.1:9/x", "key": f"abcd{number}"})
+            program = studio.state["channels"][0]
+            for destination in program["destinations"]:
+                destination["on"] = True
+            program["schedule"], studio.minute = [{**self.once(minute, "live-stop"), "id": "t1"}], minute - 1
+            with mock.patch.object(studio.store, "save", side_effect=OSError(28, "No space left on device")), self.assertLogs("studio", "ERROR"):
+                studio._keep_schedule(minute)
+            self.assertEqual([item["on"] for item in program["destinations"]], [False, False])
 
 
 class DiscoverTest(unittest.TestCase):
