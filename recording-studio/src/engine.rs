@@ -2980,22 +2980,32 @@ mod tests {
         ];
         bench.engine.ask(Ask::Play { from: -24000, counted: 0, around: None, until: None, reels });
         bench.until("rolling", 3.0);
-        for (place, key) in [(10_000, 60), (40_000, 64), (70_000, 67)] {
+        // The card does what it is told when it calls next. So it is known between which frames that is, on a busy computer too.
+        let taken = bench.engine.recording.as_ref().unwrap().rolls[0].taken.clone();
+        let mut places = vec![];
+        for (key, down) in [(60, true), (60, false), (64, true), (64, false), (67, true)] {
+            // Until then, what was let go before is quiet.
+            let place = bench.engine.position() + 15_000;
             bench.run_to(place);
-            bench.engine.ask(Ask::Touch { touch: Touch::On { key, strength: 1.0 } });
-            if key == 64 {
+            let before = taken.load(Acquire);
+            bench.engine.ask(Ask::Touch { touch: if down { Touch::On { key, strength: 1.0 } } else { Touch::Off { key } } });
+            if (key, down) == (64, true) {
                 keys.sound = 10;
                 bench.engine.ask(Ask::Keys(keys.clone()));
                 bench.engine.ask(Ask::Keys(Keys { band_volume: -9.0, ..keys.clone() })); // nothing that is heard in the keys
             }
-            bench.run_to(place + 15_000);
-            if key != 67 {
-                bench.engine.ask(Ask::Touch { touch: Touch::Off { key } });
+            while taken.load(Acquire) < before + 2 * 256 {
+                std::thread::sleep(Duration::from_millis(1));
             }
+            places.push((before / 30) as u32..=taken.load(Acquire).div_ceil(30) as u32);
         }
-        // It is on the disk already, in case the power goes out.
-        std::thread::sleep(Duration::from_millis(1200));
-        assert_eq!(notes(&sound).notes.len(), 3);
+        // It is on the disk a moment later, in case the power goes out.
+        let there = || std::fs::read(crate::played::beside(Path::new(&sound))).ok().and_then(|data| crate::smf::read(&data).ok()).map_or(0, |midi| midi.notes.len());
+        let end = Instant::now() + Duration::from_secs(3);
+        while there() < 3 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(there(), 3);
         bench.engine.ask(Ask::Stop);
         assert_eq!(bench.until("recorded", 3.0)["error"], Value::Null);
         let (midi, sound) = (notes(&sound), whole(&sound));
@@ -3009,12 +3019,13 @@ mod tests {
             let strongest = |from: usize| sound[from..from + 60].iter().fold(0f32, |most, sample| most.max(sample.abs()));
             assert!(strongest(place - 90) < 0.02 && strongest(place + 15) > 0.02, "{} {} {}", note.key, strongest(place - 90), strongest(place + 15));
         }
-        assert!(midi.notes[..2].iter().all(|note| (15_000 / 30..15_000 / 30 + 200).contains(&note.length)), "{:?}", midi.notes);
+        let found = midi.notes.iter().flat_map(|note| [note.at, note.at + note.length]);
+        assert!(found.zip(&places).all(|(at, place)| place.contains(&at)), "{:?} {places:?}", midi.notes);
         assert_eq!((midi.notes[2].at + midi.notes[2].length, midi.end), (midi.end, (sound.len() as f64 / 30.0).round() as u32));
         // How the keys were set, for those that sound and not for those that were pressed.
         let voices: Vec<Voice> = midi.own.iter().map(|(_, own)| serde_json::from_slice(&own[8..]).unwrap()).collect();
         assert_eq!(voices.iter().map(|voice| (voice.sound.as_str(), voice.tuning[6], voice.tuning[4])).collect::<Vec<_>>(), [("kanun", -50.0, 0.0), ("piano", -50.0, 0.0)]);
-        assert_eq!((midi.own[0].0, midi.own[1].0), (0, midi.notes[1].at));
+        assert!(midi.own[0].0 == 0 && places[2].contains(&midi.own[1].0), "{:?} {places:?}", midi.own);
     }
 
     #[test]
@@ -3045,7 +3056,8 @@ mod tests {
         let began = bench.engine.starts().unwrap()[0];
         // The cable comes out, and a key was down.
         for channel in 0..16 {
-            says(&mut bench, &[0xB0 | channel, 123, 0]);
+            let time = says(&mut bench, &[0xB0 | channel, 123, 0]);
+            times.extend((channel == 9).then_some(time));
         }
         bench.engine.ask(Ask::Stop);
         assert_eq!(bench.until("recorded", 3.0)["error"], Value::Null);
@@ -3054,11 +3066,11 @@ mod tests {
         assert_eq!(midi.rest.iter().take(4).map(|(at, bytes)| (*at, &bytes[..])).collect::<Vec<_>>(), [(0, &[0xB3, 0, 121][..]), (0, &[0xB3, 7, 90]), (0, &[0xB3, 32, 5]), (0, &[0xC3, 40])]);
         assert_eq!(midi.notes.iter().map(|note| (note.channel, note.key, note.strength)).collect::<Vec<_>>(), [(4, 62, 80), (10, 36, 127)]);
         let place = |time: u64| ((time as f64 - began) * 48e-6 - first) / 30.0;
-        let found = [midi.notes[0].at, midi.rest[4].0, midi.notes[0].at + midi.notes[0].length, midi.notes[1].at];
+        let found = [midi.notes[0].at, midi.rest[4].0, midi.notes[0].at + midi.notes[0].length, midi.notes[1].at, midi.notes[1].at + midi.notes[1].length];
+        assert_eq!(found.len(), times[1..].len());
         for (found, time) in found.iter().zip(&times[1..]) {
             assert!((*found as f64 - place(*time)).abs() < 5.0, "{found} {}", place(*time));
         }
-        assert!(midi.notes[1].length < 600, "{:?}", midi.notes[1]);
     }
 
     #[test]
