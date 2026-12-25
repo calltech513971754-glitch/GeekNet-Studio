@@ -46,13 +46,13 @@ def run(*words, **more):
 
 
 def kernel(folder):
-    """The newest kernel of this Ubuntu, with all of its modules. Gives back its version."""
-    found = re.search(r"Depends: linux-image-(\S+)", run("apt-cache", "depends", "linux-image-generic"))[1]
+    """The kernel that the disc installs, with all of its modules. Gives back its version."""
+    found = re.search(r"Depends: linux-image-(\S+)", run("apt-cache", "depends", "linux-image-generic-hwe-24.04"))[1]
     root = folder / f"kernel-{found}"
     if not root.exists():
         packages = folder / "packages"
         packages.mkdir(parents=True, exist_ok=True)
-        run("apt-get", "download", *(f"{kind}-{found}" for kind in ("linux-image", "linux-modules", "linux-modules-extra")), cwd=packages)
+        run("apt-get", "download", *(f"{kind}-{found}" for kind in ("linux-image", "linux-modules")), cwd=packages)
         for package in packages.glob("*.deb"):
             run("dpkg-deb", "-x", package, folder / "unpacked")
         shutil.rmtree(packages)

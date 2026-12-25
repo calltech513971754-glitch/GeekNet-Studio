@@ -59,22 +59,30 @@ mv apt/cache/archives/*.deb disc/geeknet/debs/
 
 # ---------------------------------------------------------------- smaller than Ubuntu's own disc
 
-# The newer kernel, NVIDIA's drivers for servers and the build tools are not used. Ubuntu's package
+# Ubuntu's disc has two kernels. The newer one knows more computers from after 2024, such as their network cards, and only
+# one of the two fits. The older one, NVIDIA's drivers for servers and the build tools are not used. Ubuntu's package
 # list still names them. The check below makes sure that nothing which is installed is missing.
-rm -rf disc/casper/*hwe* disc/pool/restricted disc/pool/main/l/linux-hwe* disc/pool/main/l/linux-signed-hwe* \
-    disc/pool/main/l/linux-meta-hwe* disc/pool/main/l/llvm-toolchain-19 disc/pool/main/l/llvm-toolchain-20 \
+rm -rf disc/casper/vmlinuz disc/casper/initrd disc/casper/*.generic.* disc/pool/restricted disc/pool/main/l/linux-signed \
+    disc/pool/main/l/linux-meta disc/pool/main/l/llvm-toolchain-20 \
     disc/pool/main/m/mesa disc/pool/main/g/gcc-1* \
     disc/pool/main/x/xfonts-base disc/pool/main/x/xorg-server disc/pool/main/o/openvswitch
-rm -f disc/pool/main/l/linux/*6.8.0-31-* disc/pool/main/l/linux-signed/*6.8.0-31-*
+rm -f disc/pool/main/l/linux/*-6.8.0-*
 
 echo "deb [trusted=yes] file:$work/disc noble main restricted" > apt/sources.list
 apt-get "${options[@]}" -qq update
-for wanted in "linux-generic grub-pc" "linux-generic grub-efi-amd64 grub-efi-amd64-signed shim-signed efibootmgr lvm2"; do
+for wanted in "linux-generic-hwe-24.04 grub-pc" "linux-generic-hwe-24.04 grub-efi-amd64 grub-efi-amd64-signed shim-signed efibootmgr lvm2"; do
     # shellcheck disable=SC2086
     apt-get "${options[@]}" -qq install -y --download-only $wanted
 done
 
-# Ubuntu's disc holds the firmware twice: as packages, and unpacked inside the installer. Once is enough.
+# What is packed inside the installer: compilers, which it has no use for, and the firmware, which Ubuntu's disc holds
+# once more, as packages.
+kernel=${live%.squashfs}.generic-hwe.squashfs
+unsquashfs -q -n -d live "disc/casper/$kernel" >/dev/null
+rm -rf live/usr/src live/usr/lib/llvm-* live/usr/lib/linux-*tools-* live/usr/lib/x86_64-linux-gnu/lib{LLVM,clang}*
+rm "disc/casper/$kernel"
+mksquashfs live "disc/casper/$kernel" -comp xz -noappend -no-progress -quiet
+rm -rf live
 unsquashfs -q -n -d live "disc/casper/$live" >/dev/null
 rm -rf live/usr/lib/firmware/*
 install -m 644 "$here/firmware.service" live/etc/systemd/system/geeknet-firmware.service
