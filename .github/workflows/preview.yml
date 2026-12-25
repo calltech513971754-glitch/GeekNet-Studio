@@ -35,29 +35,44 @@ jobs:
           export PROGRAM="$(find "$RUNNER_TEMP/program" -name geeknet-recording -type f)"
           mkdir -p "$RUNNER_TEMP/first"
           python3 -u -B - <<'PYTHON'
-          import os, sys
+          import os, subprocess, sys, time
           from pathlib import Path
           sys.path.insert(0, "tests")
-          import pages
+          import by_hand, pages
           from test_whole import Studio
-          studio, hands = Studio(18605, faster=1), pages.ByHand("by-hand", Path(os.environ["RUNNER_TEMP"]) / "first")
+          folder = Path(os.environ["RUNNER_TEMP"]) / "first"
+          studio, hands = Studio(18605, faster=1), pages.ByHand("by-hand", folder)
+          def say(what, ask):
+              try:
+                  print(what, "|", ask(), flush=True)
+              except Exception as error:
+                  print(what, "| NOT:", str(error)[:300], flush=True)
           try:
-              hands.open(studio.client.address)
-              hands.there("form")
-              for size in ((1440, 900), (1280, 800), (390, 844)):
-                  hands.size(*size)
-                  print(hands.run("""() => {
-                    const heights = ["vh", "svh", "dvh", "lvh"].map((unit) => { const one = document.createElement("i"); one.style.cssText = `position:fixed;height:100${unit};width:1px`; document.body.append(one); const high = one.getBoundingClientRect().height; one.remove(); return `${unit} ${high}`; });
-                    return `inner ${innerWidth} ${innerHeight}, outer ${outerWidth} ${outerHeight}, page ${document.scrollingElement.scrollHeight} in ${document.scrollingElement.clientHeight}, ${heights.join(", ")}`;
-                  }"""))
-                  hands.shot("first")
+              secret = pages.prepare(studio)
+              person = pages.Person(hands, studio, secret)
+              try:
+                  person.comes_in()
+                  print("came in")
+              except AssertionError as error:
+                  print("did not come in:", error)
+              subprocess.run(["screencapture", "-x", folder / "80-all.png"])
+              say("state", lambda: hands.run("() => [document.visibilityState, document.hasFocus(), document.activeElement?.name, !!document.querySelector('form [name=code]')]"))
+              say("frame", lambda: hands.run("() => new Promise((go) => { requestAnimationFrame(() => go('comes')); setTimeout(() => go('does not come'), 1500); })"))
+              say("in front", lambda: by_hand.script('tell application "System Events" to get name of every process whose frontmost is true'))
+              say("windows", lambda: by_hand.events("get name of every window"))
+              say("parts", lambda: by_hand.events("get {role, description} of every UI element of window 1"))
+              say("sheets", lambda: by_hand.events("get entire contents of every sheet of window 1"))
+              say("all", lambda: by_hand.events("get role of every UI element of every window"))
+              say("others", lambda: by_hand.script('tell application "System Events" to get name of every process whose visible is true'))
+              by_hand.script('tell application "System Events" to key code 53')
+              time.sleep(2)
+              subprocess.run(["screencapture", "-x", folder / "81-escape.png"])
+              say("frame after Escape", lambda: hands.run("() => new Promise((go) => { requestAnimationFrame(() => go('comes')); setTimeout(() => go('does not come'), 1500); })"))
           finally:
               hands.end()
               studio.end()
           PYTHON
-          python3 -u -B tests/pages.py by-hand "$RUNNER_TEMP/plain"; echo "exit $?"
-          defaults write -g AppleShowScrollBars -string Always
-          python3 -u -B tests/pages.py by-hand "$RUNNER_TEMP/bars"; echo "exit $?"
+          defaults read com.apple.Safari | grep -i "autofill\|password" | head -20
       - name: Pictures
         if: ${{ !cancelled() }}
         run: |
