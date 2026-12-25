@@ -3,11 +3,12 @@ faults of the pages; and a hand that plays the keys and listens to files. The br
 comes with it: with Safari on a Mac, and with Chrome and Firefox on GitHub's computers. Firefox plays nothing without a
 sound card, or a pulseaudio that acts as if there was one.
 
-    python3 -B tests/pages.py safari|chrome|firefox|webkit [FOLDER]
+    python3 -B tests/pages.py safari|by-hand|chrome|firefox|webkit [FOLDER]
 
 FOLDER gets the pictures. PROGRAM=file names the program. Safari has to allow it once: sudo safaridriver --enable.
-"webkit" is the engine of Safari on Linux, WebKitGTK, whose bars for scrolling take room, as they do on a Mac with a mouse.
-It needs a screen, such as the one of xvfb-run."""
+"by-hand" is Safari without its driver, for a Mac that nobody uses at that moment: tests/by_hand.py says how. "webkit" is
+the engine of Safari on Linux, WebKitGTK, whose bars for scrolling take room, as they do on a Mac with a mouse. It needs a
+screen, such as the one of xvfb-run."""
 
 import base64
 import json
@@ -21,12 +22,14 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+from by_hand import Hands
 from client import Client, one_time_code
 from test_whole import PASSWORD, RATE, Studio, sound, style_file
 
 # The program that steers it, its port, and what it is told. Two of them can work at the same time.
 DRIVERS = {
     "safari": (["safaridriver", "--port", "{}"], 18591, {}),
+    "by-hand": ([], 18595, {}),
     "chrome": (["chromedriver", "--port={}"], 18592, {"goog:chromeOptions": {"args": ["--headless=new", "--no-sandbox"]}}),
     "firefox": (["geckodriver", "--port", "{}"], 18593, {"moz:firefoxOptions": {"args": ["-headless"]}}),
     "webkit": (["WebKitWebDriver", "--port={}"], 18594, {"browserName": "MiniBrowser", "webkitgtk:browserOptions": {"binary": "/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/MiniBrowser", "args": ["--automation"]}}),
@@ -134,6 +137,9 @@ class Browser:
         except urllib.error.HTTPError as error:
             raise AssertionError(f"{path}: {error.read().decode()[:600]}") from None
 
+    def open(self, address):
+        self.ask("POST", "/url", url=address)
+
     def run(self, what, *given):
         """A function in the page, also one that waits for something, and what it gives back. Firefox runs it beside the
         page: it sees what is drawn and the page's functions, but not what the page has declared with const and let."""
@@ -196,6 +202,12 @@ class Browser:
         self.output.close()
 
 
+class ByHand(Hands, Browser):
+    def __init__(self, name, folder):
+        super().__init__()
+        self.name, self.folder, self.count = name, folder, 0
+
+
 class Person:
     """Goes through the pages and writes down what is wrong."""
 
@@ -224,7 +236,7 @@ class Person:
 
     def comes_in(self):
         browser = self.browser
-        browser.ask("POST", "/url", url=self.studio.client.address)
+        browser.open(self.studio.client.address)
         browser.there("form [name=password]")
         browser.run(WATCH, LEVELS)
         self.look("sign-in")
@@ -518,7 +530,7 @@ class Person:
         if not browser.run("() => 'wakeLock' in navigator"):
             return print(f"{browser.name} does not let a page keep the screen on, or not without encryption")
         browser.click("main h1")
-        time.sleep(7 if browser.name == "safari" else 0)  # it forgets a touch after a few seconds
+        time.sleep(7 if browser.name in ("safari", "by-hand") else 0)  # it forgets a touch after a few seconds
         client.do("play", **{"from": 0})
         browser.until(lambda: browser.run("() => window.light?.released === false"), "a screen that stays on", 10)
         client.do("stop")
@@ -541,7 +553,7 @@ class Person:
             client.until(lambda state: not state["recording"] and len(state["whole"]["current"]["project"]["tracks"][track]["clips"]) == 1, 10, "a clip")
 
         try:
-            browser.ask("POST", "/url", url=client.address)
+            browser.open(client.address)
             browser.there("form [name=code]")
             browser.run(WATCH, LEVELS)
             self.look("new-studio")
@@ -626,7 +638,7 @@ def main(name, folder):
     browser = None
     try:
         secret = prepare(studio)
-        browser = Browser(name, folder)
+        browser = (ByHand if name == "by-hand" else Browser)(name, folder)
         person = Person(browser, studio, secret)
         steps = [("comes in", person.comes_in)]
         for size in SIZES:

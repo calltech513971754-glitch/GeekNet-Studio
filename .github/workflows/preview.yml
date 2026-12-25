@@ -1,5 +1,5 @@
-# Only for a while: why Safari does not come to its driver on macos-26-intel, the Mac that is mostly free, and what helps.
-# https://github.com/actions/runner-images/issues/15262
+# Only for a while: every page in the real Safari on macos-26-intel, where it opens no window for its driver, but does for a
+# person. https://github.com/actions/runner-images/issues/15262
 name: Preview
 on:
   push:
@@ -12,39 +12,33 @@ permissions:
 jobs:
   preview:
     runs-on: macos-26-intel
-    timeout-minutes: 40
-    steps:
-      - name: Safari and its driver
+    timeout-minutes: 60
+    defaults:
+      run:
         shell: bash
+        working-directory: recording-studio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo mdutil -a -i off || true
+      - run: rustup update stable --no-self-update && cargo build --release --locked 2>&1 | tail -2
+      - name: Every page in Safari, by hand
         run: |
-          set +e; set +o pipefail
-          picture() { screencapture -x -t jpg screen.jpg && sips -Z 1100 -s formatOptions 45 screen.jpg > /dev/null && echo "$1.jpg, a JPEG in base64: $(base64 -i screen.jpg)"; }
-          ask() {
-            echo "=== $1, $(date -u +%T)"
-            safaridriver --port 18591 --diagnose > driver.txt 2>&1 & driver=$!
-            sleep 2
-            answer=$(curl -s -m 170 -X POST http://localhost:18591/session -d '{"capabilities":{"alwaysMatch":{"browserName":"safari"}}}')
-            echo "$(date -u +%T) ${answer:0:700}"
-            picture "$2"
-            session=$(echo "$answer" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
-            [ -n "$session" ] && curl -s -m 20 -X DELETE "http://localhost:18591/session/$session"
-            kill $driver; wait $driver 2> /dev/null; tail -5 driver.txt; killall Safari 2> /dev/null; sleep 1; echo
-          }
-          sw_vers; csrutil status; id -un; launchctl managername
-          defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString
-          defaults read /Applications/Safari.app/Contents/Info CFBundleVersion
-          ls -la /usr/bin/safaridriver /Applications/Safari.app /System/Cryptexes/App/System/Applications 2>&1 | head -20
-          ps aux | grep -i "webinspector\|safari" | grep -v grep | cut -c1-200
-          sudo safaridriver --enable; echo "enabled $?"
-          ask "as it is" asis
-          log show --last 3m --style compact --predicate 'process == "Safari" OR process == "safaridriver" OR process == "webinspectord"' | grep -iv "coredata\|nsurlsession\|cfnetwork" | grep -i "inspect\|automation\|driver\|RWI\|denied\|error\|fail\|entitle\|launch" | cut -c1-330 | head -120
-          for one in ~/Library/Logs/com.apple.WebDriver/*; do echo "--- $one"; tail -40 "$one" | cut -c1-400; done
-          echo "=== a person opens it"; open -a Safari about:blank; sleep 12; picture opened; osascript -e 'quit app "Safari"' & sleep 5; killall Safari 2> /dev/null
-          ask "after it was opened once" once
-          ps aux | grep -i webinspectord | grep -v grep | cut -c1-160
-          sudo killall webinspectord; sleep 2
-          ask "after its inspector began again" again
-          open -a Safari about:blank; sleep 6
-          echo "=== while it is open"; safaridriver --port 18592 > driver.txt 2>&1 & sleep 2
-          curl -s -m 170 -X POST http://localhost:18592/session -d '{"capabilities":{"alwaysMatch":{"browserName":"safari"}}}' | cut -c1-700; echo
-          picture open
+          set +e
+          for one in AutoFillPasswords AutoFillFromAddressBook AutoFillCreditCardData AutoFillMiscellaneousForms; do defaults write com.apple.Safari $one -bool false; done
+          defaults write com.apple.dock autohide -bool true; killall Dock
+          export PROGRAM="$PWD/target/release/geeknet-recording"
+          python3 -u -B tests/pages.py by-hand "$RUNNER_TEMP/plain"; echo "exit $?"
+          defaults write -g AppleShowScrollBars -string Always
+          python3 -u -B tests/pages.py by-hand "$RUNNER_TEMP/bars"; echo "exit $?"
+      - name: Pictures
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP"
+          screencapture -x plain/99-screen.png
+          for one in plain/01-*.png plain/*-he-1440-song.png plain/*-en-800-score.png plain/*-he-390-song.png plain/99-screen.png bars/*-he-1440-song.png bars/*-en-800-song-2.png bars/*-ar-1024-played.png plain/*wrong.png bars/*wrong.png; do
+            [ -f "$one" ] || continue
+            sips -Z 1000 -s format jpeg -s formatOptions 50 "$one" --out picture.jpg > /dev/null
+            echo "$(echo "$one" | tr / _ | sed 's/\.[a-z]*$/.jpg/'), a JPEG in base64: $(base64 -i picture.jpg)"; sleep 1
+          done
