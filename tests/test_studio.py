@@ -1802,7 +1802,7 @@ class BackupTest(unittest.TestCase):
         Image.new("RGBA", (60, 40), (200, 0, 0, 255)).save(image, "PNG")
         first.command("logo", {"image": base64.b64encode(image.getvalue()).decode()})
         first.command("preview", {"id": source})
-        first.state["channels"][0]["destinations"][0]["on"] = True
+        first.state["channels"][0]["destinations"][0]["on"] = first.state["channels"][0]["recording"] = True
         data = first.make_backup("a-good-password")
         for secret in (b"camera-secret", b"abcd-stream-secret", "שער".encode(), b"youtube"):
             self.assertNotIn(secret, data)
@@ -1815,6 +1815,7 @@ class BackupTest(unittest.TestCase):
         channel = second.channels["program"]
         self.assertEqual((channel.state["preview"], channel.audio(source)["low"], channel.state["library"]), (source, 5, [kept]))
         self.assertEqual((channel.state["destinations"][0]["key"], channel.state["destinations"][0]["on"]), ("abcd-stream-secret", False))
+        self.assertFalse(channel.state["recording"])
         self.assertIsNotNone(channel.logo)
         self.assertIn(source, second.workers)
         second.command("source-save", {"name": "new", "kind": "test"})
@@ -2125,6 +2126,33 @@ class ScheduleTest(unittest.TestCase):
                 self.assertEqual([item["on"] for item in sorted(program.state["schedule"], key=lambda item: (item["date"], item["time"]))], [True, False, False, True])
             with self.started(folder) as (studio, program):
                 self.assertNotIn("schedule_failed", [event["code"] for event in studio.events])
+
+    def test_a_recording_goes_on_after_a_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.started(folder) as (studio, program):
+                studio.command("record", {"on": True})
+            with self.started(folder) as (studio, program):         # the same as after a power cut: nobody stopped it
+                self.assertTrue(program.recorder)
+                self.assertTrue(program.snapshot()["recording"]["on"])
+                studio.command("record", {"on": False})
+            with self.started(folder) as (studio, program):
+                self.assertIsNone(program.recorder)
+                studio.command("record", {"on": True})
+                studio.command("alerts", {"on": True, "computer": False})
+            with mock.patch.object(Studio, "_free_bytes", return_value=10 ** 9), self.started(folder) as (studio, program):
+                self.assertIsNone(program.recorder)
+                self.assertEqual(studio.events[-1]["code"], "disk_full")
+                self.assertEqual(len(studio.alerts.waiting), 1)
+            with self.started(folder) as (studio, program):         # that it stopped was told, so it does not start again by surprise
+                self.assertIsNone(program.recorder)
+
+    def test_a_recording_does_not_go_on_after_its_end(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.switched_off(folder, 60, self.once(int(time.time() // 60) - 9, "record-stop"), recording=True)
+            with self.started(folder) as (studio, program):
+                self.assertIsNone(program.recorder)
+                self.assertFalse(program.state["recording"])
+                self.assertEqual(studio.activity.read(user="(schedule)")[0][0]["action"], "record-stop")
 
     def test_what_was_live_comes_back_when_no_end_was_missed(self):
         now = int(time.time() // 60)

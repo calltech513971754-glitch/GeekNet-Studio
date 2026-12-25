@@ -126,6 +126,7 @@ def _check(state):
         require(_same_kind(channel, store.CHANNEL_DEFAULTS))
         choice(channel["delay"]["seconds"], delay.CHOICES)
         channel["captions"] = {"on": False, "language": choice(channel["captions"]["language"], captions.LANGUAGES)}
+        channel["recording"] = False
         choice(channel["transition"]["kind"], ("mix", "wipe"))
         number(channel["transition"]["duration"], 0.2, 5, "bad_request")
         number(channel["rotation"]["seconds"], 3, 3600, "bad_request")

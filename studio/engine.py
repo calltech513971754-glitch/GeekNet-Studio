@@ -317,11 +317,20 @@ class Studio:
             for channel in self.channels.values():
                 if channel.recorder and full:
                     channel.stop_recording()
-                    self.event("disk_full", channel=channel)
-                    self.alerts.add("disk_full")
+                    self.recording_stopped(channel)
                 if channel.too_slow():
                     self.event("too_slow", channel=channel)
                     log.warning("the computer is too slow for these video settings")
+
+    def recording_stopped(self, channel):
+        """The disk is full. Told about, and not tried again at the next start."""
+        channel.state["recording"] = False
+        self.event("disk_full", channel=channel)
+        self.alerts.add("disk_full")
+        try:
+            self.store.save()
+        except OSError as error:
+            log.error("the settings could not be saved: %s", error)
 
     def _keep_schedule(self, now):
         if now < self.minute - schedule.LATE_MINUTES:       # the clock was ahead, and was corrected; a small step back just waits
@@ -710,7 +719,7 @@ class Studio:
         if name == "hide":
             return "", {"on": state["hidden"]}
         if name == "record":
-            return "", {"on": bool(channel.recorder)}
+            return "", {"on": state["recording"]}
         if name.startswith("alerts"):
             found = state["alerts"]
             return "", {"alerts_on": found["on"], "alert_address": found["topic"], "alert_seconds": found["seconds"],
@@ -1257,6 +1266,7 @@ class Studio:
 
     def _record(self, channel, request):
         if flag(request.get("on")) == bool(channel.recorder):
+            channel.state["recording"] = request["on"]      # at a start, a missed end comes before the recording is resumed
             return
         if channel.recorder:
             channel.stop_recording()

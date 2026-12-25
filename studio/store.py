@@ -42,6 +42,7 @@ DEFAULTS = {
 }
 CHANNEL_DEFAULTS = {
     "destinations": [], "audio": {},
+    "recording": False,                     # whether it goes on after a restart
     "program": None, "preview": None, "hidden": False,
     "transition": {"kind": "mix", "duration": 0.8},
     "master": {"volume": 0, "muted": False, "low": 0, "mid": 0, "high": 0, "cut": False},
