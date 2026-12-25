@@ -93,6 +93,7 @@ impl Library {
         Ok(match kind {
             Kind::Clap => Library::Clap(crate::clap::Library::open(path)?),
             Kind::Vst3 => Library::Vst3(crate::vst3::Library::open(path)?),
+            Kind::Au => return trouble("plug_no_file"),
         })
     }
 

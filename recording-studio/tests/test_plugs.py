@@ -266,6 +266,21 @@ class Plugs(unittest.TestCase):
         client.until(lambda state: state["whole"]["plugs"][str(plug)]["state"] == "ready", 30, "the plug-in")
         self.assertEqual({knob["id"]: knob["value"] for knob in client.get(f"plugs/{plug}")["knobs"]}[GAIN], -3)
 
+    def test_a_song_with_an_audio_unit(self):
+        """From a newer studio on a Mac. It opens, says what is missing, and forgets nothing."""
+        self.song()
+        plug = self.add()
+        self.client.do("shut")
+        file = self.studio.data / "projects" / self.id / "project.json"
+        project = json.loads(file.read_text())
+        project["tracks"][0]["plugs"][0].update(kind="au", code="aufx dely appl", name="AUDelay", maker="Apple")
+        file.write_text(json.dumps(project))
+        self.client.do("open", id=self.id)
+        self.client.until(lambda state: state["whole"]["plugs"][str(plug)]["error"] == "plug_no_file", 20, "the word that it is not there")
+        self.client.do("add_track", name="עוד")         # so that it is written again
+        kept = json.loads(file.read_text())["tracks"][0]["plugs"][0]
+        self.assertEqual((kept["kind"], kept["code"], kept["name"]), ("au", "aufx dely appl", "AUDelay"))
+
     def test_who_may_do_what(self):
         self.song()
         plug = self.add()

@@ -13,6 +13,8 @@ pub const MOST_PLUGS: usize = 8;
 pub enum Kind {
     Clap,
     Vst3,
+    /// Audio Units of a Mac. None is run yet, but a song with one from a newer studio opens here and keeps it.
+    Au,
 }
 
 /// One plug-in of a file, as it describes itself.

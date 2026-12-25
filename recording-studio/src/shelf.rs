@@ -114,6 +114,7 @@ fn files(kind: Kind, folder: &Path, deep: usize, list: &mut Vec<PathBuf>) {
     let ending = match kind {
         Kind::Clap => "clap",
         Kind::Vst3 => "vst3",
+        Kind::Au => return,
     };
     let mut entries: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
     entries.sort();

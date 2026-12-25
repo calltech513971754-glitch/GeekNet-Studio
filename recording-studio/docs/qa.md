@@ -39,7 +39,7 @@ As of 25 December 2026, version 0.3.2.
 | --- | --- | --- |
 | `cargo test` | Linux, also on an ARM processor | 111 tests of the engine, mixer, keys, tuning, sounds, plug-ins, files, copies, library, KORG sets and sign-in |
 | `cargo test -- --ignored` | Linux | The 30 minutes |
-| `tests/test_*.py` | Linux, also on an ARM processor, and a Mac before its application is released | 84 tests of the whole program through its own address, as people and strangers use it. Those with a file server need Samba, so a Mac runs 76 of them |
+| `tests/test_*.py` | Linux, also on an ARM processor, and a Mac before its application is released | 85 tests of the whole program through its own address, as people and strangers use it. Those with a file server need Samba, so a Mac runs 77 of them |
 | `tests/pages.py` | Chrome and Firefox on Linux, Safari on a Mac | Every page and its questions in Hebrew, Arabic and English, at 1440, 1024 and 800 wide: nothing is cut or lies on something else, no word is missing, and no page has a fault. A hand plays the keys, and listens to a file and to an export, and the screen stays on while a song plays |
 | `python3 licenses.py --check` | Linux | The list of licences against what is built in |
 | `tests/soundcard.py` | A small virtual computer with Ubuntu's kernel | The cable at two rates and buffers; measuring; a computer that stands still for 0.4 seconds; the card's own levels; the card pulled out and put back; three cards with other samples, one of them with 18 inputs; a keyboard and a KORG at its MIDI plugs, pulled out while a key is held |
@@ -109,7 +109,7 @@ In this order, because each depends on the one before:
 1. **The sound card on the studio's computer.** Record 30 minutes with all inputs. Look for "skipped" in the notes. Measure the latency with a cable.
 2. **A singer** with headphones: is the delay comfortable, and does the voice sit on the beat?
 3. **The Pa4X.** Save everything to a SET first. Then: does the studio find its model over USB? Does Import SMF take a rhythm? Does a new set with one user bank load, and is everything else still there?
-4. **A Mac mini M4**: opening the application, the question of macOS about the microphone, which never came onto the screen of GitHub's Macs, the same as 1, and the plug-ins that are installed there.
+4. **A Mac mini M4**: opening the application, which macOS stops at first because nobody has signed it, the same as 1, and the plug-ins that are installed there. The question about the microphone was answered by the test on a Mac with macOS 15, and the card opened at once. On macOS 26 it never came onto the screen of GitHub's Macs.
 5. **The QNAP**: turning on the copies in the settings, and bringing one project back from there.
 6. **A tablet** as a second screen, with fingers.
 
