@@ -917,6 +917,7 @@ function newsButton() {
 // What is written here stays when the screen changes. It goes when it is sent, or when the person signs out.
 const noFault = () => ({ kind: "bug", words: "", contact: "", details: true, pictures: [] });
 let fault = noFault();
+let adding = Promise.resolve();     // the pictures that are still being read, so that a quick send does not leave them out
 let comingFrom = "production";      // the screen before this one, which is what a screenshot shows
 const MAX_PICTURES = 4, MAX_SHOT = 3_900_000;
 const IDEA = "[improvement]";       // in English, for whoever sorts the reports
@@ -954,7 +955,7 @@ const faultText = () => [`${fault.kind === "idea" ? `${IDEA} ` : ""}${fault.word
 function faultForm() {
   const pictures = h("div", { className: "shots" });
   const file = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", multiple: true, hidden: true,
-    onchange: async () => { const chosen = [...file.files]; file.value = ""; for (const picture of chosen) await add(picture); } });
+    onchange: () => { const chosen = [...file.files]; file.value = ""; chosen.forEach(add); } });
   const shown = h("pre", { className: "ltr details", hidden: true, tabIndex: 0 });
   const error = h("p", { className: "error", role: "alert" });
   const send = h("button", { type: "submit", className: "main" }, t("fault_send"));
@@ -971,11 +972,12 @@ function faultForm() {
       button(t("remove"), () => { fault.pictures.splice(index, 1); drawPictures(); }, "quiet", { symbol: "remove", "aria-label": `${t("remove")}: ${t("fault_picture_number", index + 1)}` }))),
     ...fault.pictures.length ? [h("p", { className: "muted" }, t("fault_picture_note"))] : []);
   }
-  async function add(picture) {
+  const add = (picture) => adding = adding.then(async () => {
     if (fault.pictures.length >= MAX_PICTURES) return toast(t("fault_enough_pictures", MAX_PICTURES));
-    try { fault.pictures.push({ data: await readImage(picture, 1920, 1920, "image/jpeg"), note: "" }); } catch (problem) { toast(problem.message); }
-    drawPictures();
-  }
+    const draft = fault;
+    try { draft.pictures.push({ data: await readImage(picture, 1920, 1920, "image/jpeg"), note: "" }); } catch (problem) { return toast(problem.message); }
+    if (pictures.isConnected) drawPictures(); else if (state && page === "faults") draw();
+  });
   // The browser asks which window. The screen before this one comes back while the picture is taken.
   async function capture() {
     let stream;
@@ -1003,6 +1005,7 @@ function faultForm() {
     send.disabled = true;
     error.textContent = "";
     try {
+      await adding;
       const { number } = await post("report", { text: faultText(), contact: fault.contact, shot: await joinPictures(fault.pictures), details: fault.details, language });
       toast(number ? t("fault_sent", `#${number}`) : t("fault_waiting"));
       fault = noFault();
