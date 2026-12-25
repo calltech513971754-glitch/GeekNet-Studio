@@ -14,7 +14,7 @@ A studio's computer stands in a network with other people's computers and phones
 | Password | At least 10 characters, kept with scrypt (N 32768, r 8, p 1) and a salt of its own |
 | Second step | A code from an authenticator app, for everybody. A code works once. Eight recovery codes |
 | Guessing | Five wrong tries lock the name for a minute. The answer does not tell whether a name exists |
-| Session | 256 random bits in a cookie that pages cannot read, for 12 hours, only in memory: restarting the studio signs everybody out |
+| Session | 256 random bits in a cookie that pages cannot read, for 12 hours, only in memory: restarting the studio signs everybody out. A session that began with encryption stays with it: its cookie has a name that browsers take only from an encrypted answer |
 | Roles | Every request is checked by the server, not only hidden in the page |
 | The microphone at the desk | Only an engineer opens it. It closes after 2.5 seconds unless the page says again that the button is held, and at once when the page or its connection goes away |
 | What was done | The last 500 activities, for administrators. Passwords, codes and sound are never in it |
@@ -23,7 +23,8 @@ A studio's computer stands in a network with other people's computers and phones
 
 | | |
 | --- | --- |
-| In the network | HTTPS with a certificate that the computer made itself, so the browser warns the first time. It can be closed to the network, on a Mac also while it runs: whoever is connected from another computer is out at once |
+| In the network | HTTPS with a certificate that the computer made itself, so the browser of a tablet or another computer warns the first time. Whoever comes from there without encryption is only told the encrypted address, before the studio looks at anything else. It can be closed to the network, on a Mac also while it runs: whoever is connected from another computer is out at once |
+| On the studio's own computer | Its browser comes without encryption, because nobody is on the way. Whether somebody is on this computer is taken from the connection, and not from what the request says |
 | Pages of other sites | The Origin has to be the studio's own, also for the WebSocket. Only JSON and raw files are accepted, which a form cannot send |
 | Names that lead here (DNS rebinding) | Only the computer's own addresses and names are answered |
 | Scripts and frames | A content policy allows only what the studio itself sends. Nothing is loaded from elsewhere |
@@ -89,7 +90,7 @@ It holds no recordings, no sounds or styles of KORG, no names of clients and no 
 ## Known limits
 
 - The recordings are not encrypted on the disk. Whoever takes the disk has them. The installation can encrypt the whole disk instead.
-- The certificate is self-made. The first warning of the browser has to be accepted once, and it should only be accepted in the studio's own network.
+- The certificate is self-made. On a tablet or another computer the first warning of the browser has to be accepted once, and it should only be accepted in the studio's own network.
 - The copies on another computer hold the projects. The library, the instruments, the backups of a KORG, the settings and the users stay on this computer only.
 - The application for the Mac is not signed with an Apple account.
 - A plug-in runs with the studio's own rights, as said above.

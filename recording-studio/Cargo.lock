@@ -829,6 +829,7 @@ dependencies = [
  "symphonia",
  "sysinfo",
  "tokio",
+ "tower-layer",
  "vst3",
  "zip",
 ]

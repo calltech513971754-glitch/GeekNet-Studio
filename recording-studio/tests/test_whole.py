@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -710,8 +711,47 @@ class Strangers(unittest.TestCase):
             if path == "live":
                 headers = {"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "AAAAAAAAAAAAAAAAAAAAAA==", "Origin": self.client.address}
             self.assertEqual(nobody.send(method, f"/api/{path}", b'{"do":"stop"}' if method == "POST" else None, headers)[0], 401, path)
-        nobody.cookie = "recording-session=" + "0" * 64
+        nobody.cookie = "__Host-recording-session=" + "0" * 64
         self.assertEqual(nobody.send("GET", "/api/state")[0], 401)
+
+    def test_this_computer_needs_no_encryption(self):
+        """Its own browser would only warn of the certificate. A session that began with encryption stays with it."""
+        self.client.post("users", {"do": "add", "name": "near", "password": PASSWORD, "role": "engineer"})
+        near = Client(f"http://127.0.0.1:{self.studio.port}").sign_in("near", PASSWORD)
+        self.assertEqual(near.get("me")["name"], "near")
+        live = near.live()
+        self.assertTrue(live.hear())
+        live.close()
+        for one, other, name in ((near, self.client, "recording-session"), (self.client, near, "__Host-recording-session")):
+            self.assertEqual(one.cookie.split("=")[0], name)
+            thief = Client(other.address)
+            thief.cookie = one.cookie
+            line = thief.live()
+            line.close()
+            self.assertEqual((thief.send("GET", "/api/me")[0], line.status), (401, 401), name)
+        self.assertEqual(near.send("POST", "/api/do", b'{"do":"stop"}', {"Content-Type": "application/json", "Origin": self.client.address})[0], 403)
+        cookie = near.send("POST", "/api/logout", b"{}", {"Content-Type": "application/json"})[1]["Set-Cookie"]
+        self.assertTrue(cookie.startswith("recording-session=;") and "Secure" not in cookie, cookie)
+        self.assertEqual((near.send("GET", "/api/me")[0], self.client.send("GET", "/api/me")[0]), (401, 200))
+
+    def test_another_computer_needs_encryption(self):
+        """Without it, all that it hears is where to go."""
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as way:
+            way.connect(("192.0.2.1", 9))       # sends nothing, and tells how the network knows this computer
+            place = f"{way.getsockname()[0]}:{self.studio.port}"
+        far = Client(f"http://{place}")
+        far.cookie = self.client.cookie.replace("__Host-", "")
+        for method, path, body in (("GET", "/", None), ("GET", "/api/me", None), ("GET", "/api/exports/x.wav?a=1&b=2", None), ("POST", "/api/do", b'{"do":"stop"}'), ("POST", "/api/login", b"{}")):
+            status, headers, data = far.send(method, path, body, {"Content-Type": "application/json"})
+            self.assertEqual((status, headers["Location"], headers["Set-Cookie"], data), (307, f"https://{place}{path}", None, b""), path)
+        self.assertEqual(far.send("GET", "/", None, {"Host": "evil.example"})[0], 421)
+        safe = Client(f"https://{place}")
+        safe.cookie = self.client.cookie
+        lines = far.live(), safe.live()
+        self.assertEqual([line.status for line in lines], [307, 101])
+        self.assertEqual(safe.get("me")["name"], "admin")
+        for line in lines:
+            line.close()
 
     def test_what_every_role_may_do(self):
         track = self.client.project()["tracks"][0]
@@ -789,7 +829,7 @@ class Strangers(unittest.TestCase):
             if status == 200:
                 break
         if status == 200:       # otherwise both codes of this minute were used by other tests
-            for word in ("HttpOnly", "SameSite=Strict", "Secure", "Path=/"):
+            for word in ("__Host-recording-session=", "HttpOnly", "SameSite=Strict", "Secure", "Path=/"):
                 self.assertIn(word, headers["Set-Cookie"])
 
     def test_a_path_leads_nowhere_else(self):

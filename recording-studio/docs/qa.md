@@ -37,12 +37,12 @@ As of 25 December 2026, version 0.3.1.
 
 | | Where | |
 | --- | --- | --- |
-| `cargo test` | Linux | 109 tests of the engine, mixer, keys, tuning, sounds, plug-ins, files, copies, library, KORG sets and sign-in |
+| `cargo test` | Linux, also on an ARM processor | 109 tests of the engine, mixer, keys, tuning, sounds, plug-ins, files, copies, library, KORG sets and sign-in |
 | `cargo test -- --ignored` | Linux | The 30 minutes |
-| `tests/test_*.py` | Linux, and a Mac before its application is released | 73 tests of the whole program through its own address, as people and strangers use it. Those with a file server need Samba, so a Mac runs 65 of them |
+| `tests/test_*.py` | Linux, also on an ARM processor, and a Mac before its application is released | 75 tests of the whole program through its own address, as people and strangers use it. Those with a file server need Samba, so a Mac runs 67 of them |
 | `python3 licenses.py --check` | Linux | The list of licences against what is built in |
 | `tests/soundcard.py` | A small virtual computer with Ubuntu's kernel | The cable at two rates and buffers; measuring; a computer that stands still for 0.4 seconds; the card's own levels; the card pulled out and put back; three cards with other samples, one of them with 18 inputs; a keyboard and a KORG at its MIDI plugs |
-| `tests/application.py` | A Mac of GitHub, before the application is released | Another program opens it as a person does, reads its window and presses its buttons: the first setup with the code from the window, the question of macOS for the microphones answered with no and with yes, the network switched on and off while somebody is signed in, the window closed and opened, quitting while recording, a studio that runs already, Hebrew and Arabic |
+| `tests/application.py` | A Mac of GitHub, before the application is released | Another program opens it as a person does, reads its window and presses its buttons: the first setup with the code from the window, what the studio says when macOS blocks the microphones and when it waits for an answer, the network switched on and off while somebody works in the browser of that Mac and on another computer, the window closed and opened, quitting while recording, a studio that runs already, Hebrew and Arabic |
 | `tests/installation.py` | A computer of GitHub | Installing as a service, updating, going back, falling and starting again, and the plug-ins and the copies to a file server inside the service |
 | `iso/try.py --recording` | Two empty virtual computers, one with UEFI and one with BIOS | Installing both studios from the disc without a network, recording 30 seconds, a plug-in on the voice, and a power cut while recording |
 | By hand in a browser | Chromium, at 1440, 768 and 360 wide, with a mouse and with a finger | Dragging, cutting, looping, tuning, sounds, instruments, plug-ins, users, KORG, keys, library, a project to its file and back, setting up the copies and bringing one back, a lost connection |
@@ -84,6 +84,8 @@ As of 25 December 2026, version 0.3.1.
 - The window of the application on a Mac waited for a picture that macOS keeps of every application. On GitHub's busy Mac it came minutes later, or not at all, and until then there was no window and no way to quit.
 - A page on a tablet that had its line for the meters and the keys open would have kept it after the network was switched off.
 - A sound card that another program held was reported with a code instead of words.
+- When a Mac let tablets in, its own browser had to come with encryption as well. The page that was open lost the studio, and Safari warned of the certificate.
+- On an ARM processor with Linux the program could not be built.
 
 ## What only a real device can tell
 
@@ -92,7 +94,7 @@ In this order, because each depends on the one before:
 1. **The sound card on the studio's computer.** Record 30 minutes with all inputs. Look for "skipped" in the notes. Measure the latency with a cable.
 2. **A singer** with headphones: is the delay comfortable, and does the voice sit on the beat?
 3. **The Pa4X.** Save everything to a SET first. Then: does the studio find its model over USB? Does Import SMF take a rhythm? Does a new set with one user bank load, and is everything else still there?
-4. **A Mac mini M4**: opening the application, the question for the microphone, the same as 1, and the plug-ins that are installed there.
+4. **A Mac mini M4**: opening the application, the question of macOS about the microphone, which never came onto the screen of GitHub's Macs, the same as 1, and the plug-ins that are installed there.
 5. **The QNAP**: turning on the copies in the settings, and bringing one project back from there.
 6. **A tablet** as a second screen, with fingers.
 

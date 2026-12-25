@@ -25,7 +25,7 @@ from client import Client, Refused
 NAME = "studio.geeknet.recording"
 DATA = Path.home() / "GeekNet Recording"
 ANSWERS = Path.home() / "Library/Application Support/com.apple.TCC/TCC.db"      # to the questions of macOS
-HERE, SAFE = "http://localhost:8490", "https://localhost:8490"
+HERE = "http://localhost:8490"
 CODE = r"[A-Z0-9]{4}-[A-Z0-9]{4}"
 PASSWORD = "a password for tests"
 RATE = 48_000
@@ -73,7 +73,6 @@ tell application "System Events" to tell (first %s)
     click item %d of allParts
 end tell
 """
-WINDOWS = 'tell application "System Events" to get name of every process whose (count of windows) > 0'
 
 Part = namedtuple("Part", "whose window number role subrole title value enabled")
 
@@ -118,9 +117,9 @@ def quit_it():
     subprocess.Popen(["osascript", "-e", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def health(address=HERE):
+def health():
     try:
-        return json.loads(Client(address).send("GET", "/api/health")[2])
+        return json.loads(Client(HERE).send("GET", "/api/health")[2])
     except (OSError, http.client.HTTPException):
         return {}
 
@@ -160,7 +159,6 @@ class Application:
 
     def enter(self):
         """Signs in again. A code of the second step works only once, so there may be a wait for the next one."""
-        self.client.address, self.client.where = HERE, Client(HERE).where
         until(health, "the studio")
         while True:
             try:
@@ -246,24 +244,44 @@ def microphones(application):
     assert not blocked() and not notes(application), notes(application)
 
 
+def for_others():
+    """What the window says about where they find this Mac."""
+    return [text for text in texts() if re.fullmatch(r"https://[0-9.]+:8490", text)]
+
+
+def listens(line, seconds=2):
+    """Whether the studio still speaks there, after all that it had said before."""
+    end = time.monotonic() + seconds
+    try:
+        while time.monotonic() < end:
+            if line.hear() is None:
+                return False
+    except OSError:
+        return False
+    return True
+
+
 def network(application):
-    """Switched on and off in the window, while somebody works."""
+    """Switched on and off in the window, while somebody works in the browser of this Mac and on a tablet."""
     client = application.client
+    line = client.live()
     assert until(switch, "the window").value == "0"
     press(switch())
-    until(lambda: health(SAFE), "an answer with encryption")
-    far = until(lambda: [text for text in texts() if re.fullmatch(r"https://[0-9.]+:8490", text)], "an address for others")[0]
-    assert SAFE in texts() and switch().value == "1" and not health(), texts()
-    assert answers(far), far
-    client.address, client.where = SAFE, Client(SAFE).where
-    assert client.state()       # still signed in
+    far = until(for_others, "an address for others")[0]
+    until(lambda: answers(far), "an answer there")
+    assert HERE in texts() and switch().value == "1", texts()
+    assert client.state() and listens(line)     # the page that was open goes on
+    tablet = Client(far)
+    tablet.cookie = f"__Host-{client.cookie}"
+    away = tablet.live()
+    assert listens(away)
+    status, headers, _ = Client(far.replace("https", "http")).send("GET", "/")
+    assert (status, headers["Location"]) == (307, f"{far}/"), (status, headers)
     application.picture("network", window=True)
     press(switch())
-    until(health, "an answer without encryption")
-    until(lambda: HERE in texts() and far not in texts() and switch().value == "0", "a window without the address for others")
-    assert not answers(far)
-    client.address, client.where = HERE, Client(HERE).where
-    assert client.state()
+    until(lambda: not for_others() and switch().value == "0", "a window without the address for others")
+    until(client.state, "an answer here")
+    assert listens(line) and not listens(away) and not answers(far)
 
 
 def window(application):
@@ -361,7 +379,7 @@ def languages(application):
         until(lambda: any(words in text for text in texts()), f"the setup code in {language}")
         application.picture(f"{language}-code", window=True)
         press(switch())
-        until(lambda: health(SAFE) and [text for text in texts() if text.startswith("https://") and text != SAFE], "an answer with encryption")
+        until(for_others, "an address for others")
         application.picture(f"{language}-network", window=True)
         quit_it()
         application.gone()
@@ -382,9 +400,9 @@ def main():
             failed.append(part.__name__)
             traceback.print_exc()
             application.picture(f"{part.__name__}-failed")
-            for see in (look, lambda: look(QUESTIONS), lambda: [script(WINDOWS)]):
+            for whose in (APPLICATION, QUESTIONS):
                 try:
-                    print(*see(), sep="\n", flush=True)
+                    print(*look(whose), sep="\n", flush=True)
                 except (OSError, subprocess.TimeoutExpired) as error:
                     print(error, flush=True)
             if part is first:

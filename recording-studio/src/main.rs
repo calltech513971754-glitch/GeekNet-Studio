@@ -49,19 +49,27 @@ mod wav;
 mod wire;
 
 use crate::copies::run_copies;
-use crate::server::{App, VERSION, router};
+use crate::server::{App, VERSION, Way, router};
 use crate::studio::{Studio, lock, run_engine, run_shelf};
 use crate::users::{Role, Users};
+use axum::Extension;
+use axum::middleware::AddExtension;
+use axum_server::accept::Accept;
+use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::error::Error;
 use std::io::{BufRead, IsTerminal, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Command;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
+use tower_layer::Layer;
 
 const PORT: u16 = 8490;
 /// No letters that look like others.
@@ -224,8 +232,9 @@ struct Door {
 }
 
 impl Door {
+    /// For this computer itself. That never changes, whether others may come or not.
     fn here(&self) -> String {
-        format!("{}://localhost:{}", if self.network { "https" } else { "http" }, self.port)
+        format!("http://localhost:{}", self.port)
     }
 
     /// The code as it is easy to read.
@@ -312,7 +321,7 @@ fn run(folder: &Path, open: bool, front: &Arc<Front>) -> Result<(), Box<dyn Erro
         voices: Default::default(),
         sample: Default::default(),
         activity: activity::Activity::new(folder),
-        tls: net.network.into(),
+        network: net.network.into(),
         setup: Mutex::new(code),
         setup_done: Box::new(move || done.door().into_iter().for_each(|door| done.show(Door { code: None, ..door }))),
         names,
@@ -348,7 +357,7 @@ async fn answer(app: Arc<App>, mut listener: std::net::TcpListener, folder: &Pat
     let port = listener.local_addr()?.port();
     let locks = |network: bool| if network { certificate(folder, &app.names).map(Some) } else { Ok(None) };
     let there = |net: Net| -> Result<_, Box<dyn Error>> { Ok((listen(&Net { port: Some(port), ..net })?, locks(net.network)?)) };
-    let mut tls = locks(app.tls.load(Relaxed))?;
+    let mut tls = locks(app.network.load(Relaxed))?;
     let mut stop = std::pin::pin!(asked_to_stop());
     loop {
         listener.set_nonblocking(true)?;
@@ -371,35 +380,63 @@ async fn answer(app: Arc<App>, mut listener: std::net::TcpListener, folder: &Pat
                 there(Net { network: tls.is_some(), port: None })?
             }
         };
-        app.tls.store(tls.is_some(), Relaxed);
+        app.network.store(tls.is_some(), Relaxed);
         front.door().into_iter().for_each(|door| front.show(Door { network: tls.is_some(), ..door }));
     }
 }
 
 async fn serve(app: Arc<App>, listener: std::net::TcpListener, tls: Option<(PathBuf, PathBuf)>, handle: axum_server::Handle<SocketAddr>) -> Result<(), Box<dyn Error>> {
-    let service = router(app).into_make_service_with_connect_info::<SocketAddr>();
-    // Whoever connects and says nothing does not keep a place.
-    let patience = Duration::from_secs(20);
-    match tls {
-        Some((certificate, key)) => {
-            #[allow(deprecated)] // the newer one needs a C compiler, and brings nothing inside a home network
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            let config = axum_server::tls_rustls::RustlsConfig::from_pem_file(certificate, key).await?;
-            // Only HTTP/1.1, which has the header that says how the studio was called, and the socket for the meters.
-            let mut one = (*config.get_inner()).clone();
-            one.alpn_protocols = vec![b"http/1.1".to_vec()];
-            config.reload_from_config(Arc::new(one));
-            let mut server = axum_server::from_tcp_rustls(listener, config)?.handle(handle);
-            server.http_builder().http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(patience);
-            server.serve(service).await?;
-        }
-        None => {
-            let mut server = axum_server::from_tcp(listener)?.handle(handle);
-            server.http_builder().http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(patience);
-            server.serve(service).await?;
-        }
+    let mut porter = Porter(None);
+    if let Some((certificate, key)) = tls {
+        #[allow(deprecated)] // the newer one needs a C compiler, and brings nothing inside a home network
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let config = RustlsConfig::from_pem_file(certificate, key).await?;
+        // Only HTTP/1.1, which has the header that says how the studio was called, and the socket for the meters.
+        let mut one = (*config.get_inner()).clone();
+        one.alpn_protocols = vec![b"http/1.1".to_vec()];
+        config.reload_from_config(Arc::new(one));
+        porter = Porter(Some(config));
     }
+    let mut server = axum_server::from_tcp(listener)?.handle(handle).acceptor(porter);
+    server.http_builder().http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(PATIENCE);
+    server.serve(router(app).into_make_service_with_connect_info::<SocketAddr>()).await?;
     Ok(())
+}
+
+/// Whoever connects and says nothing does not keep a place.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Hears by the first byte whether somebody speaks encrypted, and tells the pages how each one came. The browser of
+/// this computer need not: it has nobody on the way, and would only warn of a certificate that is home-made.
+#[derive(Clone)]
+struct Porter(Option<RustlsConfig>);
+
+trait Line: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Line for T {}
+
+impl<S: Send + 'static> Accept<TcpStream, S> for Porter {
+    type Stream = Box<dyn Line>;
+    type Service = AddExtension<S, Way>;
+    type Future = Pin<Box<dyn Future<Output = std::io::Result<(Self::Stream, Self::Service)>> + Send>>;
+
+    fn accept(&self, stream: TcpStream, service: S) -> Self::Future {
+        let mut locks = self.0.clone();
+        Box::pin(async move {
+            const HANDSHAKE: u8 = 22; // what every TLS connection begins with, and no request
+            let near = stream.peer_addr()?.ip().to_canonical().is_loopback();
+            let mut first = [0];
+            if locks.is_some() {
+                tokio::time::timeout(PATIENCE, stream.peek(&mut first)).await??;
+            }
+            locks = locks.filter(|_| first == [HANDSHAKE]);
+            let way = Way { tls: locks.is_some(), near };
+            let line: Box<dyn Line> = match locks {
+                Some(config) => Box::new(RustlsAcceptor::new(config).accept(stream, ()).await?.0),
+                None => Box::new(stream),
+            };
+            Ok((line, Extension(way).layer(service)))
+        })
+    }
 }
 
 async fn asked_to_stop() {

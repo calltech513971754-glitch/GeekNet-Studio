@@ -91,7 +91,7 @@ What the specification asks for, and how it stands on 24 December 2026, version 
 | Local, without a cloud and without a paid Apple account | Works | |
 | Engine apart from the pages; no recording through the browser | Works | |
 | Ubuntu, with ALSA | Needs a device | Recorded through a virtual cable of the kernel, at most 4 frames away. Why not JACK or PipeWire is in [architecture.md](architecture.md) |
-| Mac with Core Audio and Core MIDI | Needs a device | The application is released only after all tests have passed on a Mac of GitHub, with the test card. Until now that was an Intel Mac; for Apple silicon it is built and was never run. No person has opened it yet |
+| Mac with Core Audio and Core MIDI | Needs a device | The application is released only after all tests have passed on a Mac of GitHub, with the test card, and another program has worked with its window there. Until now that was an Intel Mac. For Apple silicon it is built and was never run; the same program passed its tests on an ARM processor with Linux. No person has opened it yet |
 | Windows with WASAPI | In part | The code is checked for Windows. There is no installer. ASIO is not built |
 | Gaps, buffers, latency | Works | |
 | A folder for each project | Works | |

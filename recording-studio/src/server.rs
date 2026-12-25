@@ -15,13 +15,13 @@ use crate::sample::{self, Shape};
 use crate::studio::{self, Act, Shared, lock};
 use crate::users::{Next, Role, User, Users, same};
 use crate::wav::Marks;
-use axum::Router;
+use axum::{Extension, Router};
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as Part, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next as Then};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -40,6 +40,7 @@ pub struct Failed(StatusCode, &'static str);
 type Reply = Result<Response, Failed>;
 
 const COOKIE: &str = "recording-session";
+const SAFE_COOKIE: &str = "__Host-recording-session"; // of this name a browser only takes one that came encrypted
 const MAX_BODY: usize = 256 << 10;
 const MAX_FILE: u64 = 4 << 30;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -52,11 +53,25 @@ pub struct App {
     pub sample: Mutex<Option<Arc<Opened>>>, // the sound that was shaped last
     pub users: Users,
     pub activity: Activity,
-    pub tls: AtomicBool,
+    pub network: AtomicBool, // whether other computers may come
     /// While there is no user yet: shown on the computer's own screen, so whoever has it stands there.
     pub setup: Mutex<Option<String>>,
     pub setup_done: Box<dyn Fn() + Send + Sync>,
     pub names: Vec<String>, // how this computer may be called in a browser
+}
+
+/// How a connection came here.
+#[derive(Clone, Copy)]
+pub struct Way {
+    pub tls: bool,
+    pub near: bool, // from this computer itself
+}
+
+impl Way {
+    fn cookie(self, token: &str, seconds: u32) -> String {
+        let (name, more) = if self.tls { (SAFE_COOKIE, "; Secure") } else { (COOKIE, "") };
+        format!("{name}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={seconds}{more}")
+    }
 }
 
 pub fn router(app: Arc<App>) -> Router {
@@ -155,14 +170,18 @@ async fn patiently(quiet: Duration, job: impl Future<Output = Result<Value, Fail
 // ---------------------------------------------------------------- who may ask
 
 /// A page of another site can make a browser send requests here. It cannot make it lie about where they come from.
-async fn guard(State(app): State<Arc<App>>, request: Request, then: Then) -> Response {
+async fn guard(State(app): State<Arc<App>>, Extension(way): Extension<Way>, mut request: Request, then: Then) -> Response {
     let headers = request.headers();
     let host = headers.get(header::HOST).and_then(|host| host.to_str().ok()).unwrap_or("").to_string();
     if !known_host(&host, &app.names) {
         return Failed(StatusCode::MISDIRECTED_REQUEST, "bad_host").into_response();
     }
+    if !way.tls && !way.near {
+        let page = request.uri().path_and_query().map_or("/", |page| page.as_str());
+        return Redirect::temporary(&format!("https://{host}{page}")).into_response();
+    }
     let origin = headers.get(header::ORIGIN).map(|origin| origin.to_str().unwrap_or("?").to_string());
-    let here = format!("{}://{host}", if app.tls.load(Relaxed) { "https" } else { "http" });
+    let here = format!("{}://{host}", if way.tls { "https" } else { "http" });
     let changes = request.method() != Method::GET && request.method() != Method::HEAD;
     let socket = headers.contains_key(header::UPGRADE);
     if origin.as_ref().is_some_and(|origin| *origin != here) || socket && origin.is_none() {
@@ -172,6 +191,12 @@ async fn guard(State(app): State<Arc<App>>, request: Request, then: Then) -> Res
     let kind = headers.get(header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok()).unwrap_or("");
     if changes && !["application/json", "application/octet-stream"].contains(&kind.split(';').next().unwrap_or("").trim()) {
         return Failed(StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_request").into_response();
+    }
+    // From here on there is only the session of this way in. The other one is for the other way.
+    let session = cookie(headers, if way.tls { SAFE_COOKIE } else { COOKIE }).and_then(|token| HeaderValue::from_str(&format!("{COOKIE}={token}")).ok());
+    request.headers_mut().remove(header::COOKIE);
+    if let Some(session) = session {
+        request.headers_mut().insert(header::COOKIE, session);
     }
     let mut response = then.run(request).await;
     // What was refused before it reached the studio gets a code as well.
@@ -203,8 +228,12 @@ fn known_host(host: &str, names: &[String]) -> bool {
     name.parse::<IpAddr>().is_ok() || names.iter().any(|known| known.eq_ignore_ascii_case(name))
 }
 
+fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok()).flat_map(|value| value.split(';')).find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
+}
+
 fn token(headers: &HeaderMap) -> Option<&str> {
-    headers.get_all(header::COOKIE).iter().filter_map(|value| value.to_str().ok()).flat_map(|value| value.split(';')).find_map(|pair| pair.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+    cookie(headers, COOKIE)
 }
 
 fn signed_in(app: &App, headers: &HeaderMap, least: Role) -> Result<User, Failed> {
@@ -278,24 +307,22 @@ struct Code {
     code: String,
 }
 
-async fn code(State(app): State<Arc<App>>, from: Where, body: Bytes) -> Reply {
-    let (asked, from, tls) = (read::<Code>(&body)?, address(&from), app.tls.load(Relaxed));
+async fn code(State(app): State<Arc<App>>, Extension(way): Extension<Way>, from: Where, body: Bytes) -> Reply {
+    let (asked, from) = (read::<Code>(&body)?, address(&from));
     let (token, recovery) = work(move || {
         let (name, token, recovery) = app.users.code_step(&from, &asked.ticket, &asked.code)?;
         app.activity.add(&name, &from, "signed_in", Value::Null);
         Ok((token, recovery))
     })
     .await?;
-    let cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200{}", if tls { "; Secure" } else { "" });
-    Ok(([(header::SET_COOKIE, cookie)], axum::Json(json!({"recovery": recovery}))).into_response())
+    Ok(([(header::SET_COOKIE, way.cookie(&token, 43200))], axum::Json(json!({"recovery": recovery}))).into_response())
 }
 
-async fn logout(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
+async fn logout(State(app): State<Arc<App>>, Extension(way): Extension<Way>, headers: HeaderMap) -> Reply {
     if let Some(token) = token(&headers) {
         app.users.sign_out(token);
     }
-    let cookie = format!("{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
-    Ok(([(header::SET_COOKIE, cookie)], axum::Json(json!({}))).into_response())
+    Ok(([(header::SET_COOKIE, way.cookie("", 0))], axum::Json(json!({}))).into_response())
 }
 
 async fn me(State(app): State<Arc<App>>, headers: HeaderMap) -> Reply {
@@ -426,10 +453,10 @@ async fn act(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, body:
 }
 
 /// The meters and the place in the song, many times a second; and the keys that are played on the screen.
-async fn live(State(app): State<Arc<App>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Reply {
+async fn live(State(app): State<Arc<App>>, Extension(way): Extension<Way>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Reply {
     let user = signed_in(&app, &headers, Role::Preview)?;
     let token = token(&headers).unwrap_or_default().to_string();
-    Ok(upgrade.max_message_size(4096).on_upgrade(move |socket| converse(app, socket, token, user)))
+    Ok(upgrade.max_message_size(4096).on_upgrade(move |socket| converse(app, socket, way, token, user)))
 }
 
 /// What a page says without waiting for an answer.
@@ -464,16 +491,15 @@ impl Drop for Talking {
     }
 }
 
-async fn converse(app: Arc<App>, mut socket: WebSocket, token: String, mut user: User) {
+async fn converse(app: Arc<App>, mut socket: WebSocket, way: Way, token: String, mut user: User) {
     let mut clock = tokio::time::interval(Duration::from_millis(40));
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let (mut count, mut last, mut talking) = (0u32, String::new(), Talking { app: app.clone(), said: None });
-    let tls = app.tls.load(Relaxed);
     loop {
         tokio::select! {
             _ = clock.tick() => {
-                if app.tls.load(Relaxed) != tls {
-                    return; // the network was switched on or off, and whoever is far away is out
+                if !way.near && !app.network.load(Relaxed) {
+                    return; // the studio was closed to the network meanwhile
                 }
                 count += 1;
                 if talking.said.is_some_and(|said| said.elapsed() > TALKS) {

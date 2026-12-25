@@ -376,7 +376,7 @@ impl Host {
         self.fit(face);
     }
 
-    /// Shows what is known by now, and opens the page when the studio is somewhere new.
+    /// Shows what is known by now, and opens the page as soon as there is one.
     fn refresh(&self) {
         let inside = self.ivars();
         let (Some(face), Some(door)) = (inside.face.get(), inside.front.door()) else { return };
@@ -399,7 +399,7 @@ impl Host {
         set_switch(face, &door);
         face.open.setEnabled(true);
         self.fit(face);
-        if before.is_none_or(|before| before.here() != door.here()) {
+        if before.is_none() {
             open(&door);
         }
     }
