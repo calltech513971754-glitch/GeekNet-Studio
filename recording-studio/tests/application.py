@@ -231,6 +231,7 @@ def microphones(application):
     client = application.client
     client.until(lambda state: state["now"].get("card"), 60, "an open card")
     assert not blocked() and not notes(application), notes(application)
+    print(*(line for line in run("pmset", "-g", "assertions").stdout.splitlines() if "PreventUserIdleSystemSleep" in line), sep="\n")
     quit_it()
     application.gone()
     answer(False)
@@ -301,6 +302,11 @@ def window(application):
     application.end()
 
 
+def awake():
+    """What the application itself says to macOS against going to sleep. An open card does too, in the name of macOS."""
+    return [line for line in run("pmset", "-g", "assertions").stdout.splitlines() if "(geeknet-recording)" in line and "PreventUserIdleSystemSleep" in line]
+
+
 def recording(application):
     """It asks before it ends a recording, and keeps what was recorded."""
     application.end()
@@ -312,8 +318,10 @@ def recording(application):
     card = next(card["id"] for card in client.whole()["cards"] if card["id"] == "test")
     client.do("card", input=card, output=card, buffer=512)
     client.until(lambda state: (state["whole"]["card"] or {}).get("output") == card, 60, "the test card")
+    assert not awake(), awake()
     client.do("record", **{"from": 0})
     client.until(lambda state: state["now"].get("recording") and state["now"]["position"] > RATE, 60, "a recording")
+    until(awake, "a Mac that stays awake", 10)
     question = lambda: [button for button in buttons() if button.title.startswith("Stop")]
     quit_it()
     until(question, "a question")

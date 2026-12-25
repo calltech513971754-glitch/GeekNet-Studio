@@ -547,6 +547,21 @@ class Song(unittest.TestCase):
         samples, _ = left_side(self.file(self.export()[0]))
         self.assertGreater(max(map(abs, samples)), 0.02)
 
+    def test_a_computer_without_a_microphone(self):
+        """Such as a Mac mini. The keys can be recorded, and for a voice it says what is missing."""
+        self.song()
+        inputs = lambda number: self.client.until(lambda state: (state["whole"]["card"] or {}).get("inputs") == number, 10, f"a card with {number} inputs")
+        self.addCleanup(inputs, 8)
+        self.addCleanup(self.client.do, "card", input="test", output="test", buffer=256)
+        self.client.do("card", input=None, output="test", buffer=256)
+        inputs(0)
+        with self.assertRaises(Refused) as refused:
+            self.client.do("record", **{"from": 0})
+        self.assertEqual(refused.exception.code, "no_microphone")
+        self.arm(0, [100, 101])
+        self.client.record(0, 1)
+        self.assertEqual(len(self.track()["takes"]), 1)
+
     def test_a_file_that_is_no_sound_is_refused(self):
         self.song(armed=0)
         for data, name in ((b"this is no sound" * 1000, "x.wav"), (b"", "x.mp3"), (sound(1)[:30], "x.wav")):
@@ -643,6 +658,15 @@ class Trouble(unittest.TestCase):
         self.client.until(lambda state: state["whole"]["card"], 10, "the card again")
         self.client.record(0, 1)
         self.assertEqual(len(self.client.project()["tracks"][0]["takes"]), 2)
+
+    def test_an_engine_that_stands_still_holds_nobody_up(self):
+        """On a Mac it waits like this until somebody has answered whether the studio may hear the microphones."""
+        engine = int(subprocess.run(["pgrep", "-P", str(self.studio.process.pid)], capture_output=True, text=True, check=True).stdout.split()[0])
+        os.kill(engine, signal.SIGSTOP)
+        time.sleep(1.5)
+        began = time.monotonic()
+        self.assertEqual(self.studio.stop(), 0)
+        self.assertLess(time.monotonic() - began, 5)
 
     def test_the_program_is_stopped_while_it_records(self):
         self.begin(2)

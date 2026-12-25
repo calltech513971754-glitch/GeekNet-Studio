@@ -145,7 +145,7 @@ function trackDialog(track, fresh = false) {
   if (!inputs.some(([key]) => key === value)) inputs.push([value, inputName(track.inputs)]);
   const box = dialog(t(fresh ? "track_new" : "track_change"), form([
     field(t("track_title"), h("input", { name: "name", required: true, maxLength: 60, value: track.name })),
-    field(t("track_input"), h("select", { name: "input" }, options(inputs, fresh && count ? "0" : value)), t("track_input_help")),
+    field(t("track_input"), h("select", { name: "input" }, options(inputs, fresh && count ? "0" : value)), t(count || !whole.card ? "track_input_help" : "error_no_microphone")),
     h("label", { className: "check" }, h("input", { type: "checkbox", name: "monitor", checked: track.monitor }), t("monitor_long")),
   ], t("save"), async (data) => {
     const chosenInputs = data.get("input") ? data.get("input").split(",").map(Number) : [];

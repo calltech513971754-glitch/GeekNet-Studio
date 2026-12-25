@@ -308,6 +308,7 @@ pub struct Studio {
     version: u64, // grows with every change that a page has to know of
     engine: Option<ChildStdin>,
     child: Option<Child>,
+    spoke: Instant, // when the engine said something last
     cards: Vec<Found>,
     card: Value,
     now: Value,
@@ -486,6 +487,7 @@ impl Studio {
             version: 1,
             engine: None,
             child: None,
+            spoke: Instant::now(),
             cards: vec![],
             card: Value::Null,
             now: json!({"card": false}),
@@ -838,6 +840,7 @@ impl Studio {
 
     /// What the engine said.
     fn heard(&mut self, said: Value) {
+        self.spoke = Instant::now();
         match said["is"].as_str().unwrap_or("") {
             "now" => self.now = said,
             "cards" => {
@@ -1656,7 +1659,7 @@ impl Studio {
         let mut kept = vec![];
         for (index, track) in project.tracks.iter().enumerate().filter(|(_, track)| track.armed) {
             if track.inputs.is_empty() || track.inputs.iter().any(|input| *input >= inputs && *input < OWN) {
-                return Err("no_input");
+                return Err(if inputs > 0 { "no_input" } else { "no_microphone" }); // a Mac mini, for one, has none of its own
             }
             let file = format!("take-{}.wav", random(8));
             reels.push(Reel { track: index, path: current.audio().join(&file).to_string_lossy().into_owned(), inputs: track.inputs.clone() });
@@ -1689,10 +1692,21 @@ impl Studio {
         Ok(())
     }
 
+    /// Whether the studio is at work by itself, also when nobody touches it.
+    fn works(&self) -> bool {
+        self.busy() || self.packs() || self.now["playing"] == true || self.now["band"]["playing"] == true || self.exports.iter().any(|export| export.state == "working")
+    }
+
+    /// Whether something would break off if the computer went to sleep now.
+    #[cfg(target_os = "macos")]
+    pub fn stays_awake(&self) -> bool {
+        self.works() || self.copies.works()
+    }
+
     /// Called every second or so, by a thread of its own.
     pub fn tend(&mut self, computer: Value, free: u64) {
         (self.computer, self.free) = (computer, free);
-        if self.busy() || self.packs() || self.now["playing"] == true || self.now["band"]["playing"] == true || self.exports.iter().any(|export| export.state == "working") {
+        if self.works() {
             self.used = Instant::now();
         }
         if self.busy() && free < LEAST_DISK / 2 {
@@ -1719,15 +1733,18 @@ impl Studio {
 
     /// The program ends: the recording is finished first.
     pub fn close(studio: &Shared) {
-        let child = {
+        let (child, patience) = {
             let mut studio = lock(studio);
             studio.closing = true;
             studio.save();
             studio.engine = None; // the engine ends when nothing speaks to it any more
-            studio.child.take()
+            // One that stands still does not notice, as on a Mac until somebody has answered whether it may hear the
+            // microphones. Only what it records is worth a long wait.
+            let still = !studio.busy() && studio.spoke.elapsed() > Duration::from_secs(1);
+            (studio.child.take(), if still { 1 } else { 10 })
         };
         if let Some(mut child) = child {
-            let end = Instant::now() + Duration::from_secs(10);
+            let end = Instant::now() + Duration::from_secs(patience);
             while Instant::now() < end && !matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
                 std::thread::sleep(Duration::from_millis(20));
             }

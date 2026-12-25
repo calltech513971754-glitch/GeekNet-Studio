@@ -161,6 +161,11 @@ impl Copies {
         Ok(Copies { folder, plan, book, asked: false, at_work: None, turn: Arc::new(()), wake: None })
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn works(&self) -> bool {
+        self.at_work.is_some()
+    }
+
     fn door(&self) -> Answer<(Plan, Door)> {
         let plan = self.plan.clone().filter(|plan| plan.on).ok_or("not_found")?;
         let door = Door { place: plan.place.clone(), keys: self.folder.clone() };

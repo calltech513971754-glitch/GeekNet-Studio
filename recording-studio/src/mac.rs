@@ -198,6 +198,7 @@ struct Inside {
     shown: RefCell<Option<(Door, Option<String>)>>,
     looks: Cell<u32>,
     hears: Cell<Option<Option<bool>>>, // as it was told last
+    awake: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>>,
 }
 
 define_class!(
@@ -285,6 +286,7 @@ define_class!(
             inside.looks.set(inside.looks.get().wrapping_add(1));
             if inside.looks.get() % 4 == 0 {
                 self.listen();
+                self.stay_awake();
             }
         }
     }
@@ -374,6 +376,21 @@ impl Host {
         face.deaf.setHidden(!deaf);
         face.allow.setHidden(!deaf);
         self.fit(face);
+    }
+
+    /// While music plays and while something is recorded, exported or copied the Mac does not go to sleep, although nobody
+    /// may touch it for an hour: they work on a tablet.
+    fn stay_awake(&self) {
+        let inside = self.ivars();
+        // Whoever holds the studio now is soon done, and this comes again in a second.
+        let Some(Ok(works)) = inside.front.studio.get().map(|studio| studio.try_lock().map(|studio| studio.stays_awake())) else { return };
+        let (mut awake, process) = (inside.awake.borrow_mut(), NSProcessInfo::processInfo());
+        if works && awake.is_none() {
+            *awake = Some(process.beginActivityWithOptions_reason(NSActivityOptions::UserInitiated, &NSString::from_str("The studio is at work")));
+        } else if !works && let Some(activity) = awake.take() {
+            // SAFETY: it is what the same process gave when it began.
+            unsafe { process.endActivity(&activity) };
+        }
     }
 
     /// Shows what is known by now, and opens the page as soon as there is one.
@@ -572,6 +589,7 @@ pub fn application(folder: PathBuf) -> Result<(), Box<dyn Error>> {
         shown: RefCell::new(None),
         looks: Cell::new(0),
         hears: Cell::new((may == Some(true)).then_some(may)), // so that a block from before is said again
+        awake: RefCell::new(None),
     });
     app.setDelegate(Some(ProtocolObject::from_ref(&*host)));
     app.setMainMenu(Some(&host.menu()));

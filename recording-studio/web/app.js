@@ -502,7 +502,7 @@ function facts() {
       project() && fact("fact_time", moving(() => duration((now.position ?? 0) > 0 ? now.position / rate : 0))),
       project() && fact("fact_tempo", ltr(`${project().tempo} BPM`)),
       fact("fact_disk", computer?.free ? [ltr(size(computer.free)), h("span", { className: "muted" }, ` · ${t("hours_left", left > 99 ? "99+" : left.toFixed(1))}`)] : "—"),
-      fact("fact_card", whole.card ? h("bdi", {}, cardName(whole.card.output)) : t("state_no_card")),
+      fact("fact_card", whole.card ? [h("bdi", {}, cardName(whole.card.output)), !whole.card.inputs && h("span", { className: "muted" }, ` · ${t("fact_no_microphone")}`)] : t("state_no_card")),
       fact("fact_latency", moving(() => now.latency === null || now.latency === undefined ? "—" : `${now.latency.toFixed(1)} ms`)),
       fact("fact_midi", whole.midi?.inputs?.length ? whole.midi.inputs.map((name, index) => [index > 0 && " · ", h("bdi", {}, name)]) : t("fact_midi_none")),
       whole.copies.on && fact("fact_copies", copiesFact()),
