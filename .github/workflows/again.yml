@@ -1,0 +1,19 @@
+# Only for a while: whether a Mac opens and closes its card every time, also after the application was there.
+name: Again
+on:
+  push:
+    branches: [claude/project-thread-98ux75]
+    paths: [.github/workflows/again.yml]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sudo mdutil -a -i off || true
+      - run: curl -fsSLO https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/download/mac-2026.12.25-65/GeekNet-Recording-Mac.zip && shasum -a 256 GeekNet-Recording-Mac.zip
+      - run: python3 -u -B .github/look/again.py GeekNet-Recording-Mac.zip "$RUNNER_TEMP/again" | grep -v "a JPEG in base64"
