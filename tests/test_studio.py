@@ -2339,6 +2339,52 @@ class UpdaterTest(unittest.TestCase):
             self.assertEqual((updater.installed(), self.calls.count(("stop", updater.SERVICE))), ("1.0.0", 0))
             self.assertFalse((self.root / "data" / "updates" / "install").exists())     # or it would start again at once
 
+    def full_disk(self, **programs):
+        """Programs that do what the real ones do on a full disk. Each value is the case in which they fail."""
+        folder = self.root / "bin"
+        folder.mkdir()
+        for name, when in programs.items():
+            (folder / name).write_text(f"""#!/bin/sh
+for last; do :; done
+case "$*" in {when}) [ -d "$last" ] && last="$last/state.json"; [ {name} = cp ] && printf 'old se' > "$last"; echo "{name}: No space left on device" >&2; exit 1;; esac
+exec {shutil.which(name)} "$@"
+""")
+            (folder / name).chmod(0o755)
+        patch = mock.patch.dict(os.environ, {"PATH": f"{folder}:{os.environ['PATH']}"})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def settings(self):
+        return {path.name: path.read_text() for path in (self.root / "data").glob("*.json")}
+
+    def test_settings_that_cannot_be_copied_are_left_alone(self):
+        self.offer("1.1.0")
+        self.healthy = False
+        (self.root / "data" / "users.json").write_text("users")         # copied after the one that fails
+        (self.root / "data" / "before-update").mkdir()
+        (self.root / "data" / "before-update" / "state.json").write_text("from an earlier update")
+        self.full_disk(cp="*state.json*")
+        with self.assertRaises(updater.Failed):
+            updater.update()
+        self.assertEqual(self.settings(), {"state.json": "old settings", "users.json": "users"})
+        self.assertEqual((updater.installed(), self.calls[-1]), ("1.0.0", ("start", updater.SERVICE)))
+
+    def test_the_studio_starts_again_when_its_settings_cannot_be_returned(self):
+        self.offer("1.1.0")
+        self.healthy = False
+        self.full_disk(cp="*before-update/state.json*", mv="*.back*")
+        with self.assertRaises(updater.Failed):
+            updater.update()
+        self.assertEqual(self.settings(), {"state.json": "old settings"})
+        self.assertEqual((updater.installed(), self.calls[-1]), ("1.0.0", ("start", updater.SERVICE)))
+
+    def test_without_room_nothing_is_stopped(self):
+        self.offer("1.1.0")
+        with mock.patch.object(shutil, "disk_usage", return_value=shutil._ntuple_diskusage(10 ** 9, 10 ** 9, 10 ** 7)), self.assertRaises(updater.Failed):
+            updater.update()
+        self.assertEqual((updater.installed(), self.calls.count(("stop", updater.SERVICE))), ("1.0.0", 0))
+        self.assertFalse(updater.STATUS.exists())       # the version is not at fault, and is offered again
+
 
 if __name__ == "__main__":
     unittest.main()
