@@ -126,7 +126,7 @@ A sound can be shaped: start and end, loop, fades, level and pitch. What comes o
 
 KORG's files are kept as they came, each with its size and SHA-256. The program does not read or change their inside. What it knows about folders, names and models comes from KORG's manuals, listed in [compatibility.md](compatibility.md). A new set is made of whole bank files.
 
-Rhythms leave as standard MIDI files in the form that the manuals give for "Import SMF": format 0, bass on channel 9, drums on 10, percussion on 11, accompaniment on 12 to 16, and markers such as `v1cv1`.
+Rhythms leave as standard MIDI files in the form that the manuals give for "Import SMF": format 0, bass on channel 9, drums on 10, percussion on 11, accompaniment on 12 to 16, and markers such as `v1cv1`. For models that take one part at a time every part is a file of its own.
 
 Sounds, instruments and drum kits of one's own leave as WAV, as KMP with its KSF files, or as a SoundFont, with 16 bits and in the lengths and rates that the manual of the chosen model gives. They are written from the published descriptions of these formats.
 

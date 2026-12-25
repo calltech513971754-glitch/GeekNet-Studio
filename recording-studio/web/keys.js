@@ -197,7 +197,7 @@ function bandPart() {
 
 /** The keys and the band are recorded like any other input. */
 function toSong() {
-  return part("div", "part", () => [Boolean(project()), project()?.tracks.map((track) => track.inputs[0]), whole.keys.with_song, recording], () => {
+  return part("div", "part", () => [Boolean(project()), project()?.tracks.map((track) => track.inputs[0]), project()?.tempo, project()?.beats, whole.keys.tempo, whole.keys.style.beats, whole.keys.with_song, recording], () => {
     if (!project()) return [h("h2", {}, t("keys_record")), h("p", {}, t("keys_no_song")), h("div", { className: "actions" }, button(t("projects_show"), () => show("projects")))];
     const has = (input) => project().tracks.some((track) => track.inputs[0] === input);
     const add = async (input, name) => {
@@ -206,10 +206,12 @@ function toSong() {
       const track = project().tracks.at(-1);
       if (await act("track", { track: track.id, name, inputs: [input, input + 1], armed: true, monitor: true })) toast(t("keys_track_added"));
     };
-    const locked = { disabled: !engineer() };
+    const locked = { disabled: !engineer() }, { tempo, style: { beats } } = whole.keys;
     return [h("h2", {}, t("keys_record")), h("p", {}, t("keys_record_help")), h("div", { className: "toolbar" },
       button(t(has(100) ? "keys_track_there" : "keys_track"), () => add(100, t("input_keys")), "", { symbol: "plus", disabled: locked.disabled || has(100) }), button(t(has(102) ? "band_track_there" : "band_track"), () => add(102, t("input_band")), "", { symbol: "plus", disabled: locked.disabled || has(102) }),
-      check(t("with_song"), whole.keys.with_song, (with_song) => setKeys({ with_song }), { disabled: !is("musician") }))];
+      check(t("with_song"), whole.keys.with_song, (with_song) => setKeys({ with_song }), { disabled: !is("musician") })),
+      h("p", { className: "muted" }, t("band_song_tempo", `${project().tempo} BPM`)),
+      (project().tempo !== tempo || project().beats !== beats) && h("div", { className: "actions" }, button([t("song_as_rhythm"), " ", ltr(`${tempo} BPM · ${beats}/4`)], () => act("tempo", { tempo, beats }), "", locked))];
   });
 }
 
@@ -267,7 +269,11 @@ async function readRhythm(name, data) {
   } catch (error) { toast(error.message); return false; }
 }
 
-/** A file for "Import SMF" on the instrument. */
-async function saveRhythm(style) {
-  try { await keepFile("rhythm", `${styleName(style)}.mid`, { do: "write", style }); } catch (error) { toast(error.message); }
+/** A file for "Import SMF" on the instrument, with a name in the letters that a KORG can show. apart: every part of the
+    rhythm as a file of its own. */
+async function saveRhythm(style, apart = false) {
+  try {
+    const { name } = await korgDo("name", { name: style.name || WORDS[`style_${style.id}`][2] });
+    await keepFile("rhythm", `${name}.${apart ? "zip" : "mid"}`, { do: "write", style, parts: apart ? name : null });
+  } catch (error) { toast(error.message); }
 }

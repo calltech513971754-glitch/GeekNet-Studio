@@ -1,19 +1,16 @@
 # KORG models
 
-**No model has been tested on a real instrument yet.** The studio shows every one as "not tested", and a model only changes that after a licensed test file was loaded and played on the instrument itself. Everything below comes from KORG's manuals.
+**No model has been tested on a real instrument yet.** The studio shows every one as "not tested", and a model only changes that after a licensed test file was loaded and played on the instrument itself. Everything below comes from KORG's manuals and site.
 
-| Model | Data | Folders of a SET, from its manual | Import SMF, from its manual |
+| Model | Data | Folders of a SET, from its manual | A rhythm as a MIDI file |
 | --- | --- | --- | --- |
-| Pa4X, Pa4X Oriental, Pa4X Musikant | SET | yes | yes |
-| Pa800 | SET | yes | yes |
-| Pa600 | SET | yes | yes |
-| Pa1000 | SET | yes | not checked |
-| Pa700, Pa700 Oriental | SET | yes | not checked |
-| Pa300 | SET | yes | not checked |
-| Pa3X Le | SET | yes | not checked |
-| Pa3X, Pa900, Pa600QT, Pa588, Pa500, Pa2X Pro, HAVIAN 30 | SET | not checked | not checked |
-| Pa1X, Pa1X Pro, Pa1X Elite, Pa80, Pa60, Pa50, Pa50SD, microARRANGER, Liverpool | SET | not checked | not checked |
-| Pa5X | KST | the studio keeps it, and does not build one | not checked |
+| Pa4X, Pa4X Oriental, Pa4X Musikant | SET | yes | whole |
+| Pa1000, Pa800, Pa700, Pa700 Oriental, Pa600, Pa300, Pa3X Le | SET | yes | whole |
+| Pa3X, Pa2X Pro, Pa900 | SET | not checked | whole |
+| Pa1X, Pa1X Pro, Pa588, Pa500 | SET | not checked | part by part |
+| Pa80, Pa60, Pa50, Pa50SD, microARRANGER | SET | not checked | with a program by KORG |
+| Pa600QT, HAVIAN 30, Pa1X Elite, Liverpool | SET | not checked | not checked |
+| Pa5X | KST | the studio keeps it, and does not build one | part by part |
 
 "Not checked" means that the manual was not at hand, not that it does not work. The studio says so when such a model is chosen.
 
@@ -32,6 +29,19 @@ International, Oriental and other regional versions, and the version of the oper
 | Pa5X: KORG's own tool turns a SET into a KST | says so and builds nothing |
 | An operating system is for one model only | links to KORG's page, and never loads or sends one |
 | Sticks are FAT16 or FAT32 | warns about a file above 4 GB |
+
+## Rhythms
+
+A rhythm of the studio leaves as a MIDI file for "Import SMF". The studio asks for the model, and gives the file and the steps that its manual describes.
+
+| The instrument takes | Models, and where it says so |
+| --- | --- |
+| A whole style from one file, by markers such as `v1cv1`. SHIFT is held while Execute is touched: without it the file goes into a single part | [Pa4X](https://www.manualslib.com/manual/1354785/Korg-Pa4x.html?page=312), [Pa3X](https://www.manualsdir.com/manuals/162140/korg-professional-engineer-pa3.html?page=31), [Pa3X Le](https://www.manualslib.com/manual/855081/Korg-Pa3xle.html?page=166), [Pa1000](https://www.easymanua.ls/korg/pa1000/manual?p=308), [Pa900](https://libble.eu/korg-pa900/online-manual-825749/?page=0162), [Pa700](https://www.usermanuals.au/korg/pa700-rd/manual?p=312), [Pa600](https://www.manualslib.com/manual/688476/Korg-Pa600.html?page=68), [Pa300](https://www.manualsdir.com/manuals/857881/korg-pa300-arranger.html?page=226), and [Pa2X Pro and Pa800 with system 2.0 or later](https://www.korg.com/download/global/paseries/tutorials/ImportExportSMF.pdf) |
+| One part at a time, into the place that is chosen in "To E/CV" | [Pa1X and Pa1X Pro](https://www.manualslib.com/manual/1146916/Korg-Pa1x.html?page=126), [Pa588](https://www.manualslib.com/manual/523464/Korg-Pa588.html?page=131), [Pa500](https://www.manualslib.com/manual/523479/Korg-Pa-500.html?page=131) |
+| One part at a time, as a "Generic MIDI file", with system 1.5.0 or later | [Pa5X](https://www.korg.com/us/products/synthesizers/pa5x/newos_5.php). The same page says that it takes a whole style by markers too, but not how they are named, so the studio does not offer that |
+| What KORG's "Style To Midi" makes of the parts, on a computer with Windows | [Pa80, Pa60, Pa50, Pa50SD, microARRANGER](https://www.korg.com/us/support/download/software/1/191/2455/). The manual of the [Pa50](https://www.manualslib.com/manual/828924/Korg-Pa50.html?page=55) sends its owners there |
+
+All of them read format 0 with the same channels: bass on 9, drums on 10, percussion on 11, accompaniment on 12 to 16. A part in which nothing plays is left out of the ZIP. Names of files are written in the letters that a KORG shows.
 
 ## On its cable
 

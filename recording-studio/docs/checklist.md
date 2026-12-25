@@ -67,7 +67,7 @@ What the specification asks for, and how it stands on 25 December 2026, version 
 | --- | --- | --- |
 | On-screen keys with quarter tones, 14 instruments, 13 maqams | Works | Asked for besides the specification |
 | 14 rhythms with a band that follows the chords, and an editor for one's own | Works | Asked for besides the specification |
-| Rhythm to MIDI and back, in KORG's form for Import SMF | Needs a device | It comes back here as it was. No KORG has loaded one yet |
+| Rhythm to MIDI and back, in KORG's form for Import SMF | Needs a device | It comes back here as it was. As a whole, or part by part for the models that take no more, each with the steps of its manual. No KORG has loaded one yet |
 | SET manager: keep, compare, build from chosen banks | Needs a device | With files made for tests. No real SET has been here yet |
 | KST of the Pa5X | In part | Kept and unpacked as a backup. Building one is left to KORG's own tool |
 | Library of sounds and styles with search, number, style, tempo, maqam, model, size and licence | Works | Sound, MIDI and KORG files up to 4 GB. A number is never given twice. A sound goes into the open song, a MIDI file becomes a rhythm |

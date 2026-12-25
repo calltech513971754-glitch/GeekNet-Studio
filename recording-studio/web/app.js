@@ -66,6 +66,8 @@ const field = (label, input, hint) => h("label", { className: "field" }, label, 
 const check = (label, checked, onchange, more = {}) =>
   h("label", { className: "check" }, h("input", { type: "checkbox", checked, onchange: (event) => onchange(event.target.checked), ...more }), label);
 const options = (list, selected) => list.map(([value, label]) => h("option", { value, selected: String(value) === String(selected) }, label));
+/** How many beats a bar has. A rhythm of one's own can have another number than the usual ones. */
+const barChoices = (beats) => options([...new Set([2, 3, 4, 5, 6, 7, 8, 9, 10, 12, beats])].sort((a, b) => a - b).map((count) => [count, String(count)]), beats);
 const choice = (label, list, selected, onchange, more = {}) =>
   h("select", { "aria-label": label, onchange: (event) => onchange(event.target.value), ...more }, options(list, selected));
 const ltr = (text) => h("bdi", { className: "ltr" }, text);
@@ -81,10 +83,20 @@ async function keepFile(path, name, body) {
 
 let toastTimer;
 function toast(message) {
-  const box = document.getElementById("toast");
+  const box = document.getElementById("toast"), row = document.querySelector(".transport")?.getBoundingClientRect();
   box.textContent = message;
+  box.style.bottom = row?.height ? `${document.documentElement.clientHeight - row.top + 12}px` : "";     // over the row that plays, which can have two lines
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { box.textContent = ""; }, 6000);
+}
+
+/** Puts a text where "paste" finds it, and tells whether that worked. Some browsers only know the older way. */
+async function copied(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* the older way */ }
+  const box = h("textarea", { value: text, readOnly: true, className: "unseen" });
+  document.body.append(box);
+  box.select();
+  try { return document.execCommand("copy"); } catch { return false; } finally { box.remove(); }
 }
 
 async function ask(path, body, signal) {
@@ -289,7 +301,8 @@ function codeStep(found) {
   ], t("enter"), async (data) => {
     const { recovery } = await ask("code", { ticket: found.ticket, code: data.get("code").trim() });
     if (!recovery.length) return begin();
-    step(t("recovery"), [h("p", {}, t("recovery_help")), h("ul", { className: "codes ltr" }, recovery.map((code) => h("li", {}, code)))], t("recovery_done"), begin);
+    step(t("recovery"), [h("p", {}, t("recovery_help")), h("ul", { className: "codes ltr" }, recovery.map((code) => h("li", {}, code))),
+      h("div", { className: "actions" }, button(t("recovery_copy"), async () => toast(t(await copied(recovery.join("\n")) ? "recovery_copied" : "recovery_select")), "", { symbol: "copy" }))], t("recovery_done"), begin);
   });
 }
 
@@ -400,7 +413,7 @@ async function retry() {
   if (!me || live) return;
   try { me = await ask("me"); await load(); refresh(); listen(); } catch { if (me) setTimeout(retry, 2000); }
 }
-let light = null;
+let light = null, mayKeep = false;
 /** The screen of a tablet does not go out in the middle of a song. A browser that cannot do that does as it always does. */
 function stayOn(on) {
   if (on && !light && !document.hidden) {
@@ -415,6 +428,15 @@ function stayOn(on) {
     light = null;
   }
 }
+/** Safari allows it to a page that asked for it during a touch, and from then on always (bugs.webkit.org, 255363). So the
+    first touch asks: a tablet that only shows the song may never touch the button that plays. */
+document.addEventListener("click", () => {
+  if (!mayKeep) navigator.wakeLock?.request("screen").then((lock) => {
+    mayKeep = true;
+    lock.release();
+    if (light && !("released" in light)) light = null; // it was refused for what plays now
+  }, () => {});
+}, true);
 /** What a hand plays goes straight to the engine. */
 const touch = (what) => live?.say(what);
 
@@ -629,7 +651,7 @@ function newProject() {
     h("div", { className: "columns" },
       field(t("rate"), h("select", { name: "rate" }, options((rates.length ? rates : [48000]).map((rate) => [rate, `\u2066${rate / 1000} kHz · 24 bit\u2069`]), 48000))),
       field(t("tempo"), h("input", { name: "tempo", type: "number", className: "ltr", min: 30, max: 300, step: "any", value: 100, required: true })),
-      field(t("beats"), h("select", { name: "beats" }, options([2, 3, 4, 5, 6, 7, 8, 9, 10].map((beats) => [beats, String(beats)]), 4)))),
+      field(t("beats"), h("select", { name: "beats" }, barChoices(4)))),
   ], t("project_create"), async (data) => {
     await ask("do", { do: "create", name: data.get("name"), client: data.get("client"), album: data.get("album"), rate: Number(data.get("rate")), tempo: Number(data.get("tempo")), beats: Number(data.get("beats")) });
     box.close();

@@ -87,6 +87,8 @@ final class Look: XCTestCase {
         XCUIDevice.shared.system.open(URL(string: "\(given["PROBE"]!)studio")!)
         _ = safari.wait(for: .runningForeground, timeout: 90)
         accept(within: 330)
+        tap("Keep the light", within: 90, must: false)
+        sleep(12)
         tap("Open the studio", within: 90)
         accept(within: 60)
         _ = inside("השיר", within: 90)

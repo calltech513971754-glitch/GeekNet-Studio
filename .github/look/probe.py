@@ -47,11 +47,13 @@ document.getElementById("start").onclick = () => {
 </script>"""
 
 
-LIGHT = """<script>(async () => {
-  let said = "secure " + isSecureContext + ", known " + ("wakeLock" in navigator);
-  try { const lock = await navigator.wakeLock.request("screen"); said += ", the screen stays on: " + !lock.released; } catch (error) { said += ", " + error.name + " " + error.message; }
-  fetch("/found", { method: "POST", body: JSON.stringify({ light: said }) });
-})();</script>"""
+LIGHT = """<p><button id="light" style="font: 30px sans-serif">Keep the light</button></p><script>
+const tell = (name, value) => fetch("/found", { method: "POST", body: JSON.stringify({ [name]: value }) });
+const keep = async (name) => { try { const lock = await navigator.wakeLock.request("screen"); await tell(name, "the screen stays on: " + !lock.released); await lock.release(); } catch (error) { await tell(name, error.name + " " + error.message); } };
+tell("light", "secure " + isSecureContext + ", known " + ("wakeLock" in navigator));
+keep("light before a touch");
+document.getElementById("light").onclick = () => { keep("light in a touch"); setTimeout(() => keep("light long after the touch"), 9000); };
+</script>"""
 
 
 def tone():

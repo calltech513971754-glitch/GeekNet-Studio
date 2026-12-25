@@ -26,10 +26,24 @@ pub struct Model {
     pub set: &'static str,
     /// The manual that the structure of the set was taken from.
     pub manual: bool,
-    /// The manual describes "Import SMF" for styles with the markers that this studio writes.
-    pub import: bool,
+    pub rhythms: Rhythms,
     pub samples: Option<Takes>,
 }
+
+/// How a rhythm of this studio comes into the instrument, by KORG's own pages. docs/compatibility.md names them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rhythms {
+    /// "Import SMF" takes a whole style from one file, by the markers in it.
+    Whole,
+    /// It takes one part of a style at a time.
+    Parts,
+    /// The parts become a style in KORG's "Style To Midi", a program for a computer.
+    Program,
+    /// The manual was not at hand.
+    Unknown,
+}
+use Rhythms::{Parts, Program, Unknown, Whole};
 
 /// What the manual, or KORG's list of specifications, says about loading sounds of one's own. All of these models take
 /// WAV files.
@@ -43,8 +57,8 @@ pub struct Takes {
 /// So many frames of one sound the newer models take.
 const MOST_FRAMES: u32 = 1 << 20;
 
-const fn model(id: &'static str, name: &'static str, set: &'static str, manual: bool, import: bool) -> Model {
-    Model { id, name, set, manual, import, samples: None }
+const fn model(id: &'static str, name: &'static str, set: &'static str, manual: bool, rhythms: Rhythms) -> Model {
+    Model { id, name, set, manual, rhythms, samples: None }
 }
 
 const fn takes(model: Model, frames: u32, kmp: bool, sf2: bool) -> Model {
@@ -52,36 +66,36 @@ const fn takes(model: Model, frames: u32, kmp: bool, sf2: bool) -> Model {
 }
 
 pub const MODELS: [Model; 26] = [
-    takes(model("pa5x", "Pa5X", "KST", false, false), 0, true, true),
-    takes(model("pa4x", "Pa4X", "SET", true, true), MOST_FRAMES, true, true),
-    takes(model("pa4x-oriental", "Pa4X Oriental", "SET", true, true), MOST_FRAMES, true, true),
-    takes(model("pa4x-musikant", "Pa4X Musikant", "SET", true, true), MOST_FRAMES, true, true),
-    model("pa3x", "Pa3X", "SET", false, false),
-    takes(model("pa3xle", "Pa3X Le", "SET", true, false), 0, true, true),
-    takes(model("pa2xpro", "Pa2X Pro", "SET", false, false), MOST_FRAMES, true, false),
-    model("pa1xpro", "Pa1X Pro", "SET", false, false),
-    model("pa1xelite", "Pa1X Elite", "SET", false, false),
-    takes(model("pa1x", "Pa1X", "SET", false, false), 524_288, true, false),
-    takes(model("pa1000", "Pa1000", "SET", true, false), MOST_FRAMES, true, true),
-    takes(model("pa900", "Pa900", "SET", false, false), MOST_FRAMES, true, true),
-    takes(model("pa800", "Pa800", "SET", true, true), MOST_FRAMES, true, false),
-    takes(model("pa700", "Pa700", "SET", true, false), 0, true, true),
-    takes(model("pa700-oriental", "Pa700 Oriental", "SET", true, false), 0, true, true),
-    model("pa600", "Pa600", "SET", true, true),
-    model("pa600qt", "Pa600QT", "SET", false, false),
-    model("pa588", "Pa588", "SET", false, false),
-    model("pa500", "Pa500", "SET", false, false),
-    model("pa300", "Pa300", "SET", true, false),
-    model("havian30", "HAVIAN 30", "SET", false, false),
-    takes(model("pa80", "Pa80", "SET", false, false), 288_000, false, false),
-    model("pa60", "Pa60", "SET", false, false),
-    model("pa50", "Pa50 / Pa50SD", "SET", false, false),
-    model("microarranger", "microARRANGER", "SET", false, false),
-    model("liverpool", "Liverpool", "SET", false, false),
+    takes(model("pa5x", "Pa5X", "KST", false, Parts), 0, true, true),
+    takes(model("pa4x", "Pa4X", "SET", true, Whole), MOST_FRAMES, true, true),
+    takes(model("pa4x-oriental", "Pa4X Oriental", "SET", true, Whole), MOST_FRAMES, true, true),
+    takes(model("pa4x-musikant", "Pa4X Musikant", "SET", true, Whole), MOST_FRAMES, true, true),
+    model("pa3x", "Pa3X", "SET", false, Whole),
+    takes(model("pa3xle", "Pa3X Le", "SET", true, Whole), 0, true, true),
+    takes(model("pa2xpro", "Pa2X Pro", "SET", false, Whole), MOST_FRAMES, true, false),
+    model("pa1xpro", "Pa1X Pro", "SET", false, Parts),
+    model("pa1xelite", "Pa1X Elite", "SET", false, Unknown),
+    takes(model("pa1x", "Pa1X", "SET", false, Parts), 524_288, true, false),
+    takes(model("pa1000", "Pa1000", "SET", true, Whole), MOST_FRAMES, true, true),
+    takes(model("pa900", "Pa900", "SET", false, Whole), MOST_FRAMES, true, true),
+    takes(model("pa800", "Pa800", "SET", true, Whole), MOST_FRAMES, true, false),
+    takes(model("pa700", "Pa700", "SET", true, Whole), 0, true, true),
+    takes(model("pa700-oriental", "Pa700 Oriental", "SET", true, Whole), 0, true, true),
+    model("pa600", "Pa600", "SET", true, Whole),
+    model("pa600qt", "Pa600QT", "SET", false, Unknown),
+    model("pa588", "Pa588", "SET", false, Parts),
+    model("pa500", "Pa500", "SET", false, Parts),
+    model("pa300", "Pa300", "SET", true, Whole),
+    model("havian30", "HAVIAN 30", "SET", false, Unknown),
+    takes(model("pa80", "Pa80", "SET", false, Program), 288_000, false, false),
+    model("pa60", "Pa60", "SET", false, Program),
+    model("pa50", "Pa50 / Pa50SD", "SET", false, Program),
+    model("microarranger", "microARRANGER", "SET", false, Program),
+    model("liverpool", "Liverpool", "SET", false, Unknown),
 ];
 
 pub fn models() -> Vec<Value> {
-    MODELS.iter().map(|model| json!({"id": model.id, "name": model.name, "set": model.set, "manual": model.manual, "import": model.import, "samples": model.samples, "tested": false})).collect()
+    MODELS.iter().map(|model| json!({"id": model.id, "name": model.name, "set": model.set, "manual": model.manual, "rhythms": model.rhythms, "samples": model.samples, "tested": false})).collect()
 }
 
 /// So many frames one sound may have, and how the names of the two sides of a multisample end. What the manual does not

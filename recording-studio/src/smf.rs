@@ -1,9 +1,12 @@
 //! Standard MIDI files: rhythms that go to a KORG through its own "Import SMF", and back.
 //!
 //! What a KORG Pa expects of such a file is in its manual (Pa4X, "Importing Standard MIDI Files"; the same in
-//! the manuals of the Pa800 and the Pa600): format 0, bass on channel 9, drums on 10, percussion on 11,
-//! accompaniment on 12 to 16, and a marker such as "v1cv1" where each part of the style begins. At that place
-//! there has to be a time signature, and the sound of every channel.
+//! the manuals of the other models, see docs/compatibility.md): format 0, bass on channel 9, drums on 10,
+//! percussion on 11, accompaniment on 12 to 16, and a marker such as "v1cv1" where each part of the style begins.
+//! At that place there has to be a time signature, and the sound of every channel. Some models take one part at a
+//! time and know nothing of markers: for them every part is a file of its own.
+
+use std::io::{Cursor, Write};
 
 use crate::band::{Part, SOUNDS, Style, layers};
 
@@ -236,15 +239,33 @@ fn program(sound: usize) -> u8 {
     }
 }
 
-/// A style as a file for "Import SMF". The bass and the chords are written in C major.
+/// A style as a file for "Import SMF".
 pub fn from_style(style: &Style) -> Vec<u8> {
+    write(style, &PARTS)
+}
+
+/// The same with every part in a file of its own, all in one folder of a ZIP. A part in which nothing plays is left out.
+pub fn in_parts(style: &Style, folder: &str) -> zip::result::ZipResult<Vec<u8>> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for part in PARTS {
+        let file = write(style, &[part]);
+        if read(&file).is_ok_and(|midi| !midi.notes.is_empty()) {
+            zip.start_file(format!("{folder}/{}.mid", part.0), crate::formats::options())?;
+            zip.write_all(&file)?;
+        }
+    }
+    Ok(zip.finish()?.into_inner())
+}
+
+/// These parts of a style, one after the other. The bass and the chords are written in C major.
+fn write(style: &Style, parts: &[(&str, Part)]) -> Vec<u8> {
     // A beat of nine or ten is an eighth, so the bar is written as nine or ten eighths.
     let eighths = style.steps == 2 && style.beats > 4;
     let (step, count) = (if eighths { DIVISION / 4 } else { DIVISION / style.steps as u32 }, style.beats as u32 * style.steps as u32);
     let bar = step * count;
     let mut track = Track::default();
     track.meta(0, 0, 0x51, &tempo_bytes(style.tempo as f64 / if eighths { 2.0 } else { 1.0 }));
-    for (number, (name, part)) in PARTS.iter().enumerate() {
+    for (number, (name, part)) in parts.iter().enumerate() {
         let start = bar * number as u32;
         track.meta(start, 1, 0x06, name.as_bytes());
         let meter = if eighths { [style.beats, 3, 12, 8] } else { [style.beats, 2, 24, 8] };
@@ -306,7 +327,7 @@ pub fn from_style(style: &Style) -> Vec<u8> {
             [72, 76, 79].iter().for_each(|key| track.note(note(0, 13, *key, 60, count)));
         }
     }
-    track.file(bar * PARTS.len() as u32)
+    track.file(bar * parts.len() as u32)
 }
 
 /// A rhythm from a file: one with the markers of a KORG, or any other, of which the first bars are taken.
@@ -420,6 +441,28 @@ mod tests {
             assert_eq!(program(back.comp), program(style.comp), "{}", style.id);
             let drum = if style.drum[0].is_empty() { [style.drum[1].clone(), style.drum[1].clone()] } else { style.drum.clone() };
             assert_eq!(back, Style { id: String::new(), name: "x".into(), comp: back.comp, drum, ..style });
+        }
+    }
+
+    #[test]
+    fn every_part_can_be_a_file_of_its_own() {
+        for style in styles() {
+            let whole = read(&from_style(&style)).unwrap();
+            let mut zip = zip::ZipArchive::new(Cursor::new(in_parts(&style, "Maqsum").unwrap())).unwrap();
+            let bar = whole.markers[1].0;
+            for (number, (name, _)) in PARTS.iter().enumerate() {
+                let start = bar * number as u32;
+                let there: Vec<Note> = whole.notes.iter().filter(|note| (start..start + bar).contains(&note.at)).map(|note| Note { at: note.at - start, ..*note }).collect();
+                if there.is_empty() {
+                    assert!(name.starts_with('f') && zip.by_name(&format!("Maqsum/{name}.mid")).is_err(), "{} {name}", style.id);
+                    continue;
+                }
+                let mut data = Vec::new();
+                std::io::copy(&mut zip.by_name(&format!("Maqsum/{name}.mid")).unwrap(), &mut data).unwrap();
+                let alone = read(&data).unwrap();
+                assert_eq!((alone.markers, alone.meter, alone.tempo, alone.sounds), (vec![(0, name.to_string())], whole.meter, whole.tempo, whole.sounds), "{} {name}", style.id);
+                assert!(alone.notes == there && there.iter().all(|note| note.at + note.length <= bar), "{} {name}", style.id);
+            }
         }
     }
 

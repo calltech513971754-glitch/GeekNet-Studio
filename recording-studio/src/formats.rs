@@ -90,6 +90,7 @@ pub fn latin(name: &str, most: usize) -> String {
             'غ' => "gh",
             'ف' => "f",
             'ق' => "q",
+            '/' if !first && !last => "-", // the meter in the name of a rhythm
             letter if letter.is_whitespace() && !first => " ",
             _ => "",
         });
@@ -276,7 +277,7 @@ pub fn write(own: &Own, how: &How, target: &Path) -> Answer<()> {
 
 type Written = Result<(), Box<dyn std::error::Error>>;
 
-fn options() -> SimpleFileOptions {
+pub fn options() -> SimpleFileOptions {
     SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)
 }
 

@@ -717,7 +717,7 @@ pub enum Play {
     Sound(usize),
     Tuning([f32; 12]), // cents for each of the twelve keys
     Transpose(i8),
-    Split(Option<u8>), // keys below it choose the chord
+    Split(Option<u8>), // keys below it choose the chord, and sound as long as no band plays
     Style(Box<Style>),
     Tempo(f32),
     Start(Part),
@@ -867,10 +867,13 @@ impl Band {
         }
         if self.split.is_some_and(|split| key < split) {
             self.down |= 1 << (key & 127);
-            if let Some(chord) = chord_of(self.down) {
-                self.choose_chord(chord);
+            let silent = !self.playing && !self.waiting;
+            if let Some((root, kind)) = chord_of(self.down) {
+                self.choose_chord(((root as i16 + self.transpose as i16).rem_euclid(12) as u8, kind)); // both hands are moved alike
             }
-            return;
+            if !silent {
+                return; // the band plays the chord. Without it, the keys sound like all others
+            }
         }
         let cents = self.tuning[(key % 12) as usize];
         let key = (key as i16 + self.transpose as i16).clamp(0, 127) as u8;
@@ -883,9 +886,8 @@ impl Band {
 
     fn release(&mut self, key: u8) {
         if self.split.is_some_and(|split| key < split) {
-            // The band goes on with the last chord after the hand is lifted.
+            // The band goes on with the last chord after the hand is lifted. A key that was pressed before it began ends here.
             self.down &= !(1 << (key & 127));
-            return;
         }
         let key = (key as i16 + self.transpose as i16).clamp(0, 127) as u8;
         for voice in self.voices.iter_mut().filter(|voice| voice.on && !voice.band && voice.held && voice.key == key) {
@@ -1198,8 +1200,11 @@ mod tests {
         band.obey(Play::Split(Some(60)));
         band.obey(Play::Own(Some(piano.clone())));
         for key in [45, 69] {
-            band.obey(Play::On(key, 1.0)); // one for the chord, and one that is heard
+            band.obey(Play::On(key, 1.0)); // one for the chord as well. The band is silent, so both are heard
         }
+        assert!((play(&mut band, 9600, 256, None)[0][9000] - 0.45).abs() < 1e-4);
+        band.obey(Play::Off(45));
+        play(&mut band, 48000, 256, None);
         let one = play(&mut band, 9600, 256, None);
         assert!(one[0][100..].iter().all(|sample| (sample - 0.225).abs() < 1e-4) && peak(&one[1]) == 0.0);
         assert_eq!(band.chord(), Some((9, 0)));
@@ -1242,6 +1247,40 @@ mod tests {
         }
         // The computed dum rings a little into the tek after it.
         assert!(own[29_000..36_000].iter().zip(&before[29_000..]).all(|(one, two)| (one - two).abs() < 1e-6) && peak(&own[24_000..24_200]) > 0.1);
+    }
+
+    #[test]
+    fn the_left_hand_sounds_until_the_band_plays() {
+        let loud = |sound: &[Vec<f32>; 2]| sound[0].iter().fold(0f32, |peak, sample| peak.max(sample.abs())) > 0.01;
+        let mut band = Band::new(48000);
+        band.obey(Play::Split(Some(60)));
+        band.obey(Play::Sound(11));
+        for key in [45, 48, 52] {
+            band.obey(Play::On(key, 0.8));
+        }
+        assert!(loud(&play(&mut band, 4800, 256, None)) && band.chord() == Some((9, 1)) && !band.playing);
+        // The band begins while the hand is still on the keys. They ring until it is lifted, and choose silently after that.
+        band.obey(Play::Start(Part::One));
+        assert!(loud(&play(&mut band, 4800, 256, None)));
+        for key in [45, 48, 52] {
+            band.obey(Play::Off(key));
+        }
+        play(&mut band, 96000, 256, None);
+        assert!(!loud(&play(&mut band, 4800, 256, None)));
+        // Two steps higher: what is a C on the keys is a D for both hands.
+        band.obey(Play::Transpose(2));
+        for key in [48, 52, 55] {
+            band.obey(Play::On(key, 0.8));
+        }
+        assert!(!loud(&play(&mut band, 4800, 256, None)) && band.chord() == Some((2, 0)));
+        for key in [48, 52, 55] {
+            band.obey(Play::Off(key));
+        }
+        // It waits for a chord: the first one starts it, and is not heard twice.
+        band.obey(Play::Stop);
+        band.obey(Play::Wait(true));
+        band.obey(Play::On(43, 0.8));
+        assert!(band.playing && !loud(&play(&mut band, 4800, 256, None)) && band.chord() == Some((9, 0)));
     }
 
     #[test]

@@ -76,8 +76,12 @@ class Studio:
         self.code = re.search(r"Setup code: (\S+)", (self.folder / "output.txt").read_bytes()[begin:].decode())[1] if needed else None
 
     def administrator(self):
-        """Signs the first one in, and takes the card for tests. The computer may have one of its own as well."""
+        """Signs the first one in, and takes the card for tests."""
         self.client.set_up(self.code, "admin", PASSWORD)
+        return self.card_for_tests()
+
+    def card_for_tests(self):
+        """The computer may have a card of its own as well."""
         self.client.until(lambda state: state["whole"]["card"], 10, "a sound card")
         if self.client.whole()["card"]["output"] != "test":
             self.client.do("card", input="test", output="test", buffer=256)
@@ -873,7 +877,7 @@ class Strangers(unittest.TestCase):
         may = {     # the least that is needed
             "preview": [("GET", "state", None), ("GET", "projects", None), ("GET", "exports", None), ("GET", "korg", None)],
             "musician": [("GET", "library", None), ("GET", "instruments", None), ("POST", "do", {"do": "stop"}), ("POST", "do", {"do": "pause"}), ("POST", "do", {"do": "play", "from": 0}), ("POST", "do", {"do": "desk", "desk": self.client.whole()["desk"]}), ("POST", "do", {"do": "keys", "keys": self.client.whole()["keys"]}),
-                         ("POST", "do", {"do": "cue", "track": track["id"], "level": None}), ("POST", "do", {"do": "phones_volume", "volume": 0})],
+                         ("POST", "do", {"do": "cue", "track": track["id"], "level": None}), ("POST", "do", {"do": "phones_volume", "volume": 0}), ("POST", "korg", {"do": "name", "name": "x"})],
             "engineer": [("POST", "do", {"do": "strip", "track": track["id"], "strip": track["strip"]}), ("POST", "do", {"do": "add_track", "name": "חדש"}), ("POST", "do", {"do": "undo"}), ("POST", "do", {"do": "keep", "name": "x"}), ("POST", "korg", {"do": "begin"}),
                          ("POST", "do", {"do": "phones", "phones": self.client.whole()["phones"]})],
             "admin": [("GET", "users", None), ("GET", "activity", None), ("POST", "do", {"do": "card", "input": "test", "output": "test", "buffer": 256})],
@@ -890,7 +894,7 @@ class Strangers(unittest.TestCase):
         for path in (f"voice?track={track['id']}&take=1", "sample/0123456789ab", "instruments/0123456789ab", "instruments/0123456789ab/file?as=kmp&name=x"):
             self.assertEqual(self.people["musician"].send("GET", f"/api/{path}")[0], 403, path)
         for path, body in (("voice", {"track": track["id"], "plans": [], "how": {}}), ("pack", {"do": "make", "project": self.song, "password": PASSWORD}), ("pack", {"do": "open", "file": "x", "password": PASSWORD}), ("library", {"do": "remove", "id": "x"}), ("library", {"do": "clip", "track": 1, "clip": 1}),
-                           ("library", {"do": "pitch", "id": "x"}), ("library", {"do": "instrument", "instrument": {"name": "x"}}), ("library", {"do": "remove_instrument", "id": "x"}), ("sample/0123456789ab", {"do": "pitch", "shape": {}}), ("korg", {"do": "name", "name": "x"})):
+                           ("library", {"do": "pitch", "id": "x"}), ("library", {"do": "instrument", "instrument": {"name": "x"}}), ("library", {"do": "remove_instrument", "id": "x"}), ("sample/0123456789ab", {"do": "pitch", "shape": {}})):
             self.assertEqual(self.people["musician"].send("POST", f"/api/{path}", json.dumps(body), {"Content-Type": "application/json"})[0], 403, body)
         for path in ("unpack", "library-file?name=x.wav"):
             self.assertEqual(self.people["musician"].send("POST", f"/api/{path}", b"x", {"Content-Type": "application/octet-stream"})[0], 403, path)
@@ -1220,6 +1224,12 @@ class Korg(unittest.TestCase):
             self.assertTrue(data.startswith(b"MThd"))
             back = self.client.post("rhythm", {"do": "read", "name": "חזרה", "data": list(data)})
             self.assertEqual(back["beats"], style["beats"], style["id"])
+            # And for a KORG that takes one part at a time.
+            with zipfile.ZipFile(io.BytesIO(self.client.post("rhythm", {"do": "write", "style": style, "parts": "../קצב 9/8"}))) as parts:
+                self.assertLessEqual({f"ktsb 9-8/{name}.mid" for name in ("i1cv1", "v1cv1", "v2cv1", "v3cv1", "v4cv1", "e1cv1")}, set(parts.namelist()))
+                part = parts.read("ktsb 9-8/v1cv1.mid")
+            self.assertTrue(part.startswith(b"MThd") and len(part) < len(data) and part.count(b"cv1") == 1)
+        self.assertEqual(self.client.post("korg", {"do": "name", "name": "Karsilama 9/8"}), {"name": "Karsilama 9-8"})
         with self.assertRaises(Refused):
             self.client.post("rhythm", {"do": "read", "name": "x", "data": [1, 2, 3]})
 

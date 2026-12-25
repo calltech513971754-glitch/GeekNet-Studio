@@ -560,7 +560,7 @@ const equalizer = (get, set) => ["tone_0", "tone_1", "tone_2", "tone_3", "tone_4
 
 function stripPanel() {
   const track = chosenTrack();
-  if (!track) return h("p", { className: "empty" }, t("no_tracks"));
+  if (!track) return h("p", { className: "empty" }, t("no_track_yet"));
   const id = track.id, get = (key) => () => trackOf(id)?.strip[key], set = (key) => (value) => setStrip(id, { [key]: value });
   const mark = (label, key) => {
     const box = check(label, track.strip[key], (value) => setStrip(id, { [key]: value }), { disabled: !is("engineer") });
@@ -831,7 +831,7 @@ function talkButton() {
 function tempoDialog() {
   const taps = [];
   const tempo = h("input", { name: "tempo", type: "number", className: "ltr", min: 30, max: 300, step: "any", value: project().tempo, required: true });
-  const box = dialog(t("tempo_change"), form([h("div", { className: "columns" }, field(t("tempo"), tempo), field(t("beats"), h("select", { name: "beats" }, options([2, 3, 4, 5, 6, 7, 8, 9, 10, 12].map((beats) => [beats, String(beats)]), project().beats)))),
+  const box = dialog(t("tempo_change"), form([h("div", { className: "columns" }, field(t("tempo"), tempo), field(t("beats"), h("select", { name: "beats" }, barChoices(project().beats)))),
     h("div", { className: "actions" }, button(t("tempo_tap"), () => {
       const time = performance.now();
       if (taps.length && time - taps.at(-1) > 2500) taps.length = 0;

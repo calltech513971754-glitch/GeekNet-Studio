@@ -10,6 +10,12 @@ let plan = { name: "", model: "pa4x", base: "", pieces: [] };
 let planned = null;              // what the new set would hold
 let compared = null;
 
+/** The KORG that files are made for. An empty one: it is not in the list. */
+function korgModel() {
+  const kept = localStorage.getItem("korg-model");
+  return kept === "" || korg.models.some(({ id }) => id === kept) ? kept : "pa4x";
+}
+const modelField = (model, change) => field(t("model"), choice(t("model"), [...korg.models.map(({ id, name }) => [id, name]), ["", t("korg_file_other")]], model, (model) => { localStorage.setItem("korg-model", model); change(model); }));
 const modelName = (id) => korg?.models.find((model) => model.id === id)?.name ?? t("model_unknown");
 async function readKorg() {
   try { korg = await ask("korg"); korgStyles = korg.styles; } catch (error) { toast(error.message); }
@@ -225,14 +231,14 @@ async function korgFile({ name, instrument = null, sound = null }) {
   const [short, look] = await Promise.all([korgDo("name", { name }), instrument && ask(`instruments/${instrument.id}`), korg || readKorg()]).catch((error) => { toast(error.message); return []; });
   if (!short || !korg) return;
   const drums = Boolean(instrument?.drums), one = Boolean(sound), { frames, stereo, missing } = look ?? { frames: [sound.frames], stereo: 0, missing: 0 };
-  const kept = localStorage.getItem("korg-model"), chosen = { model: kept === "" || korg.models.some(({ id }) => id === kept) ? kept : "pa4x", kind: null, stereo: false };
+  const chosen = { model: korgModel(), kind: null, stereo: false };
   const kinds = () => one ? ["wav"] : korgKinds(chosen.model, drums), kind = () => kinds().includes(chosen.kind) ? chosen.kind : kinds()[0];
   const change = (more) => { Object.assign(chosen, more); state.textContent = ""; refresh(); };
   const state = h("p", { className: "muted", role: "status" });
   dialog(t("korg_file_title", name), [
     form([
       h("div", { className: "columns" },
-        field(t("model"), choice(t("model"), [...korg.models.map((model) => [model.id, model.name]), ["", t("korg_file_other")]], chosen.model, (model) => { localStorage.setItem("korg-model", model); change({ model }); })),
+        modelField(chosen.model, (model) => change({ model })),
         field(t("korg_file_name"), h("input", { name: "name", className: "ltr", required: true, maxLength: 16, pattern: "[A-Za-z0-9 _\\-]*[A-Za-z0-9][A-Za-z0-9 _\\-]*", title: t("korg_file_name_help"), value: short.name, autocomplete: "off", spellcheck: false }), t("korg_file_name_help"))),
       part("div", "part", () => [chosen, language], () => {
         const takes = korg.models.find(({ id }) => id === chosen.model)?.samples, most = takes?.frames || 1048576, long = frames.filter((count) => count > most).length;
@@ -261,16 +267,32 @@ const korgSeconds = (frames) => (frames / 48000).toFixed(1);
 /** The meter and the tempo as the KORG will show them, by the rule of smf.rs: where a beat is an eighth, the tempo counts quarters. */
 const meterOf = ({ beats, steps, tempo }) => steps === 2 && beats > 4 ? `${beats}/8 · ${tempo / 2} BPM` : `${beats}/4 · ${tempo} BPM`;
 
-const korgRhythms = () => [h("h2", {}, t("korg_styles")), h("p", {}, t("korg_styles_help")),
-  part("ul", "list", () => [korgStyles.length, whole.styles], () => allStyles().map((style) => h("li", {}, h("div", { className: "what" }, h("b", {}, h("bdi", {}, styleName(style))), h("span", { className: "muted" }, ltr(meterOf(style)))), is("musician") && button(t("rhythm_korg"), () => saveRhythm(style), "small", { symbol: "download" })))),
-  h("h3", {}, t("korg_import_title")), h("ol", {}, t("korg_import_steps").split("\n").map((line) => h("li", {}, line))), h("p", { className: "muted" }, t("korg_import_models"))];
+/** A model takes a whole rhythm from one file, or its parts one after the other, or a program by KORG makes a style of the
+    parts. The first kind is the one to begin with. A model whose manual was not read is offered both. */
+const rhythmKinds = (rhythms) => ({ parts: ["parts"], program: ["parts"] })[rhythms] ?? ["whole", "parts"];
+let rhythmKind = null;           // what was chosen, where there is a choice
+
+function korgRhythms() {
+  return [h("h2", {}, t("korg_styles")), h("p", {}, t("korg_styles_help")),
+    part("div", "part", () => [korgStyles.length, whole.styles, korg?.models, rhythmKind, localStorage.getItem("korg-model"), me.role], () => {
+      if (!korg) return h("p", { className: "empty" }, t("loading"));
+      const model = korgModel(), rhythms = korg.models.find(({ id }) => id === model)?.rhythms ?? "unknown", kinds = rhythmKinds(rhythms), kind = kinds.includes(rhythmKind) ? rhythmKind : kinds[0];
+      const steps = kind === "whole" ? kind : model === "pa5x" ? model : rhythms === "program" ? rhythms : "parts";
+      return [h("div", { className: "columns" }, modelField(model, () => refresh()),
+          kinds.length > 1 && field(t("korg_file_kind"), choice(t("korg_file_kind"), kinds.map((kind) => [kind, t(`rhythm_as_${kind}`)]), kind, (kind) => { rhythmKind = kind; refresh(); }), t(`rhythm_as_${kind}_help`))),
+        h("ul", { className: "list" }, allStyles().map((style) => h("li", {}, h("div", { className: "what" }, h("b", {}, h("bdi", {}, styleName(style))), h("span", { className: "muted" }, ltr(meterOf(style)))),
+          is("musician") && button(t("rhythm_korg"), () => saveRhythm(style, kind === "parts"), "small", { symbol: "download" })))),
+        h("h3", {}, t("korg_import_title")), h("ol", {}, t(`rhythm_steps_${steps}`).split("\n").map((line) => h("li", {}, line))),
+        h("p", { className: "muted" }, steps === "pa5x" || steps === "program" ? t(`rhythm_source_${steps}`) : rhythms === "unknown" ? t("rhythm_source_unknown") : t("rhythm_source", modelName(model)))];
+    })];
+}
 
 const korgModels = () => [h("h2", {}, t("korg_models")), h("p", {}, t("korg_models_help")),
   part("div", "list scroll-x", () => korg?.models, () => h("table", { className: "data" }, h("thead", {}, h("tr", {}, ["model", "model_format", "model_backup", "model_build", "model_rhythm", "model_samples", "model_real"].map((name) => h("th", { scope: "col" }, t(name))))),
-    h("tbody", {}, (korg?.models ?? []).map((model) => h("tr", {}, h("td", {}, h("b", {}, ltr(model.name))), h("td", {}, ltr(model.set)), h("td", {}, t("model_yes")), h("td", {}, t(model.set !== "SET" ? "model_no" : model.manual ? "model_manual" : "model_no_manual")), h("td", {}, t(model.import ? "model_manual" : "model_no_manual")),
+    h("tbody", {}, (korg?.models ?? []).map((model) => h("tr", {}, h("td", {}, h("b", {}, ltr(model.name))), h("td", {}, ltr(model.set)), h("td", {}, t("model_yes")), h("td", {}, t(model.set !== "SET" ? "model_no" : model.manual ? "model_manual" : "model_no_manual")), h("td", {}, t(`rhythms_${model.rhythms}`)),
       h("td", {}, model.samples ? ltr(["WAV", model.samples.kmp && "KMP", model.samples.sf2 && "SF2"].filter(Boolean).join(" · ")) : t("model_no_manual")), h("td", {}, h("span", { className: `lamp ${model.tested ? "good" : "wait"}` }, t(model.tested ? "model_tested" : "model_not_tested"))))))))];
 
-/** What is offered where, as these pages said it on 24 December 2026. models: the ones that have something of their own
+/** What is offered where, as these pages said it on 24 and 25 December 2026. models: the ones that have something of their own
     there. None: the page is about all of them. */
 const LINKS = [
   { name: "bonusware", address: "https://www.korg.com/us/features/arrangers/bonusware/", models: ["pa4x", "pa4x-oriental", "pa3x", "pa3xle", "pa1000", "pa900", "pa700", "pa700-oriental", "pa600", "pa600qt", "pa300", "havian30", "pa50", "microarranger", "pa2xpro", "pa1xpro", "pa1xelite", "pa1x", "pa800", "pa588", "pa500", "pa80", "pa60"] },
@@ -278,6 +300,7 @@ const LINKS = [
   { name: "support", address: "https://www.korg.com/us/support/download/" },
   { name: "pa5x", address: "https://www.korg.com/us/support/download/product/0/895/", models: ["pa5x"] },
   { name: "oriental", address: "https://www.korg.com/us/products/synthesizers/pa4x_oriental/", models: ["pa4x-oriental"] },
+  { name: "program", address: "https://www.korg.com/us/support/download/software/1/191/2455/", models: ["pa500", "pa80", "pa60", "pa50", "microarranger"] },
   { name: "manager", address: "https://www.korgpamanager.com/features/" },
 ];
 let linkModel = "";              // only what there is for this one

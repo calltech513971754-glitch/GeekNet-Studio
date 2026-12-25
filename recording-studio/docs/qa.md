@@ -38,17 +38,17 @@ As of 25 December 2026, version 0.4.3.
 
 | | Where | |
 | --- | --- | --- |
-| `cargo test` | Linux, also on an ARM processor | 113 tests of the engine, mixer, keys, tuning, sounds, plug-ins, files, copies, library, KORG sets and sign-in. A Mac has 9 more, for its Audio Units, the volumes of its card and its address |
+| `cargo test` | Linux, also on an ARM processor | 115 tests of the engine, mixer, keys, tuning, sounds, plug-ins, files, copies, library, KORG sets and sign-in. A Mac has 9 more, for its Audio Units, the volumes of its card and its address |
 | `cargo test -- --ignored` | Linux | The 30 minutes |
 | `tests/test_*.py` | Linux, also on an ARM processor, and a Mac before its application is released | 87 tests of the whole program through its own address, as people and strangers use it. Those with a file server need Samba, so a Mac runs 79 of them, and 10 of its own: Audio Units, that the volumes of the card are the same as in macOS, a card that comes later and goes while it records, one whose rate another program changes, a loudspeaker that goes with its screen, and a keyboard and a KORG that come later, also with a loose cable |
-| `tests/pages.py` | Chrome and Firefox on Linux, Safari on a Mac | Every page and its questions in Hebrew, Arabic and English, at 1440, 1024 and 800 wide: nothing is cut or lies on something else, no word is missing, and no page has a fault. A hand plays the keys, listens to a file and to an export, and connects a KORG by both of its names. A second is at the same place in the ruler, in every track, in the notes of the tuning and under the line that moves. In the sizes of a tablet and of a phone, upright and lying, the faders can be seen whole, and a question stays above the keyboard of a tablet. The screen stays on while a song plays |
+| `tests/pages.py` | Chrome and Firefox on Linux, Safari on a Mac | Every page and its questions in Hebrew, Arabic and English, at 1440, 1024 and 800 wide: nothing is cut or lies on something else, no word is missing, and no page has a fault. A hand plays the keys, listens to a file and to an export, connects a KORG by both of its names, and gets the file and the steps of a rhythm for five of its models. A second is at the same place in the ruler, in every track, in the notes of the tuning and under the line that moves. In the sizes of a tablet and of a phone, upright and lying, the faders can be seen whole, and a question stays above the keyboard of a tablet. The screen stays on while a song plays, also when it was touched long before. In a new studio, only by what its pages say: the first administrator, the phone with the codes, copying the codes for a lost phone, a song, a voice that is recorded, and the band under it at the speed of its rhythm |
 | `python3 licenses.py --check` | Linux | The list of licences against what is built in |
 | `tests/soundcard.py` | A small virtual computer with Ubuntu's kernel | The cable at two rates and buffers; measuring; a computer that stands still for 0.4 seconds; the card's own levels; the card pulled out and put back; three cards with other samples, one of them with 18 inputs; a keyboard and a KORG at its MIDI plugs, pulled out while a key is held, and out for less than a second while the song plays, as with a loose cable |
 | `tests/application.py` | A Mac of GitHub, before the application is released | Another program opens it as a person does, reads its window and presses its buttons: the first setup with the code from the window, what the studio says when macOS blocks the microphones and when it waits for an answer, the network switched on and off while somebody works in the browser of that Mac and on another computer, the window closed and opened, quitting while recording, a Mac that stays awake as long as something is recorded, a studio that runs already, Hebrew and Arabic |
 | `tests/installation.py` | A computer of GitHub | Installing as a service, updating, going back, falling and starting again, and the plug-ins and the copies to a file server inside the service |
 | `iso/try.py --recording` | Two empty virtual computers, one with UEFI and one with BIOS | Installing both studios from the disc without a network, recording 30 seconds, a plug-in on the voice, and a power cut while recording |
 | By hand in a browser | Chromium, at 1440, 768 and 360 wide, with a mouse and with a finger | Dragging, cutting, looping, tuning, sounds, instruments, plug-ins, users, KORG, keys, library, a project to its file and back, setting up the copies and bringing one back, a lost connection |
-| A finger on an iPad that a Mac computes | A Mac of GitHub, Safari of iPadOS 26.5, an iPad Air of 11 inches, lying | Coming in through the warning of the certificate, signing in with a password and a code, talking to the singer as long as the button is held, playing and stopping with sound, moving a fader, listening to a file, writing the name of a song |
+| A finger on an iPad that a Mac computes | A Mac of GitHub, Safari of iPadOS 26.5, an iPad Air of 11 inches | Lying: coming in through the warning of the certificate, signing in with a password and a code, drawing a finger over the keys with sound, talking to the singer as long as the button is held, playing and stopping with sound, moving a fader that is seen whole, listening to a file, and making a new song with its question above the keyboard of the iPad. Upright: the song with its mixer, the keys, the KORG and the settings, looked at |
 | By hand | Linux | A song with everything that is new in 0.2.0, opened, played, recorded and changed by 0.1.0, and opened by 0.2.0 again: every recording is there |
 | By hand | Linux | A studio of 0.1.0 opened by 0.2.1: songs, takes, settings, users and library are there, and the exported mix is the same, sample by sample |
 
@@ -124,6 +124,13 @@ As of 25 December 2026, version 0.4.3.
 - With more tracks than the screen holds, a browser with a scroll bar that takes room showed the tracks 10 points beside the ruler, in Hebrew and Arabic.
 - A finger that was held beside the keys marked the heading above them.
 - An exported file had the seconds since 1970 in its name. Now it has the date and the time, as the clock of the studio's computer shows them.
+- The left half of the keys was silent as long as no band played, on the screen and on a keyboard. Half a piano would have been missing from a recording. Now it sounds until the band begins.
+- With the keys transposed, the band went on in the old key.
+- The steps for "Import SMF" on a KORG did not say that SHIFT is held. Without it the whole rhythm goes into one part of a style.
+- A rhythm for a KORG had a Hebrew or Arabic file name, which its screen cannot show.
+- Safari lets a page keep the screen on only after a touch. A tablet that shows the song to a singer, while somebody else presses the button, would have gone dark.
+- The band played at the speed of the song, while its slider still showed the speed of the rhythm, and nothing said so. A walk through a new studio, only by what its pages say, showed it. Now the page says which speed it is, and one button gives the song the speed and the bars of the rhythm.
+- A message covered some of the buttons for playing where they need two lines.
 - In Hebrew and Arabic the program's name stood behind its version, a file with a Hebrew name behind its ending, and a prefix could be on another line than the English word it belongs to.
 
 ## What only a real device can tell
@@ -132,7 +139,7 @@ In this order, because each depends on the one before:
 
 1. **The sound card on the studio's computer.** Record 30 minutes with all inputs. Look for "skipped" in the notes. Measure the latency with a cable.
 2. **A singer** with headphones: is the delay comfortable, and does the voice sit on the beat?
-3. **The Pa4X.** Save everything to a SET first. Then: does the studio find its model over USB? Does Import SMF take a rhythm? Does a new set with one user bank load, and is everything else still there?
+3. **The Pa4X.** Save everything to a SET first. Then: does the studio find its model over USB? Does Import SMF take a rhythm, with SHIFT and Execute? Does a new set with one user bank load, and is everything else still there?
 4. **A Mac mini M4**: opening the application, which macOS stops at first because nobody has signed it, the same as 1, and the plug-ins that are installed there. The question about the microphone was answered by the test on a Mac with macOS 15, and the card opened at once. On macOS 26 it never came onto the screen of GitHub's Macs.
 5. **The QNAP**: turning on the copies in the settings, and bringing one project back from there.
 6. **A tablet** as a second screen, with fingers.

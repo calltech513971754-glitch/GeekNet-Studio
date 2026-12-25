@@ -166,6 +166,7 @@ label.toolbar { flex-wrap: nowrap; white-space: nowrap; }
 input.bank { width: 5rem; }
 .part { display: grid; gap: 12px; min-width: 0; }
 .part > .toolbar h2 { margin-inline-end: auto; }
+.part > h3:not(:first-child) { margin-top: 8px; }
 .list, .card { background: var(--surface); border: 1px solid var(--hairline); border-radius: 10px; }
 .card { padding: 16px 20px; display: grid; gap: 14px; min-width: 0; }
 .list { list-style: none; padding: 0; overflow: hidden; }
@@ -478,13 +479,14 @@ form { display: grid; gap: 14px; }
 .sign-in .logo { display: block; width: 100%; height: auto; margin-bottom: 22px; }
 .sign-in form { padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
 .sign-in form img { display: block; width: 230px; max-width: 100%; image-rendering: pixelated; }
+.unseen { position: fixed; opacity: 0; pointer-events: none; }
 .codes { columns: 2; padding: 16px; border: 1px solid var(--border); border-radius: 8px; list-style: none; font-family: monospace; }
 /* The logo has a version with dark letters for the light themes. */
 :is([data-theme=clean], [data-theme=light]) .on-dark, :root:not([data-theme=clean], [data-theme=light]) .on-light { display: none !important; }
 .guide { max-width: 72ch; display: grid; gap: 18px; font-size: 1.07rem; line-height: 1.65; }
-:is(.guide, dialog) ol { margin: 0; padding-inline-start: 1.4em; display: grid; gap: 6px; }
+:is(.guide, .part, dialog) ol { margin: 0; padding-inline-start: 1.4em; display: grid; gap: 6px; }
 kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 5px; background: var(--field); font: 600 .86rem/1.6 Heebo, sans-serif; text-align: center; direction: ltr; }
-#toast { position: fixed; pointer-events: none; bottom: 5.6rem; inset-inline-end: 20px; max-width: min(360px, calc(100vw - 40px)); padding: 11px 18px; background: var(--solid); color: var(--ink); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 36px rgb(0 0 0 / .5); font-size: .93rem; font-weight: 500; z-index: 9; }
+#toast { position: fixed; pointer-events: none; bottom: 16px; inset-inline-end: 20px; max-width: min(360px, calc(100vw - 40px)); padding: 11px 18px; background: var(--solid); color: var(--ink); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 36px rgb(0 0 0 / .5); font-size: .93rem; font-weight: 500; z-index: 9; }
 #toast:empty { display: none; }
 
 @media (pointer: coarse) { .map { min-width: 160rem; } .edge { width: 28px; } .map .keyboard { height: 9.6rem; } .build .list button { min-height: 48px; }
@@ -551,7 +553,7 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
   .transport select { width: 7.8rem; padding-inline: .5rem; }
   .transport .main-meter { display: none; }
   .facts > div { flex-basis: 45%; border-bottom: 1px solid var(--hairline); }
-  #toast { inset-inline-end: 16px; bottom: 9rem; }
+  #toast { inset-inline-end: 16px; }
 }
 /* On a phone that lies the whole page moves, so what is under the tracks is as high as it needs to be. */
 @media (max-height: 599px) { .desk { max-height: none; overflow: visible; } .desk:has(.mixer) { height: 24rem; } }

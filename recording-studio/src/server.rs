@@ -1262,7 +1262,7 @@ async fn korg_do(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, b
     signed_in(&app, &headers, Role::Preview)?;
     let asked: KorgDo = read(&body)?;
     let least = match asked {
-        KorgDo::Verify { .. } | KorgDo::Compare { .. } | KorgDo::Check { .. } | KorgDo::Preview { .. } => Role::Musician,
+        KorgDo::Verify { .. } | KorgDo::Compare { .. } | KorgDo::Check { .. } | KorgDo::Preview { .. } | KorgDo::Name { .. } => Role::Musician,
         KorgDo::Remove { .. } => Role::Admin,
         _ => Role::Engineer,
     };
@@ -1365,8 +1365,8 @@ async fn korg_zip(State(app): State<Arc<App>>, from: Where, headers: HeaderMap, 
 #[derive(Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 enum Rhythm {
-    /// A rhythm as a file for the KORG's "Import SMF".
-    Write { style: Box<crate::band::Style> },
+    /// A rhythm as a file for the KORG's "Import SMF". parts: every part in a file of its own, in a folder of this name.
+    Write { style: Box<crate::band::Style>, parts: Option<String> },
     /// And from such a file, or any other with drums.
     Read { name: String, data: Vec<u8> },
 }
@@ -1374,7 +1374,11 @@ enum Rhythm {
 async fn rhythm(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Reply {
     signed_in(&app, &headers, Role::Musician)?;
     match read::<Rhythm>(&body)? {
-        Rhythm::Write { style } if style.valid() => Ok(([(header::CONTENT_TYPE, "audio/midi")], crate::smf::from_style(&style)).into_response()),
+        Rhythm::Write { style, parts: None } if style.valid() => Ok(([(header::CONTENT_TYPE, "audio/midi")], crate::smf::from_style(&style)).into_response()),
+        Rhythm::Write { style, parts: Some(folder) } if style.valid() => {
+            let file = crate::smf::in_parts(&style, &formats::latin(&folder, 16)).map_err(|_| wrong("internal"))?;
+            Ok(([(header::CONTENT_TYPE, "application/zip")], file).into_response())
+        }
         Rhythm::Write { .. } => Err(wrong("bad_request")),
         Rhythm::Read { name, data } => reply(crate::smf::to_style(&data, &name).map_err(wrong)?),
     }

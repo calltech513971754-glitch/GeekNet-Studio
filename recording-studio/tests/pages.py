@@ -37,7 +37,7 @@ FAULTS = """() => {
   const all = (what) => places.flatMap((place) => [...place.querySelectorAll(what)]), side = document.scrollingElement.scrollWidth - innerWidth;
   const name = (one) => (one.textContent.trim() || one.ariaLabel || one.title || one.className || one.tagName).slice(0, 30);
   if (side > 0) found.push(`the page moves sideways by ${side}`);
-  for (const word of places.flatMap((place) => place.innerText.split(/\\s+/))) if (/^(undefined|null|NaN|\\[object|\\{\\})|^[a-z]+_[a-z_]+$/.test(word)) found.push(`a word is missing: ${word}`);
+  for (const word of places.flatMap((place) => place.innerText.split(/\\s+/))) if (/^(undefined|null|NaN|\\[object)|^[a-z]+_[a-z_]+$|\\{\\w*\\}/.test(word)) found.push(`a word is missing: ${word}`);
   for (const one of all("button, a, label, h1, h2, h3, th, legend")) {
     const style = getComputedStyle(one);
     if (one.clientWidth && one.scrollWidth > one.clientWidth + 1 && style.overflowX === "visible" && style.display !== "inline" && !one.closest(".map, .ruler, .timeline, table, .tabs"))
@@ -196,7 +196,8 @@ class Person:
     def press(self, key, value=""):
         """The button that says this, as soon as it may be pressed."""
         self.browser.until(lambda: self.browser.run("""(key, value) => {
-          const one = [...document.querySelectorAll("button:not(:disabled)")].find((one) => [one.textContent.trim(), one.title].includes(t(key, value)));
+          const all = [...document.querySelectorAll("button:not(:disabled)")], words = t(key, value);
+          const one = all.find((one) => [one.textContent.trim(), one.title].includes(words)) ?? all.find((one) => one.textContent.startsWith(`${words} `));
           one?.click();
           return !!one;
         }""", key, value), f"the button {key}")
@@ -333,16 +334,96 @@ class Person:
         browser.run("() => { delete window.midi; }")
         client.do("wires", wires=before)
 
+    def brings_a_rhythm(self):
+        """The steps and the file follow the model that was chosen."""
+        browser = self.browser
+        self.go("korg")
+        self.press("korg_styles")
+        browser.there("main .part ol")
+        for model, steps in (("pa500", "parts"), ("pa5x", "pa5x"), ("pa80", "program"), ("havian30", "whole"), ("pa1000", "whole")):
+            browser.run("(model) => { const box = document.querySelector('main .part select'); box.value = model; box.dispatchEvent(new Event('change')); }", model)
+            browser.until(lambda: browser.run("(steps) => [...document.querySelectorAll('main .part ol li')].map((line) => line.textContent).join('\\n') === t(`rhythm_steps_${steps}`)", steps), f"the steps for the {model}", 5)
+            asked = browser.run("() => performance.getEntriesByType('resource').filter(({ name }) => name.endsWith('/api/rhythm')).length")
+            self.press("rhythm_korg")
+            browser.until(lambda: browser.run("() => performance.getEntriesByType('resource').filter(({ name }) => name.endsWith('/api/rhythm')).length") > asked, f"a rhythm for the {model}", 10)
+            time.sleep(0.2)
+            said = browser.run("() => document.getElementById('toast').textContent")
+            assert not said, f"{model}: {said}"
+            self.look(f"rhythm-{model}")
+
     def stays_on(self):
-        """The screen of a tablet does not go out in the middle of a song."""
+        """The screen of a tablet does not go out in the middle of a song, also where somebody else began it."""
         browser, client = self.browser, self.studio.client
         self.go("song")
         if not browser.run("() => 'wakeLock' in navigator"):
             return print(f"{browser.name} does not let a page keep the screen on, or not without encryption")
+        browser.click("main h1")
+        time.sleep(7 if browser.name == "safari" else 0)  # it forgets a touch after a few seconds
         client.do("play", **{"from": 0})
         browser.until(lambda: browser.run("() => window.light?.released === false"), "a screen that stays on", 10)
         client.do("stop")
         browser.until(lambda: browser.run("() => window.light.released"), "a screen that may go out again", 10)
+
+
+    def begins(self):
+        """The first minutes in a new studio, only by what its pages say: the code from the computer's own screen, the phone,
+        the codes for the day that the phone is lost, a first song with a voice, and the band under it."""
+        browser, new = self.browser, Studio(self.studio.port + 10, faster=1)
+        client = new.client
+
+        def record(track):
+            """Records a second on this track, with the button for it, after the bar that is counted."""
+            self.press("to_start")
+            browser.click(".transport .record")
+            client.until(lambda state: state["now"].get("recording") and state["now"]["position"] < 0, 10, "the count")
+            client.until(lambda state: state["now"]["position"] > RATE, 20, "a second that is recorded")
+            self.press("stop")
+            client.until(lambda state: not state["recording"] and len(state["whole"]["current"]["project"]["tracks"][track]["clips"]) == 1, 10, "a clip")
+
+        try:
+            browser.ask("POST", "/url", url=client.address)
+            browser.there("form [name=code]")
+            browser.run(WATCH, LEVELS)
+            self.look("new-studio")
+            for name, words in (("code", new.code), ("name", "Yossi"), ("password", PASSWORD)):
+                browser.type(f"[name={name}]", words)
+            browser.click("form button.main")
+            browser.there("form img")
+            self.look("new-phone")
+            client.secret = browser.run("() => document.querySelector('form bdi').textContent.replaceAll(' ', '')")
+            browser.type("[name=code]", one_time_code(client.secret))
+            browser.click("form button.main")
+            browser.there(".codes li")
+            browser.click(".codes + .actions button")       # a real press, or Safari does not let the page copy
+            browser.until(lambda: browser.run("() => document.getElementById('toast').textContent === t('recovery_copied')"), "the codes in the clipboard", 5)
+            self.look("new-codes")
+            browser.click("form button.main")
+            browser.there(".studio")
+            client.sign_in("Yossi", PASSWORD)
+            new.card_for_tests()
+            self.press("project_new")
+            browser.type("dialog [name=name]", "Bint el Shalabiya")
+            browser.click("dialog button.main")
+            browser.there(".song")
+            self.look("new-song")
+            self.press("track_add")
+            browser.click("dialog button.main")
+            client.until(lambda state: (state["whole"]["current"]["project"]["tracks"] or [{"armed": False}])[0]["armed"], 5, "a track for the voice")
+            record(0)
+            self.go("keys")
+            keys = client.whole()["keys"]
+            assert client.project()["tempo"] != keys["tempo"], "the song has the speed of the rhythm already, so this shows nothing"
+            self.press("song_as_rhythm")
+            client.until(lambda state: [state["whole"]["current"]["project"][name] for name in ("tempo", "beats")] == [keys["tempo"], keys["style"]["beats"]], 5, "the speed of the rhythm")
+            self.press("band_track")
+            client.until(lambda state: len(state["whole"]["current"]["project"]["tracks"]) == 2 and state["whole"]["current"]["project"]["tracks"][1]["armed"], 5, "a track for the band")
+            self.look("new-band")
+            record(1)
+            assert not client.state()["now"]["band"]["playing"], "the band goes on after the song"
+            self.go("song")
+            self.look("new-song-with-a-band")
+        finally:
+            new.end()
 
 
 def prepare(studio):
@@ -383,7 +464,7 @@ def main(name, folder):
         for language, size in SIZES.items():
             steps.append((f"every page, {language}, {size[0]} wide", lambda language=language, size=size: person.every_page(language, *size)))
             steps.append((f"questions, {language}", lambda language=language: person.dialogs(language)))
-        steps += [("shows whole faders", person.shows_whole_faders), ("answers on a tablet", person.answers_on_a_tablet), ("plays the keys", person.plays_the_keys), ("listens", person.listens), ("finds the KORG", person.finds_the_korg), ("stays on", person.stays_on)]
+        steps += [("shows whole faders", person.shows_whole_faders), ("answers on a tablet", person.answers_on_a_tablet), ("plays the keys", person.plays_the_keys), ("listens", person.listens), ("finds the KORG", person.finds_the_korg), ("brings a rhythm", person.brings_a_rhythm), ("stays on", person.stays_on), ("begins", person.begins)]
         for what, step in steps:
             began = time.monotonic()
             try:
