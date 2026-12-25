@@ -196,6 +196,9 @@ class Browser:
         self.count += 1
         (self.folder / f"{self.count:02}-{name}.png").write_bytes(base64.b64decode(self.ask("GET", "/screenshot")))
 
+    def allow(self):
+        """A browser that is steered asks nobody before it takes a file."""
+
     def end(self):
         try:
             self.ask("DELETE", "")
@@ -391,6 +394,7 @@ class Person:
             browser.until(lambda: browser.run("(steps) => [...document.querySelector('main .part ol').children].map((line) => line.textContent).join('\\n') === t(`rhythm_steps_${steps}`)", steps), f"the steps for the {model}", 5)
             asked = browser.run("() => performance.getEntriesByType('resource').filter(({ name }) => name.endsWith('/api/rhythm')).length")
             self.press("rhythm_korg")
+            browser.allow()
             browser.until(lambda: browser.run("() => performance.getEntriesByType('resource').filter(({ name }) => name.endsWith('/api/rhythm')).length") > asked, f"a rhythm for the {model}", 10)
             time.sleep(0.2)
             said = browser.run("() => document.getElementById('toast').textContent")

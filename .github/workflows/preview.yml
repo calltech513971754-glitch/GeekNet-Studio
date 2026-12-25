@@ -41,7 +41,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP"
           mkdir -p plain; screencapture -x plain/99-screen.png
-          for one in first/*.png plain/*-he-1440-song.png plain/*-en-800-score.png plain/*-he-390-song.png plain/99-screen.png bars/*-he-1440-song.png bars/*-en-800-song-2.png bars/*-ar-1024-played.png plain/*wrong.png bars/*wrong.png; do
+          for one in plain/*-rhythm-pa500.png plain/*-new-codes.png plain/*-new-song-with-a-band.png plain/*-he-1440-song.png plain/*-en-800-score.png plain/*-he-390-song.png plain/99-screen.png bars/*-he-1440-song.png bars/*-en-800-song-2.png bars/*-ar-1024-played.png plain/*wrong.png bars/*wrong.png; do
             [ -f "$one" ] || continue
             sips -Z 1000 -s format jpeg -s formatOptions 50 "$one" --out picture.jpg > /dev/null
             echo "$(echo "$one" | tr / _ | sed 's/\.[a-z]*$/.jpg/'), a JPEG in base64: $(base64 -i picture.jpg)"; sleep 1

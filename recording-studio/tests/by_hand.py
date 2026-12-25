@@ -13,6 +13,7 @@ import socketserver
 import subprocess
 import threading
 import time
+from pathlib import Path
 from urllib.parse import urlsplit
 
 ASKS = """(async () => {
@@ -31,8 +32,9 @@ ASKS = """(async () => {
     await new Promise((go) => setTimeout(go, 40));
   }
 })();"""
-# What CoreGraphics calls the events of a mouse.
+# What CoreGraphics calls the events of a mouse, and macOS two keys.
 DOWN, UP, MOVED, DRAGGED = 1, 2, 5, 6
+RETURN, ESCAPE = 36, 53
 
 
 def pump(source, target):
@@ -121,11 +123,15 @@ def events(text):
     return script(f'tell application "System Events" to tell process "Safari"\n{text}\nend tell')
 
 
+def files():
+    return set((Path.home() / "Downloads").glob("*"))
+
+
 class Hands:
     """What tests/pages.py asks of a browser, for the class there."""
 
     def __init__(self):
-        self.between, self.pressed = None, False
+        self.between, self.pressed, self.files, self.allowed = None, False, files(), False
 
     def open(self, address):
         """Every studio has a server of its own, because a page keeps its settings for the address it came from."""
@@ -152,13 +158,27 @@ class Hands:
     def drawn(self):
         """After a password was sent Safari asks something of its own. It draws no page then and takes no letters for it, until
         it is told no."""
-        for _ in range(12):
+        for _ in range(20):
             if self.run("() => Promise.race([new Promise((go) => requestAnimationFrame(() => requestAnimationFrame(() => go(true)))), new Promise((go) => setTimeout(go, 1500))])"):
                 return
-            print("Safari asks something, and hears Escape", flush=True)
-            script('tell application "System Events" to key code 53')
+            events(f"key code {ESCAPE}")
             time.sleep(1)
         raise AssertionError("Safari draws nothing")
+
+    def allow(self):
+        """Safari asks before the first file that a page gives it. When it hears yes, the file is there."""
+        for _ in range(0 if self.allowed else 5):
+            time.sleep(2)
+            try:
+                events('click (first button of sheet 1 of window 1 whose name is "Allow")')
+            except OSError as error:
+                print("Safari hears Return, because", error, flush=True)
+                events(f"key code {RETURN}")
+            time.sleep(1)
+            if files() - self.files:
+                self.allowed = True
+                return
+        assert self.allowed, "Safari did not take the file"
 
     def page(self):
         """Where it is on the screen, and how large."""
@@ -194,7 +214,7 @@ class Hands:
         """The letters are on their way when macOS says that it is done, and would land in the next field."""
         self.there(selector)
         before = self.run("(selector) => document.querySelector(selector).value", selector)
-        for left in (3, 2, 1, 0):       # a question of Safari may come between them
+        for left in reversed(range(12)):       # until the question of Safari that takes them is there, and goes
             self.drawn()
             self.run("(selector, before) => { const one = document.querySelector(selector); one.value = before; one.focus(); }", selector, before)
             events(f"keystroke {json.dumps(text)}")
@@ -203,6 +223,7 @@ class Hands:
             except AssertionError:
                 if not left:
                     raise
+                events(f"key code {ESCAPE}")
 
     def keys(self, *keys):
         self.drawn()
