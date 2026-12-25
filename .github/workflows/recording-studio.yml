@@ -95,8 +95,8 @@ jobs:
 
   # Macs are seldom free, but macos-26-intel mostly is. Whichever comes builds the application for both kinds and tests it,
   # and the first one that passes releases it. On macos-26-intel neither Safari nor Safari Technology Preview opens a window
-  # for its driver (https://github.com/actions/runner-images/issues/15262). So no Mac begins before every page has been
-  # looked at in the engine of Safari on Linux.
+  # for its driver (https://github.com/actions/runner-images/issues/15262), so a hand goes through the pages there, at the
+  # end. No Mac begins before every page has been looked at in the engine of Safari on Linux.
   mac:
     needs: linux
     strategy:
@@ -160,6 +160,10 @@ jobs:
           gh release create "$tag" GeekNet-Recording-Mac.zip GeekNet-Recording-Mac.zip.sha256 \
             --target main --prerelease --latest=false --title "GeekNet Recording Studio for Mac $(date -u +%d.%m.%Y)" \
             --notes "A preview. For Macs with Apple silicon or an Intel processor, macOS 13 and later. It is not signed with a paid Apple account, so macOS asks before it opens it the first time: System Settings, Privacy & Security. It has not been tried with a real sound card on a Mac yet. Built from $GITHUB_SHA of $GITHUB_REF_NAME."
+      # Safari has questions of its own for a person, and a hand may miss them. That does not hold the application back.
+      - name: Every page in Safari, by hand
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'macos-26-intel' }}
+        run: PROGRAM="$PWD/target/release/geeknet-recording" python3 -u -B tests/pages.py by-hand "$RUNNER_TEMP/safari"
 
   disc:
     if: contains(github.event.head_commit.message, '[disc]')

@@ -124,7 +124,7 @@ def events(text):
 
 
 def files():
-    return set((Path.home() / "Downloads").glob("*"))
+    return {(one.name, one.stat().st_mtime) for one in (Path.home() / "Downloads").glob("*")}
 
 
 class Hands:
@@ -166,18 +166,13 @@ class Hands:
         raise AssertionError("Safari draws nothing")
 
     def allow(self):
-        """Safari asks before the first file that a page gives it. When it hears yes, the file is there."""
+        """Safari asks before the first file that a page gives it, and Return is its yes. Then the file is there."""
         for _ in range(0 if self.allowed else 5):
             time.sleep(2)
-            try:
-                events('click (first button of sheet 1 of window 1 whose name is "Allow")')
-            except OSError as error:
-                print("Safari hears Return, because", error, flush=True)
-                events(f"key code {RETURN}")
-            time.sleep(1)
             if files() - self.files:
                 self.allowed = True
                 return
+            events(f"key code {RETURN}")
         assert self.allowed, "Safari did not take the file"
 
     def page(self):

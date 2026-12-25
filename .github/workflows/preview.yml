@@ -23,10 +23,10 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo mdutil -a -i off || true
-      - name: The program of version 0.6.1
+      - name: The program of version 0.6.2
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download 51798588669 -R "$GITHUB_REPOSITORY" -n macos-26-intel -D "$RUNNER_TEMP/program" && cd "$RUNNER_TEMP/program" && ditto -x -k GeekNet-Recording-Mac.zip . && find . -name geeknet-recording
+        run: gh run download 51803867885 -R "$GITHUB_REPOSITORY" -n macos-26-intel -D "$RUNNER_TEMP/program" && cd "$RUNNER_TEMP/program" && ditto -x -k GeekNet-Recording-Mac.zip . && find . -name geeknet-recording
       - name: Every page in Safari, by hand
         run: |
           set +e
