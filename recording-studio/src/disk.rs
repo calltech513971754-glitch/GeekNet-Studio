@@ -26,16 +26,21 @@ pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Waits until a file that came into its place is on the disk itself. Whatever says that it is there is written after
-/// that: the system keeps new files in memory for half a minute, and a power cut would leave an empty one.
+/// Waits until a file that came into its place is on the disk. Whatever says that it is there is written after that, by
+/// `write`: the system keeps new files in memory for half a minute, and a power cut would leave an empty one.
 pub fn settle(path: &Path) -> io::Result<()> {
     // Windows does it only for somebody who may write.
-    OpenOptions::new().write(true).open(path)?.sync_all()?;
-    settle_name(path);
-    Ok(())
+    let file = OpenOptions::new().write(true).open(path)?;
+    // On a Mac sync_all also empties the memory of the disk itself, some twenty times a second at most. A backup of a KORG
+    // has hundreds of files, and `write` does it once for all of them.
+    #[cfg(target_os = "macos")]
+    // SAFETY: the file is open until after the call.
+    return if unsafe { libc::fsync(std::os::fd::AsRawFd::as_raw_fd(&file)) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
+    #[cfg(not(target_os = "macos"))]
+    file.sync_all()
 }
 
-/// The same for the name of a file or a folder, which is part of the folder around it.
+/// The name of a file or a folder is a part of the folder around it, which goes to the disk by itself.
 pub fn settle_name(path: &Path) {
     // Windows opens no folder like this, and does not need it.
     if let Some(folder) = path.parent().and_then(|folder| fs::File::open(folder).ok()) {

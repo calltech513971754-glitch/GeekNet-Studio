@@ -2042,7 +2042,9 @@ pub fn import(studio: &Shared, source: std::fs::File, extension: &str, name: &st
             project.tracks[index].choose(take, at, i64::MAX, &mut next);
             project.next = next;
             Ok(())
-        })
+        })?;
+        studio.save(); // it is on the disk before the page says that it is in the song
+        Ok(())
     });
     if result.is_err() {
         let _ = std::fs::remove_file(&target);
