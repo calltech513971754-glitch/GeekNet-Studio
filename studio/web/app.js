@@ -271,7 +271,12 @@ async function receive(name, body) {
 // A part is redrawn only when its own data changes, so typing is never interrupted.
 function part(tag, className, pick, drawPart) {
   const element = h(tag, { className });
-  parts.push({ pick, last: null, draw: () => element.replaceChildren(...[drawPart()].flat().filter(Boolean)) });
+  parts.push({ pick, last: null, draw: () => {
+    // A tile keeps the focus, or the next Enter, meant for the list, would run AUTO.
+    const held = element.contains(document.activeElement) && document.activeElement.dataset.tile;
+    element.replaceChildren(...[drawPart()].flat().filter(Boolean));
+    if (held) [...element.children].find((item) => item.dataset.tile === held)?.focus({ preventScroll: true });
+  } });
   return element;
 }
 
@@ -651,7 +656,7 @@ function tiles() {
   return found.map(([item, number]) => {
     const place = item.id === state.program ? "program" : item.id === state.preview ? "preview" : "";
     const label = place ? t(place === "program" ? "on_program" : "in_preview") : t(item.status ?? item.kind);
-    const choose = is("operator") ? { type: "button", onclick: () => act("preview", { id: item.id }) } : {};
+    const choose = is("operator") ? { type: "button", "data-tile": item.id, onclick: () => act("preview", { id: item.id }) } : {};
     return h(is("operator") ? "button" : "div", { ...choose, className: `tile ${place}`, title: item.name },
       h("span", { className: "number numbers" }, number),
       pictureOf(item.id, 320, 180, ""),
@@ -865,8 +870,8 @@ function logoControls() {
 document.addEventListener("keydown", (event) => {
   if (!state?.channel || !is("operator") || page !== "production" || event.ctrlKey || event.altKey || event.metaKey || event.repeat) return;
   if (document.querySelector("dialog") || event.target.closest("input, select, textarea")) return;
-  // Space and Enter press the button that has the focus. A tile leaves them to the switcher.
-  const pressed = event.target.closest("button:not(.tile), a") && (event.code === "Space" || event.key === "Enter");
+  // Space and Enter press the button that has the focus: a tile chooses its camera for Preview, like a click.
+  const pressed = event.target.closest("button, a") && (event.code === "Space" || event.key === "Enter");
   if (pressed) return;
   if (event.code === "Space") { event.preventDefault(); take("cut"); }
   else if (event.key === "Enter") { event.preventDefault(); take("auto"); }

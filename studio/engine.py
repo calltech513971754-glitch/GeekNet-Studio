@@ -69,6 +69,7 @@ class Studio:
         self.finding = threading.Lock()
         self.clip = {"making": False, "name": None, "channel": None}
         self.minute = int(time.time() // 60) - 1        # the last one whose schedule was carried out
+        self.minute_file = self.store.folder / "schedule-minute"        # the same, for the next start
         self.asked = set()                  # guests who wait, and were announced
         self.known = {}                     # the state of each source and destination when last looked at
         self.outages = {}                   # source -> when it was lost, in the last day
@@ -82,6 +83,7 @@ class Studio:
     def start(self):
         self.activity.add("", "studio-start")
         self._start_media()
+        self._keep_missed_schedule(int(time.time() // 60))      # before anything goes live again
         for thread in self.threads:
             thread.start()
         with self.lock:
@@ -315,31 +317,96 @@ class Studio:
             for channel in self.channels.values():
                 if channel.recorder and full:
                     channel.stop_recording()
-                    self.event("disk_full", channel=channel)
-                    self.alerts.add("disk_full")
+                    self.recording_stopped(channel)
                 if channel.too_slow():
                     self.event("too_slow", channel=channel)
                     log.warning("the computer is too slow for these video settings")
 
+    def recording_stopped(self, channel):
+        """The disk is full. Told about, and not tried again at the next start."""
+        channel.state["recording"] = False
+        self.event("disk_full", channel=channel)
+        self.alerts.add("disk_full")
+        try:
+            self.store.save()
+        except OSError as error:
+            log.error("the settings could not be saved: %s", error)
+
     def _keep_schedule(self, now):
+        if now < self.minute - schedule.LATE_MINUTES:       # the clock was ahead, and was corrected; a small step back just waits
+            self.minute = now - 1
         before, self.minute = self.minute, max(self.minute, now)
         with self.lock:
             due = [(channel, item) for channel in self.channels.values() for item in schedule.due(channel.state["schedule"], before, now)]
         for channel, item in due:
+            if not self._carry_out(channel, item):
+                self._schedule_failed([(channel, item)])
+            self._happened(item)
+        if self.minute != before:
+            self._write_minute()
+
+    def _keep_missed_schedule(self, now):
+        """At a start: what was due while the studio was off. An end still happens, or a broadcast would
+        come back after the time that was set for its end. A start does not, because nobody expects a
+        camera to go on air at another time. It is told about instead."""
+        before, failed = self._last_minute(now), []
+        for channel, item in [(channel, item) for channel in self.channels.values() for item in schedule.missed(channel.state["schedule"], before, now)]:
+            if item["action"] not in schedule.ENDS or not self._carry_out(channel, item):
+                failed.append((channel, item))
+            self._happened(item)
+        self._schedule_failed(failed)
+        self.minute = max(before, now - 1)
+        self._write_minute()
+
+    def _last_minute(self, now):
+        """The minute until which an earlier run kept the schedule. When that is not known, nothing was missed."""
+        try:
+            kept = int(self.minute_file.read_text(encoding="ascii"))
+            # Newer settings are from a version that did not write the minute, and that kept the schedule too.
+            changed = int(self.store.path.stat().st_mtime // 60) - 1
+        except (OSError, ValueError):
+            return now - 1
+        if kept > now + schedule.LATE_MINUTES:      # the clock was wrong then, or is now
+            return now - 1
+        return max(kept, min(changed, now - 1))
+
+    def _write_minute(self):
+        try:
+            store.write_private_bytes(self.minute_file, str(self.minute).encode())
+        except OSError as error:
+            log.warning("the minute of the schedule could not be written: %s", error)
+
+    def _carry_out(self, channel, item):
+        """Whether all of it was done."""
+        done = True
+        for name, request in self._scheduled(channel, item):
             try:
-                for name, request in self._scheduled(channel, item):
-                    self.command(name, {**request, "channel": channel.id}, user=SCHEDULE)
+                self.command(name, {**request, "channel": channel.id}, user=SCHEDULE)
             except Exception as error:      # the others of this minute still have their turn
+                done = False
                 if isinstance(error, Refused):
                     log.warning("the schedule could not be kept: %s", error.code)
                 else:
                     log.exception("the schedule could not be kept")
-                self.event("schedule_failed", item["time"], channel)
-                self.alerts.add("schedule_failed", [(item["time"] + (f" ({self.said(channel)})" if self.said(channel) else ""), time.time())])
-            if item["date"]:        # it happens once
+                if item["action"] not in schedule.ENDS:     # but every destination has to end
+                    break
+        return done
+
+    def _schedule_failed(self, items):
+        for channel, item in items:
+            self.event("schedule_failed", item["time"], channel)
+        if items:
+            self.alerts.add("schedule_failed", [(item["time"] + (f" ({self.said(channel)})" if self.said(channel) else ""), time.time()) for channel, item in items])
+
+    def _happened(self, item):
+        """What is set for one day happens once."""
+        if item["date"]:
+            try:
                 with self.lock:
                     item["on"] = False
                     self.store.save()
+            except OSError as error:        # the others of this minute still have their turn
+                log.error("the schedule could not be saved: %s", error)
 
     def _scheduled(self, channel, item):
         """The commands that a person would have used."""
@@ -557,6 +624,8 @@ class Studio:
                 channel = self.channel_for(allowed, wanted)
                 if not channel or wanted not in (None, channel.id):
                     raise Refused("no_channel")
+                if name == "guest" and allowed is not None:
+                    self._require_own_guest(request, allowed)
             nothing = ("", {})
             before = self._view(channel, name, request) if request.get("id") or not name.endswith("-save") else nothing
             result = handler(self, request) if channel is None else handler(self, channel, request)
@@ -652,7 +721,7 @@ class Studio:
         if name == "hide":
             return "", {"on": state["hidden"]}
         if name == "record":
-            return "", {"on": bool(channel.recorder)}
+            return "", {"on": state["recording"]}
         if name.startswith("alerts"):
             found = state["alerts"]
             return "", {"alerts_on": found["on"], "alert_address": found["topic"], "alert_seconds": found["seconds"],
@@ -1062,6 +1131,15 @@ class Studio:
         sources.remove(source)
         sources.insert(place - 1, source)
 
+    def _require_own_guest(self, request, allowed):
+        """Whoever is in belongs to the channel that let them in. Admitting somebody else, ending the
+        call and a new link would all put them out."""
+        source = self.find("sources", request.get("id"))
+        worker = source and self.workers[source["id"]]
+        guest = worker.guest if isinstance(worker, guests.Guest) else None
+        if guest and guest["channel"] not in allowed and request.get("action") != "refuse":
+            raise Refused("not_allowed")
+
     def _guest(self, channel, request):
         """A producer lets in or refuses whoever opened the link, ends the call, or replaces the link."""
         source = self._require("sources", request.get("id"))
@@ -1199,6 +1277,7 @@ class Studio:
 
     def _record(self, channel, request):
         if flag(request.get("on")) == bool(channel.recorder):
+            channel.state["recording"] = request["on"]      # at a start, a missed end comes before the recording is resumed
             return
         if channel.recorder:
             channel.stop_recording()

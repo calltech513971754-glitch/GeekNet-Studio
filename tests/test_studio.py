@@ -40,7 +40,7 @@ from aiortc import RTCPeerConnection, RTCSessionDescription
 from aiortc.mediastreams import AudioStreamTrack, VideoStreamTrack
 from PIL import Image
 
-from studio import VERSION, activity, alerts, backup, captions, clips, delay, discover, guests, media, office, picture, schedule, sound, store, support
+from studio import VERSION, activity, alerts, backup, captions, channel, clips, delay, discover, guests, media, office, picture, schedule, sound, store, support
 import network
 import repair
 import updater
@@ -1320,9 +1320,13 @@ class StudioTest(unittest.TestCase):
         local = time.localtime(minute * 60)
         clock, date = time.strftime("%H:%M", local), time.strftime("%Y-%m-%d", local)
         self.addCleanup(setattr, self.studio, "minute", int(time.time() // 60))
+        keep = self.studio._keep_schedule
+        pause = mock.patch.object(self.studio, "_keep_schedule")        # or the studio's own watch would set the minute back
+        pause.start()
+        self.addCleanup(pause.stop)
         def run(now=minute):
             self.studio.minute = now - 1
-            self.studio._keep_schedule(now)
+            keep(now)
         for item in list(self.channel.state["schedule"]):
             self.command("schedule-remove", {"id": item["id"]})
         self.command("preview", {"id": one})
@@ -1574,6 +1578,32 @@ class StudioTest(unittest.TestCase):
             self.command("preview", {"id": self.ids()[1]})
             self.command("source-remove", {"id": source["id"]})
 
+    def test_a_guest_belongs_to_the_channel_that_let_them_in(self):
+        other = self.add_channel("Other")
+        self.command("source-save", {"name": "Guest", "kind": "guest"})
+        source = self.studio.state["sources"][-1]
+        self.addCleanup(lambda: self.command("source-remove", {"id": source["id"]}))
+        worker, said, room = self.studio.workers[source["id"]], [], source["room"]
+        worker.close()          # nothing but this test speaks to it
+        def send(action, *allowed):
+            self.studio.command("guest", {"id": source["id"], "action": action, "guest": "b", "channel": allowed[0]}, "operator", "someone", "", list(allowed))
+        with mock.patch.object(worker, "say", lambda **words: said.append(words)):
+            worker.guest = {"id": "a", "name": "Dana", "channel": "program", "since": 1}
+            worker.waiting["b"] = "Noa"
+            for action in ("end", "new-link", "admit"):
+                with self.assertRaises(store.Refused) as refused:
+                    send(action, other.id)
+                self.assertEqual(refused.exception.code, "not_allowed")
+            self.assertEqual((said, source["room"], worker.guest["name"]), ([], room, "Dana"))
+            send("refuse", other.id)        # somebody who only waits belongs to nobody yet
+            send("end", "program")
+            send("end", other.id, "program")
+            self.studio.command("guest", {"id": source["id"], "action": "end"})
+            self.assertEqual(said, [{"refuse": "b"}] + [{"hang_up": True}] * 3)
+            worker.guest = None
+            send("new-link", other.id)
+            self.assertNotEqual(source["room"], room)
+
     def test_the_makers_see_that_the_studio_is_there_and_nothing_more(self):
         folder, desk = Path(tempfile.mkdtemp()), self.studio.office
         self.addCleanup(shutil.rmtree, folder)
@@ -1798,7 +1828,7 @@ class BackupTest(unittest.TestCase):
         Image.new("RGBA", (60, 40), (200, 0, 0, 255)).save(image, "PNG")
         first.command("logo", {"image": base64.b64encode(image.getvalue()).decode()})
         first.command("preview", {"id": source})
-        first.state["channels"][0]["destinations"][0]["on"] = True
+        first.state["channels"][0]["destinations"][0]["on"] = first.state["channels"][0]["recording"] = True
         data = first.make_backup("a-good-password")
         for secret in (b"camera-secret", b"abcd-stream-secret", "שער".encode(), b"youtube"):
             self.assertNotIn(secret, data)
@@ -1811,6 +1841,7 @@ class BackupTest(unittest.TestCase):
         channel = second.channels["program"]
         self.assertEqual((channel.state["preview"], channel.audio(source)["low"], channel.state["library"]), (source, 5, [kept]))
         self.assertEqual((channel.state["destinations"][0]["key"], channel.state["destinations"][0]["on"]), ("abcd-stream-secret", False))
+        self.assertFalse(channel.state["recording"])
         self.assertIsNotNone(channel.logo)
         self.assertIn(source, second.workers)
         second.command("source-save", {"name": "new", "kind": "test"})
@@ -2063,6 +2094,143 @@ class ScheduleTest(unittest.TestCase):
             finally:
                 studio.close()
 
+    def test_a_full_disk_does_not_stop_the_others_of_this_minute(self):
+        with tempfile.TemporaryDirectory() as folder:
+            studio, minute = Studio(folder), int(time.time() // 60)
+            local = time.localtime(minute * 60)
+            once = {"on": True, "days": [], "date": time.strftime("%Y-%m-%d", local), "time": time.strftime("%H:%M", local), "action": "record", "target": ""}
+            items = studio.state["channels"][0]["schedule"] = [{**once, "id": "t1"}, {**once, "id": "t2"}]
+            studio.minute, done = minute - 1, []
+            with mock.patch.object(studio, "command", lambda name, *_, **__: done.append(name)), \
+                    mock.patch.object(studio.store, "save", side_effect=OSError(28, "No space left on device")), self.assertLogs("studio", "ERROR"):
+                studio._keep_schedule(minute)
+            self.assertEqual((done, [item["on"] for item in items]), (["record", "record"], [False, False]))
+
+    @staticmethod
+    def once(minute, action, target=""):
+        local = time.localtime(minute * 60)
+        return {"on": True, "days": [], "date": time.strftime("%Y-%m-%d", local), "time": time.strftime("%H:%M", local), "action": action, "target": target}
+
+    def switched_off(self, folder, minutes, *items, **channel):
+        """A studio with a destination on air and these items, as it is found when it was off for so many minutes."""
+        studio, now = Studio(folder), int(time.time() // 60)
+        studio.command("destination-save", {"name": "Local", "platform": "custom", "server": "rtmp://127.0.0.1:9/x", "key": "abcd1234"})
+        studio.command("alerts", {"on": True, "computer": False})
+        for item in items:
+            studio.command("schedule-save", item)
+        studio.state["channels"][0]["destinations"][0]["on"] = True
+        studio.state["channels"][0].update(channel)
+        studio.store.save()
+        (Path(folder) / "schedule-minute").write_text(str(now - minutes))       # the last thing that a running studio writes
+        os.utime(studio.store.path, ((now - minutes) * 60,) * 2)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def started(folder):
+        studio = Studio(folder)
+        studio.start()
+        try:
+            yield studio, studio.channels["program"]
+        finally:
+            studio.close()
+
+    def test_an_end_that_fell_while_the_studio_was_off(self):
+        """Nothing may be on air after the time that was set for its end."""
+        with tempfile.TemporaryDirectory() as folder:
+            now = int(time.time() // 60)
+            start = self.once(now - 7, "record")
+            self.switched_off(folder, 60, self.once(now - 9, "live-stop"), start, self.once(now - 90, "record"), self.once(now + 60, "record"))
+            went = []
+            with mock.patch.object(channel.Channel, "start_destination", lambda *_: went.append(1)), self.started(folder) as (studio, program):
+                self.assertEqual((went, program.state["destinations"][0]["on"]), ([], False))
+                self.assertFalse(json.loads((Path(folder) / "state.json").read_text())["channels"][0]["destinations"][0]["on"])
+                self.assertEqual(studio.activity.read(user="(schedule)")[0][0]["action"], "destination-stop")
+                # The start is told about and does not happen. What was due before the studio went off, or is still to come, stays.
+                self.assertIsNone(program.recorder)
+                self.assertEqual([event["name"] for event in studio.events if event["code"] == "schedule_failed"], [start["time"]])
+                self.assertIn(start["time"], studio.alerts.waiting[0][1]["message"])
+                self.assertEqual([item["on"] for item in sorted(program.state["schedule"], key=lambda item: (item["date"], item["time"]))], [True, False, False, True])
+            with self.started(folder) as (studio, program):
+                self.assertNotIn("schedule_failed", [event["code"] for event in studio.events])
+
+    def test_a_recording_goes_on_after_a_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.started(folder) as (studio, program):
+                studio.command("record", {"on": True})
+            with self.started(folder) as (studio, program):         # the same as after a power cut: nobody stopped it
+                self.assertTrue(program.recorder)
+                self.assertTrue(program.snapshot()["recording"]["on"])
+                studio.command("record", {"on": False})
+            with self.started(folder) as (studio, program):
+                self.assertIsNone(program.recorder)
+                studio.command("record", {"on": True})
+                studio.command("alerts", {"on": True, "computer": False})
+            with mock.patch.object(Studio, "_free_bytes", return_value=10 ** 9), self.started(folder) as (studio, program):
+                self.assertIsNone(program.recorder)
+                self.assertEqual(studio.events[-1]["code"], "disk_full")
+                self.assertEqual(len(studio.alerts.waiting), 1)
+            with self.started(folder) as (studio, program):         # that it stopped was told, so it does not start again by surprise
+                self.assertIsNone(program.recorder)
+
+    def test_a_recording_does_not_go_on_after_its_end(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.switched_off(folder, 60, self.once(int(time.time() // 60) - 9, "record-stop"), recording=True)
+            with self.started(folder) as (studio, program):
+                self.assertIsNone(program.recorder)
+                self.assertFalse(program.state["recording"])
+                self.assertEqual(studio.activity.read(user="(schedule)")[0][0]["action"], "record-stop")
+
+    def test_what_was_live_comes_back_when_no_end_was_missed(self):
+        now = int(time.time() // 60)
+        def comes_back(minutes, prepare=lambda folder: None):
+            with tempfile.TemporaryDirectory() as folder:
+                self.switched_off(folder, minutes, self.once(now - 9, "live-stop"))
+                prepare(Path(folder))
+                with self.started(folder) as (_, program):
+                    return program.state["destinations"][0]["on"]
+        self.assertFalse(comes_back(60))
+        self.assertTrue(comes_back(5))                      # the end was kept, and then somebody went live again
+        self.assertTrue(comes_back(-180))                   # the clock was wrong when the studio went off
+        self.assertTrue(comes_back(60, lambda folder: (folder / "schedule-minute").unlink()))               # the first start of this version
+        self.assertTrue(comes_back(60, lambda folder: os.utime(folder / "state.json", (now * 60,) * 2)))    # a version without the file ran since
+
+    def test_what_was_missed_counts_once(self):
+        monday = int(time.mktime((2026, 2, 2, 20, 0, 0, 0, 0, -1)) // 60)
+        item = {"on": True, "date": "", "target": "", "time": "20:00"}
+        daily, weekly, off = {**item, "days": list(range(7)), "action": "record"}, {**item, "days": [1], "action": "live-stop"}, {**item, "days": [1], "action": "live-stop", "on": False}
+        found = lambda before, now: schedule.missed([daily, weekly, off], monday + before, monday + now)
+        self.assertEqual(found(-1, 0), [weekly])            # a start in this very minute is still on time
+        self.assertEqual(found(-1, 1), [daily, weekly])
+        self.assertEqual(found(0, 60), [])
+        self.assertEqual(found(0, 3 * 24 * 60), [daily])
+        self.assertEqual(found(-9 * 24 * 60, 1), [daily, weekly])
+        self.assertEqual(schedule.missed([self.once(monday, "live-stop")], monday - 60, monday + 25 * 24 * 60)[0]["action"], "live-stop")
+
+    def test_a_clock_that_is_set_back_does_not_stop_the_schedule(self):
+        with tempfile.TemporaryDirectory() as folder:
+            studio, now, done = Studio(folder), int(time.time() // 60), []
+            studio.state["channels"][0]["schedule"] = [{**self.once(now + 3, "record"), "id": "t1", "date": "", "days": list(range(7))}]
+            with mock.patch.object(studio, "command", lambda name, *_, **__: done.append(name)):
+                for ahead, minutes, times in ((180, range(now, now + 10), 1), (0, (now + 3, now + 2, now + 2, now + 3, now + 4), 1)):      # a small step does not repeat it
+                    done.clear()
+                    studio.minute = now + ahead
+                    for minute in minutes:
+                        studio._keep_schedule(minute)
+                    self.assertEqual(done, ["record"] * times)
+
+    def test_every_destination_ends_even_when_one_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            studio, minute = Studio(folder), int(time.time() // 60)
+            for number in "12":
+                studio.command("destination-save", {"name": number, "platform": "custom", "server": "rtmp://127.0.0.1:9/x", "key": f"abcd{number}"})
+            program = studio.state["channels"][0]
+            for destination in program["destinations"]:
+                destination["on"] = True
+            program["schedule"], studio.minute = [{**self.once(minute, "live-stop"), "id": "t1"}], minute - 1
+            with mock.patch.object(studio.store, "save", side_effect=OSError(28, "No space left on device")), self.assertLogs("studio", "ERROR"):
+                studio._keep_schedule(minute)
+            self.assertEqual([item["on"] for item in program["destinations"]], [False, False])
+
 
 class DiscoverTest(unittest.TestCase):
     def test_cameras_answer_in_their_own_ways(self):
@@ -2196,6 +2364,52 @@ class UpdaterTest(unittest.TestCase):
                 updater.update()
             self.assertEqual((updater.installed(), self.calls.count(("stop", updater.SERVICE))), ("1.0.0", 0))
             self.assertFalse((self.root / "data" / "updates" / "install").exists())     # or it would start again at once
+
+    def full_disk(self, **programs):
+        """Programs that do what the real ones do on a full disk. Each value is the case in which they fail."""
+        folder = self.root / "bin"
+        folder.mkdir()
+        for name, when in programs.items():
+            (folder / name).write_text(f"""#!/bin/sh
+for last; do :; done
+case "$*" in {when}) [ -d "$last" ] && last="$last/state.json"; [ {name} = cp ] && printf 'old se' > "$last"; echo "{name}: No space left on device" >&2; exit 1;; esac
+exec {shutil.which(name)} "$@"
+""")
+            (folder / name).chmod(0o755)
+        patch = mock.patch.dict(os.environ, {"PATH": f"{folder}:{os.environ['PATH']}"})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def settings(self):
+        return {path.name: path.read_text() for path in (self.root / "data").glob("*.json")}
+
+    def test_settings_that_cannot_be_copied_are_left_alone(self):
+        self.offer("1.1.0")
+        self.healthy = False
+        (self.root / "data" / "users.json").write_text("users")         # copied after the one that fails
+        (self.root / "data" / "before-update").mkdir()
+        (self.root / "data" / "before-update" / "state.json").write_text("from an earlier update")
+        self.full_disk(cp="*state.json*")
+        with self.assertRaises(updater.Failed):
+            updater.update()
+        self.assertEqual(self.settings(), {"state.json": "old settings", "users.json": "users"})
+        self.assertEqual((updater.installed(), self.calls[-1]), ("1.0.0", ("start", updater.SERVICE)))
+
+    def test_the_studio_starts_again_when_its_settings_cannot_be_returned(self):
+        self.offer("1.1.0")
+        self.healthy = False
+        self.full_disk(cp="*before-update/state.json*", mv="*.back*")
+        with self.assertRaises(updater.Failed):
+            updater.update()
+        self.assertEqual(self.settings(), {"state.json": "old settings"})
+        self.assertEqual((updater.installed(), self.calls[-1]), ("1.0.0", ("start", updater.SERVICE)))
+
+    def test_without_room_nothing_is_stopped(self):
+        self.offer("1.1.0")
+        with mock.patch.object(shutil, "disk_usage", return_value=shutil._ntuple_diskusage(10 ** 9, 10 ** 9, 10 ** 7)), self.assertRaises(updater.Failed):
+            updater.update()
+        self.assertEqual((updater.installed(), self.calls.count(("stop", updater.SERVICE))), ("1.0.0", 0))
+        self.assertFalse(updater.STATUS.exists())       # the version is not at fault, and is offered again
 
 
 if __name__ == "__main__":

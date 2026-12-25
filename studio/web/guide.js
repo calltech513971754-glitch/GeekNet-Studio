@@ -30,6 +30,7 @@ const GUIDE = [
       ["לוחצים על מצלמה ברשימה. היא עולה ל-**Preview**.", "اضغطوا على كاميرا في القائمة. تظهر في **Preview**.", "Press a camera in the list. It goes to **Preview**."],
       ["**CUT** מעביר אותה לשידור מיד. **AUTO** מעביר אותה במעבר הדרגתי.", "**CUT** ينقلها إلى البث فورًا. **AUTO** ينقلها بانتقال تدريجي.", "**CUT** puts it on air at once. **AUTO** uses a gradual transition."],
       ["במקלדת: 1 עד 9 בוחר מצלמה, רווח מבצע CUT ו-Enter מבצע AUTO.", "من لوحة المفاتيح: 1 إلى 9 لاختيار كاميرا، المسافة لتنفيذ CUT وEnter لتنفيذ AUTO.", "On the keyboard: 1 to 9 choose a camera, Space cuts and Enter runs AUTO."],
+      ["כשעוברים עם Tab למצלמה ברשימה, רווח ו-Enter מעלים אותה ל-**Preview**, כמו לחיצה. הם לא משנים את השידור.", "عند الانتقال بمفتاح Tab إلى كاميرا في القائمة، المسافة وEnter ينقلانها إلى **Preview** مثل الضغط عليها، ولا يغيّران البث.", "When you reach a camera in the list with Tab, Space and Enter put it on **Preview**, like a click. They do not change what is on air."],
       ["אם המצלמה שב-**Preview** מנותקת, האולפן שואל לפני שהוא מעביר אותה לשידור.", "إذا كانت الكاميرا في **Preview** غير متصلة، يسأل الاستوديو قبل نقلها إلى البث.", "If the camera in **Preview** is disconnected, the studio asks before putting it on air."],
       ["**החלפה אוטומטית בין מצלמות** עוברת לבד בין המצלמות המחוברות.", "**تبديل تلقائي بين الكاميرات** ينتقل وحده بين الكاميرات المتصلة.", "**Automatic camera rotation** moves through the connected cameras by itself."],
       ["כשהמצלמה שבשידור נופלת, הצופים רואים שקופית. את הטקסט שלה משנים תחת **תמונה**.", "عند انقطاع الكاميرا التي على الهواء يرى المشاهدون شريحة. يُغيَّر نصها ضمن **الصورة**.", "When the camera on air is lost, viewers see a slide. Change its text under **Picture**."],
@@ -99,7 +100,7 @@ const GUIDE = [
       ["בזמן שידור או הקלטה, **קטע ממה ששודר עכשיו** שומר את הדקה האחרונה.", "أثناء البث أو التسجيل، **مقطع مما بُث الآن** يحفظ الدقيقة الأخيرة.", "While streaming or recording, **Clip what was just on air** keeps the last minute."],
       ["ליד הקלטה, **יצירת קטע** חותך חלק ממנה. צורה לאורך מתאימה ל-Shorts, ל-Reels ול-TikTok.", "بجانب تسجيل، **إنشاء مقطع** يقص جزءًا منه. الشكل الطولي مناسب لـ Shorts وReels وTikTok.", "Next to a recording, **Make a clip** cuts a part of it. The upright shape suits Shorts, Reels and TikTok."],
     ],
-    tip: ["אם המחשב כבוי בשעה שנקבעה, הפעולה לא מתבצעת אחר כך.", "إذا كان الحاسوب مطفأ في الساعة المحددة فلن يُنفّذ الإجراء لاحقًا.", "If the computer is off at the set time, the action is not carried out later."] },
+    tip: ["אם המחשב כבוי בשעה שנקבעה, סיום של שידור או הקלטה מתבצע מיד כשהוא נדלק. פעולה אחרת לא מתבצעת אחר כך, ויש על זה הודעה באירועים.", "إذا كان الحاسوب مطفأ في الساعة المحددة، فإن إنهاء البث أو التسجيل يُنفّذ فور تشغيله. أي إجراء آخر لا يُنفّذ لاحقًا، ويظهر ذلك في الأحداث.", "If the computer is off at the set time, the end of a stream or recording is carried out as soon as it is on again. Any other action is not carried out later, and the events say so."] },
   { symbol: "system", role: "admin", go: "settings",
     title: ["גיבוי ומצב המחשב", "النسخ الاحتياطي وحالة الحاسوب", "Backup and this computer"],
     steps: [

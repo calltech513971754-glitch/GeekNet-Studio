@@ -36,6 +36,7 @@ PACKAGE = "geeknet-studio.tar.gz"
 MAX_PACKAGE, MAX_UNPACKED = 100_000_000, 400_000_000
 PORT = 8480
 START_SECONDS, STEADY_SECONDS = 90, 20
+MIN_FREE = 200_000_000          # for the copy of the settings, and for a new version that starts
 
 
 class Failed(Exception):
@@ -204,41 +205,74 @@ def works(version):
     return health() == version
 
 
+def require_room():
+    """On a full disk nothing is touched. The studio asks again another night."""
+    for place in (DATA, HOME, UNITS):
+        if shutil.disk_usage(place).free < MIN_FREE:
+            raise Failed(f"less than {MIN_FREE // 1_000_000} MB is free at {place}, so nothing was changed")
+
+
 def keep_settings():
-    # The new version may write settings that the old one cannot read.
-    as_studio("sh", "-c", 'cd "$1" && rm -rf before-update && mkdir before-update && for name in *.json; do cp -p "$name" before-update/; done',
-              "sh", str(DATA))
+    """The new version may write settings that the old one cannot read. The copy gets its name only
+    when all of it is on the disk, so a folder with that name is always complete."""
+    as_studio("sh", "-c", """set -e
+        cd "$1"
+        rm -rf before-update before-update.new
+        mkdir before-update.new
+        for name in *.json; do
+            [ -e "$name" ] || continue
+            cp -p "$name" before-update.new/
+            sync "before-update.new/$name"
+        done
+        mv before-update.new before-update
+        sync .""", "sh", str(DATA))
 
 
 def return_settings():
-    as_studio("sh", "-c", 'cd "$1" && cp -p before-update/*.json .', "sh", str(DATA))
+    """Each file is replaced in one step, by a second name of the copy: that needs no room, so it also
+    works when the new version has filled the disk."""
+    as_studio("sh", "-c", """set -e
+        cd "$1"
+        for kept in before-update/*.json; do
+            [ -e "$kept" ] || continue
+            name=${kept#before-update/}
+            ln -f "$kept" ".$name.back"
+            mv -fT ".$name.back" "$name"
+        done
+        sync .""", "sh", str(DATA))
 
 
 def update():
     before = installed()
     forget_request()
+    require_room()
     with tempfile.TemporaryDirectory(dir=HOME) as folder:
         source = download(Path(folder), before)
         version = version_of(source)
         install_packages(source)
         store(source)
-    systemctl("stop", SERVICE)
+    require_room()
+    kept = good = False
     try:
+        systemctl("stop", SERVICE)
         keep_settings()
+        kept = True         # before this nothing was changed, so there is nothing to take back
         switch(version)
         systemctl("start", SERVICE)
         good = works(version)
-    except (OSError, subprocess.CalledProcessError) as error:
+    except Exception as error:      # whatever it is, the studio has to come back
         print(f"the update stopped: {error}", file=sys.stderr)
-        good = False
     if good:
         note(version=version, result="installed", before=before)
         tidy(version, before)
         print(f"updated from {before} to {version}")
         return
-    systemctl("stop", SERVICE)
-    return_settings()
-    switch(before)
+    for wanted, step, *arguments in ((True, systemctl, "stop", SERVICE), (kept, return_settings), (kept, switch, before)):
+        try:
+            if wanted:
+                step(*arguments)
+        except Exception as error:      # one that fails must not keep the others from happening
+            print(f"going back: {error}", file=sys.stderr)
     systemctl("start", SERVICE)
     note(version=version, result="failed", before=before)
     tidy(before)

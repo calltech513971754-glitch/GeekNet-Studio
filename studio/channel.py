@@ -85,10 +85,15 @@ class Channel:
         self.encoder.delay.seconds = self.state["delay"]["seconds"]
 
     def resume(self):
-        """What was live before a restart goes live again."""
+        """What was live before a restart goes live again, and what was recorded is recorded again."""
         for destination in self.state["destinations"]:
             if destination["on"]:
                 self.start_destination(destination)
+        if self.state["recording"]:
+            if self.studio.disk_is_full():
+                self.studio.recording_stopped(self)
+            else:
+                self.start_recording(self.studio.store.recordings)
         if self.state["captions"]["on"]:
             try:
                 self.studio.captions.start(self.id, self.state["captions"]["language"])
@@ -402,11 +407,13 @@ class Channel:
             consumer.close(wait=False)
 
     def start_recording(self, folder):
+        self.state["recording"] = True
         self.recorder = media.Recorder(folder, self.id)
         self.encoder.add(self.recorder)
         self.recorder.start()
 
     def stop_recording(self):
+        self.state["recording"] = False
         recorder, self.recorder = self.recorder, None
         self.encoder.remove(recorder)
         recorder.close(wait=False)

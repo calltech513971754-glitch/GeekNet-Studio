@@ -7,8 +7,10 @@ from .store import PLAYER, Refused, choice, flag
 
 # Those with True need to know what: a destination, a camera or scene, or a file.
 ACTIONS = {"show": True, "play": False, "record": False, "live": True, "live-stop": False, "record-stop": False}
+ENDS = ("live-stop", "record-stop")
 LIMIT = 100
 LATE_MINUTES = 5        # after the computer was busy or asleep, older ones are skipped
+MISSED_MINUTES = 31 * 24 * 60       # how far back a studio that was off looks: every weekly action, and one for a single day of a long holiday
 
 
 def entry(request):
@@ -34,13 +36,24 @@ def entry(request):
 def due(entries, before, now):
     """Those whose minute began after `before` and until `now` (minutes since 1970), in a sensible
     order: a picture first, and only then the broadcast."""
-    found = []
-    for minute in range(max(before + 1, now - LATE_MINUTES + 1), now + 1):
-        times = {(time.strftime("%H:%M", local), time.strftime("%Y-%m-%d", local), (local.tm_wday + 1) % 7) for local in _wall_times(minute)}
-        found += sorted((item for item in entries if item["on"] and any(
-                            item["time"] == clock and (item["date"] == date if item["date"] else day in item["days"]) for clock, date, day in times)),
-                        key=lambda item: list(ACTIONS).index(item["action"]))
-    return found
+    return [item for minute in range(max(before + 1, now - LATE_MINUTES + 1), now + 1) for item in _in_minute(entries, minute)]
+
+
+def missed(entries, before, now):
+    """Those whose minute passed while the studio was off, each one once. An end that is due in this very
+    minute is among them, or the broadcast would come back for a moment. A start in it is still on time."""
+    found = {}
+    if entries:
+        for minute in range(max(before, now - MISSED_MINUTES) + 1, now + 1):
+            found |= {id(item): item for item in _in_minute(entries, minute) if minute < now or item["action"] in ENDS}
+    return list(found.values())
+
+
+def _in_minute(entries, minute):
+    times = {(time.strftime("%H:%M", local), time.strftime("%Y-%m-%d", local), (local.tm_wday + 1) % 7) for local in _wall_times(minute)}
+    return sorted((item for item in entries if item["on"] and any(
+                      item["time"] == clock and (item["date"] == date if item["date"] else day in item["days"]) for clock, date, day in times)),
+                  key=lambda item: list(ACTIONS).index(item["action"]))
 
 
 def _wall_times(minute):
