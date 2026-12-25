@@ -1,4 +1,4 @@
-# Only for a while: a card at a Mac whose rate another program changes, and a KORG that has the same number when it is back.
+# Only for a while: a loudspeaker at a Mac that goes with its screen, a card whose rate another program changes.
 name: Units
 on:
   push:
@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15-intel, macos-26-intel]
+        os: [macos-26-intel, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -28,13 +28,5 @@ jobs:
       - run: git -C .. apply .github/units/bench.patch && git -C .. diff --stat
       - run: rustup update stable --no-self-update
       - run: cargo build --release --locked
-      - name: A card whose rate another program changes, and one that comes and goes
-        run: for _ in 1 2 3; do PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_cards.py -v || touch failed; done; cat /tmp/told.txt; [ ! -f failed ]
-      - name: A KORG and a keyboard
-        if: ${{ !cancelled() }}
-        run: rm -f failed; for _ in 1 2 3; do PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_midi.py -v || touch failed; done; [ ! -f failed ]
-      - name: The rest of the Mac's own
-        if: ${{ !cancelled() }}
-        run: |
-          cargo test --release --locked apple -- --test-threads=1 --nocapture
-          cargo test --release --locked card:: -- --test-threads=1
+      - name: Cards
+        run: for _ in 1 2 3; do PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests -p test_cards.py -v || touch failed; done; [ ! -f failed ]

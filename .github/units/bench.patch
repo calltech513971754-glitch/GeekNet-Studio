@@ -1,7 +1,16 @@
 diff --git a/recording-studio/Cargo.lock b/recording-studio/Cargo.lock
-index 1f09a62..99fb6fa 100644
+index 1f09a62..e9d9cf3 100644
 --- a/recording-studio/Cargo.lock
 +++ b/recording-studio/Cargo.lock
+@@ -798,7 +798,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "geeknet-recording"
+-version = "0.4.1"
++version = "0.4.2"
+ dependencies = [
+  "alsa",
+  "audio_thread_priority",
 @@ -806,6 +806,7 @@ dependencies = [
   "axum-server",
   "block2",
@@ -11,9 +20,17 @@ index 1f09a62..99fb6fa 100644
   "flacenc",
   "futures-util",
 diff --git a/recording-studio/Cargo.toml b/recording-studio/Cargo.toml
-index e575e0b..f6f7bbe 100644
+index e575e0b..0c29242 100644
 --- a/recording-studio/Cargo.toml
 +++ b/recording-studio/Cargo.toml
+@@ -1,6 +1,6 @@
+ [package]
+ name = "geeknet-recording"
+-version = "0.4.1"
++version = "0.4.2"
+ edition = "2024"
+ description = "GeekNet Recording Studio: multitrack recording for singers and musicians"
+ publish = false
 @@ -41,6 +41,7 @@ alsa = "0.11"
  [target.'cfg(target_os = "macos")'.dependencies]
  audio_thread_priority = { version = "0.35", default-features = false }
@@ -73,7 +90,7 @@ index 2c616cf..f1f56ba 100644
          let becomes = |name: &str, input: bool, right: &dyn Fn(&Level) -> bool| {
              let find = || levels(CARD).unwrap().into_iter().find(|level| (level.name.as_str(), level.input) == (name, input)).unwrap_or_else(|| panic!("{name} {input}"));
 diff --git a/recording-studio/src/card.rs b/recording-studio/src/card.rs
-index d6e6820..fede282 100644
+index d6e6820..8cff593 100644
 --- a/recording-studio/src/card.rs
 +++ b/recording-studio/src/card.rs
 @@ -87,6 +87,8 @@ pub fn set(_: &str, _: &Setting) -> Result<(), &'static str> {
@@ -162,10 +179,9 @@ index d6e6820..fede282 100644
  }
  
 -fn watch(faults: Arc<Faults>, side: usize) -> impl FnMut(cpal::Error) + Send + 'static {
--    move |error| match error.kind() {
 +fn watch(faults: Arc<Faults>, side: usize, card: &cpal::Device, rate: u32) -> impl FnMut(cpal::Error) + Send + 'static {
 +    let card = card.id().map(|id| id.to_string()).unwrap_or_default();
-+    move |error| match { let kind = error.kind(); if kind != ErrorKind::Xrun { use std::io::Write; let _ = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/told.txt").and_then(|mut file| writeln!(file, "{side} {kind:?} {error} wanted {rate} works at it: {}", works_at(&card, rate))); } kind } {
+     move |error| match error.kind() {
          ErrorKind::Xrun => {
              faults.gaps.fetch_add(1, Relaxed);
              faults.new_gap[side].store(true, Relaxed);
@@ -428,7 +444,7 @@ index 10e8b41..739e7a6 100644
              "refused" => {
                  let error = said["error"].as_str().unwrap_or("internal").to_string();
 diff --git a/recording-studio/tests/test_cards.py b/recording-studio/tests/test_cards.py
-index 9030b45..3175c69 100644
+index 9030b45..0a1bc48 100644
 --- a/recording-studio/tests/test_cards.py
 +++ b/recording-studio/tests/test_cards.py
 @@ -1,6 +1,6 @@
@@ -441,10 +457,14 @@ index 9030b45..3175c69 100644
  
  import ctypes
  import plistlib
-@@ -11,6 +11,39 @@ import unittest
- from test_whole import RATE, Studio, codes
+@@ -8,7 +8,40 @@ import sys
+ import time
+ import unittest
  
- 
+-from test_whole import RATE, Studio, codes
++from test_whole import PASSWORD, RATE, Studio, codes
++
++
 +def system(*names):
 +    return [ctypes.CDLL(f"/System/Library/Frameworks/{name}.framework/{name}") for name in names]
 +
@@ -476,11 +496,9 @@ index 9030b45..3175c69 100644
 +        else:
 +            self.does("Get", self.device, b"nsrt", 0, None, ctypes.byref(size), ctypes.byref(rate))
 +        return rate.value
-+
-+
- class Later:
-     """The card that is plugged in and pulled out."""
  
+ 
+ class Later:
 @@ -18,7 +51,7 @@ class Later:
      ID = f"coreaudio:{UID}"
  
@@ -490,7 +508,7 @@ index 9030b45..3175c69 100644
          core.CFDataCreate.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long]
          core.CFPropertyListCreateWithData.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p]
          core.CFDataCreate.restype = core.CFPropertyListCreateWithData.restype = ctypes.c_void_p
-@@ -68,13 +101,78 @@ class Cards(unittest.TestCase):
+@@ -68,13 +101,80 @@ class Cards(unittest.TestCase):
          later.put_in()
          client.until(lambda state: there(state) and opened(state), 30, "the card again")
          client.do("play", **{"from": 0})
@@ -507,7 +525,9 @@ index 9030b45..3175c69 100644
 +        goes on with the next one and says nothing."""
 +        studio = Studio(18524, faster=1)
 +        self.addCleanup(studio.end)
-+        client = studio.administrator()
++        client = studio.client
++        client.set_up(studio.code, "admin", PASSWORD)
++        client.until(lambda state: state["whole"]["cards"], 20, "the list of cards")
 +        inside = next(card["id"] for card in client.whole()["cards"] if card["first_output"])
 +        screen = Later(inside.removeprefix("coreaudio:"))
 +        self.addCleanup(screen.pull_out)
@@ -657,6 +677,459 @@ index 2a2b361..02f54a4 100644
  function noteText({ code, more }) {
    if (code === "refused" || code === "recording_stopped") return t(`note_${code}`, problem(more));
    if (code === "copy_failed") return t("note_copy_failed", copyFault(more));
+diff --git a/recording-studio/web/licenses.txt b/recording-studio/web/licenses.txt
+index 7e93d27..5f72ec6 100644
+--- a/recording-studio/web/licenses.txt
++++ b/recording-studio/web/licenses.txt
+@@ -219,7 +219,12 @@ cmov 0.5.4 | Apache-2.0 OR MIT | https://github.com/RustCrypto/utils
+ com-scrape-types 0.1.1 | MIT OR Apache-2.0 | https://github.com/coupler-rs/vst3-rs
+ const-oid 0.10.3 | Apache-2.0 OR MIT | https://github.com/RustCrypto/formats
+ constant_time_eq 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 | https://codeberg.org/cesarb/constant_time_eq
++core-foundation 0.10.1 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs
++core-foundation-sys 0.8.7 | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs
+ core_detect 1.0.0 | MIT/Apache-2.0 | https://github.com/thomcc/core_detect
++coreaudio-rs 0.14.2 | MIT/Apache-2.0 | https://github.com/RustAudio/coreaudio-rs.git
++coremidi 0.9.2 | MIT | https://github.com/chris-zen/coremidi
++coremidi-sys 3.2.1 | MIT | https://github.com/jonas-k/coremidi-sys
+ cpal 0.18.2 | Apache-2.0 | https://github.com/RustAudio/cpal
+ cpubits 0.1.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils
+ cpufeatures 0.2.17 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils
+@@ -278,7 +283,10 @@ inout 0.2.6 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils
+ itoa 1.0.19 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa
+ lazy_static 1.5.1 | MIT OR Apache-2.0 | https://github.com/rust-lang-nursery/lazy-static.rs
+ libc 0.2.192 | MIT OR Apache-2.0 | https://github.com/rust-lang/libc
++lock_api 0.4.14 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot
+ log 0.4.35 | MIT OR Apache-2.0 | https://github.com/rust-lang/log
++mach2 0.4.3 | BSD-2-Clause OR MIT OR Apache-2.0 | https://github.com/JohnTitor/mach2
++mach2 0.6.0 | BSD-2-Clause OR MIT OR Apache-2.0 | https://github.com/JohnTitor/mach2
+ matchit 0.8.4 | MIT AND BSD-3-Clause | https://github.com/ibraheemdev/matchit
+ md-5 0.10.6 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes
+ memchr 2.8.4 | Unlicense OR MIT | https://github.com/BurntSushi/memchr
+@@ -288,7 +296,9 @@ minimal-lexical 0.2.1 | MIT/Apache-2.0 | https://github.com/Alexhuszagh/minimal-
+ mio 1.2.6 | MIT | https://github.com/tokio-rs/mio
+ mp3lame-encoder 0.3.0 | LGPL-3.0 | https://github.com/DoumanAsh/mp3lame-encoder
+ mp3lame-sys 0.2.1 | LGPL-3.0 | https://github.com/DoumanAsh/mp3lame-sys
++nix 0.32.0 | MIT | https://github.com/nix-rust/nix
+ nom 7.1.3 | MIT | https://github.com/Geal/nom
++ntapi 0.4.3 | Apache-2.0 OR MIT | https://github.com/MSxDOS/ntapi
+ num-bigint 0.4.8 | MIT OR Apache-2.0 | https://github.com/rust-num/num-bigint
+ num-conv 0.2.2 | MIT OR Apache-2.0 | https://github.com/jhpratt/num-conv
+ num-integer 0.1.47 | MIT OR Apache-2.0 | https://github.com/rust-num/num-integer
+@@ -301,8 +311,11 @@ objc2-core-audio-types 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/ma
+ objc2-core-foundation 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2
+ objc2-encode 4.1.0 | MIT | https://github.com/madsmtm/objc2
+ objc2-foundation 0.3.2 | MIT | https://github.com/madsmtm/objc2
++objc2-io-kit 0.3.2 | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2
+ oid-registry 0.8.1 | MIT OR Apache-2.0 | https://github.com/rusticata/oid-registry.git
+ once_cell 1.21.4 | MIT OR Apache-2.0 | https://github.com/matklad/once_cell
++parking_lot 0.12.5 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot
++parking_lot_core 0.9.12 | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot
+ pbkdf2 0.12.2 | MIT OR Apache-2.0 | https://github.com/RustCrypto/password-hashes/tree/master/pbkdf2
+ pbkdf2 0.13.0 | MIT OR Apache-2.0 | https://github.com/RustCrypto/password-hashes
+ pem 4.0.1 | MIT | https://github.com/jcreekmore/pem-rs.git
+@@ -370,6 +383,27 @@ typed-path 0.13.0 | MIT OR Apache-2.0 | https://github.com/chipsenkbeil/typed-pa
+ typenum 1.20.1 | MIT OR Apache-2.0 | https://github.com/paholg/typenum
+ untrusted 0.9.0 | ISC | https://github.com/briansmith/untrusted
+ vst3 0.3.0 | MIT OR Apache-2.0 | https://github.com/coupler-rs/vst3-rs
++winapi 0.3.9 | MIT/Apache-2.0 | https://github.com/retep998/winapi-rs
++windows 0.61.3 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows 0.62.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-collections 0.2.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-collections 0.3.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-core 0.61.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-core 0.62.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-future 0.2.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-future 0.3.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-link 0.1.3 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-link 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-link 0.2.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-numerics 0.2.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-numerics 0.3.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-result 0.3.4 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-result 0.4.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-strings 0.4.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-strings 0.5.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-sys 0.61.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-threading 0.1.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
++windows-threading 0.2.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs
+ x509-parser 0.18.1 | MIT OR Apache-2.0 | https://github.com/rusticata/x509-parser.git
+ yasna 0.6.0 | MIT OR Apache-2.0 | https://github.com/qnighy/yasna.rs
+ zerocopy 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | https://github.com/google/zerocopy
+@@ -1493,6 +1527,36 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ 
+ ----------------------------------------
+ 
++core-foundation 0.10.1, core-foundation-sys 0.8.7
++
++Copyright (c) 2012-2013 Mozilla Foundation
++
++Permission is hereby granted, free of charge, to any
++person obtaining a copy of this software and associated
++documentation files (the "Software"), to deal in the
++Software without restriction, including without
++limitation the rights to use, copy, modify, merge,
++publish, distribute, sublicense, and/or sell copies of
++the Software, and to permit persons to whom the Software
++is furnished to do so, subject to the following
++conditions:
++
++The above copyright notice and this permission notice
++shall be included in all copies or substantial portions
++of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
++ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
++TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
++PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
++SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
++IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++DEALINGS IN THE SOFTWARE.
++
++----------------------------------------
++
+ core_detect 1.0.0
+ 
+ Copyright (c) 2017-2020 The Rust Project Developers
+@@ -1523,6 +1587,88 @@ DEALINGS IN THE SOFTWARE.
+ 
+ ----------------------------------------
+ 
++coreaudio-rs 0.14.2, either 1.19.0
++
++Copyright (c) 2015
++
++Permission is hereby granted, free of charge, to any
++person obtaining a copy of this software and associated
++documentation files (the "Software"), to deal in the
++Software without restriction, including without
++limitation the rights to use, copy, modify, merge,
++publish, distribute, sublicense, and/or sell copies of
++the Software, and to permit persons to whom the Software
++is furnished to do so, subject to the following
++conditions:
++
++The above copyright notice and this permission notice
++shall be included in all copies or substantial portions
++of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
++ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
++TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
++PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
++SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
++IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++DEALINGS IN THE SOFTWARE.
++
++----------------------------------------
++
++coremidi 0.9.2
++
++The MIT License (MIT)
++
++Copyright (c) 2016 Christian Perez-Llamas
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in
++all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++THE SOFTWARE.
++
++----------------------------------------
++
++coremidi-sys 3.2.1
++
++The MIT License (MIT)
++
++Copyright (c) 2015 Jonas Klesy
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in
++all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++THE SOFTWARE.
++
++----------------------------------------
++
+ cpal 0.18.2, encoding_rs 0.8.44, flacenc 0.5.1
+ 
+                                  Apache License
+@@ -2132,36 +2278,6 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+ 
+ ----------------------------------------
+ 
+-either 1.19.0
+-
+-Copyright (c) 2015
+-
+-Permission is hereby granted, free of charge, to any
+-person obtaining a copy of this software and associated
+-documentation files (the "Software"), to deal in the
+-Software without restriction, including without
+-limitation the rights to use, copy, modify, merge,
+-publish, distribute, sublicense, and/or sell copies of
+-the Software, and to permit persons to whom the Software
+-is furnished to do so, subject to the following
+-conditions:
+-
+-The above copyright notice and this permission notice
+-shall be included in all copies or substantial portions
+-of the Software.
+-
+-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+-DEALINGS IN THE SOFTWARE.
+-
+-----------------------------------------
+-
+ encoding_rs 0.8.44
+ 
+ encoding_rs is copyright Mozilla Foundation.
+@@ -2967,6 +3083,66 @@ DEALINGS IN THE SOFTWARE.
+ 
+ ----------------------------------------
+ 
++lock_api 0.4.14, parking_lot 0.12.5, parking_lot_core 0.9.12
++
++Copyright (c) 2016 The Rust Project Developers
++
++Permission is hereby granted, free of charge, to any
++person obtaining a copy of this software and associated
++documentation files (the "Software"), to deal in the
++Software without restriction, including without
++limitation the rights to use, copy, modify, merge,
++publish, distribute, sublicense, and/or sell copies of
++the Software, and to permit persons to whom the Software
++is furnished to do so, subject to the following
++conditions:
++
++The above copyright notice and this permission notice
++shall be included in all copies or substantial portions
++of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
++ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
++TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
++PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
++SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
++IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++DEALINGS IN THE SOFTWARE.
++
++----------------------------------------
++
++mach2 0.4.3, mach2 0.6.0
++
++Copyright (c) 2019 Nick Fitzgerald, 2021 Yuki Okushi
++
++Permission is hereby granted, free of charge, to any
++person obtaining a copy of this software and associated
++documentation files (the "Software"), to deal in the
++Software without restriction, including without
++limitation the rights to use, copy, modify, merge,
++publish, distribute, sublicense, and/or sell copies of
++the Software, and to permit persons to whom the Software
++is furnished to do so, subject to the following
++conditions:
++
++The above copyright notice and this permission notice
++shall be included in all copies or substantial portions
++of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
++ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
++TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
++PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
++SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
++IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++DEALINGS IN THE SOFTWARE.
++
++----------------------------------------
++
+ matchit 0.8.4
+ 
+ MIT License
+@@ -4496,6 +4672,32 @@ Public License instead of this License.  But first, please read
+ 
+ ----------------------------------------
+ 
++nix 0.32.0
++
++The MIT License (MIT)
++
++Copyright (c) 2015 Carl Lerche + nix-rust Authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in
++all copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++THE SOFTWARE.
++
++----------------------------------------
++
+ nom 7.1.3
+ 
+ Copyright (c) 2014-2019 Geoffroy Couprie
+@@ -4521,6 +4723,28 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ 
+ ----------------------------------------
+ 
++ntapi 0.4.3
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"),to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
++THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++----------------------------------------
++
+ num-conv 0.2.2
+ 
+ Copyright (c) Jacob Pratt
+@@ -4659,6 +4883,25 @@ OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+ 
+ ----------------------------------------
+ 
++objc2-io-kit 0.3.2
++
++Copyright (c) the objc2-io-kit authors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
++documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
++rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
++persons to whom the Software is furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
++Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
++WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
++COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
++OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
++
++----------------------------------------
++
+ pbkdf2 0.12.2, pbkdf2 0.13.0
+ 
+ Copyright (c) 2017 Artyom Pavlov
+@@ -6242,6 +6485,56 @@ untrusted 0.9.0
+ 
+ ----------------------------------------
+ 
++winapi 0.3.9
++
++Copyright (c) 2015-2018 The winapi-rs Developers
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
++
++----------------------------------------
++
++windows 0.61.3, windows 0.62.2, windows-collections 0.2.0, windows-collections 0.3.2, windows-core 0.61.2, windows-core 0.62.2, windows-future 0.2.1, windows-future 0.3.2, windows-link 0.1.3, windows-link 0.101.0, windows-link 0.2.1, windows-numerics 0.2.0, windows-numerics 0.3.1, windows-result 0.3.4, windows-result 0.4.1, windows-strings 0.4.2, windows-strings 0.5.1, windows-sys 0.61.2, windows-threading 0.1.0, windows-threading 0.2.1
++
++    MIT License
++
++    Copyright (c) Microsoft Corporation.
++
++    Permission is hereby granted, free of charge, to any person obtaining a copy
++    of this software and associated documentation files (the "Software"), to deal
++    in the Software without restriction, including without limitation the rights
++    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++    copies of the Software, and to permit persons to whom the Software is
++    furnished to do so, subject to the following conditions:
++
++    The above copyright notice and this permission notice shall be included in all
++    copies or substantial portions of the Software.
++
++    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++    SOFTWARE
++
++----------------------------------------
++
+ yasna 0.6.0
+ 
+ Copyright (c) 2016 Masaki Hara
 diff --git a/recording-studio/web/words.js b/recording-studio/web/words.js
 index 013bf88..086f750 100644
 --- a/recording-studio/web/words.js
