@@ -1574,7 +1574,8 @@ class StudioTest(unittest.TestCase):
                 self.assertTrue(wait_for(lambda: self.channel.mixer.gains.get(source["id"]) == 1))
                 self.channel.mixer.take_levels()
                 time.sleep(0.5)
-                self.assertGreater(self.channel.mixer.take_levels()["program"], -20)
+                # The studio takes the levels as well, for whoever watches, so they can be empty just now.
+                self.assertTrue(wait_for(lambda: self.channel.mixer.take_levels().get("program", -60) > -20, 5))
             self.assertFalse(np.frombuffer(b"".join(heard), np.int16).any())
 
             guest.close()
