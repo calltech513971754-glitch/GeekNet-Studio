@@ -1,4 +1,4 @@
-# Only for a while: where Safari stands still after a password was sent.
+# Only for a while: where Safari stands still after a password was sent, once it is sent.
 name: Again
 on:
   push:

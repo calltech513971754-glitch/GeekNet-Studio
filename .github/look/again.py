@@ -45,10 +45,8 @@ def drawn(self):
         if self.run(QUESTION):
             passed = time.monotonic() - began
             times.append(passed)
-            print(f"Safari drew after {passed:.1f} seconds", flush=True)
-            if passed > 5 or len(times) > 3:
-                print("times:", [round(one, 1) for one in times], flush=True)
-                os._exit(0)
+            if passed > 3:
+                print(f"Safari drew after {passed:.1f} seconds", flush=True)
             return
         if looks and time.monotonic() - began >= looks[0]:
             looks.pop(0)
@@ -59,5 +57,15 @@ def drawn(self):
     os._exit(1)
 
 
+comes = pages.Person.comes_in
+
+
+def comes_in(self):
+    comes(self)
+    print("came in; times without a picture:", [round(one, 1) for one in times], flush=True)
+    os._exit(0)
+
+
+pages.Person.comes_in = comes_in
 by_hand.Hands.drawn = drawn
 sys.exit(pages.main("by-hand", folder / "safari"))
