@@ -236,7 +236,7 @@ def recording_studio(folder, computer, patience):
         computer.give_up(f"the recording studio: {error}")
 
 
-MENU, INSTALLER = [(160, 180)] * 3, [(200, 255), (60, 110), (0, 70)]        # the chosen line of one, and the top of the pages of the other
+MENU, INSTALLER = [(145, 185)] * 3, [(200, 255), (60, 110), (0, 70)]        # the chosen line of one, and the top of the pages of the other
 
 
 def first_page(computer, patience):
