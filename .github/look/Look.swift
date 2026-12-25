@@ -116,7 +116,7 @@ final class Look: XCTestCase {
         sleep(1)
         safari.typeText("Layla")
         shot("08-writes")
-        tap("ביטול", exact: true, must: false)
+        tap("ביטול", must: false, exact: true)
 
         XCUIDevice.shared.orientation = .portrait
         sleep(3)
