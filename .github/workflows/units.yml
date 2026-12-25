@@ -1,4 +1,4 @@
-# Only for a while: where the time goes when a singer hears a plug-in on a Mac.
+# Only for a while: a keyboard and a KORG of software at a Mac, and the engine with a test card that is as punctual as a real one.
 name: Units
 on:
   push:
@@ -27,14 +27,17 @@ jobs:
       - run: sudo mdutil -a -i off || true
       - run: git -C .. apply .github/units/bench.patch && git -C .. diff --stat
       - run: rustup update stable --no-self-update
-      - run: cargo test --release --locked --no-run
-      - name: Where the time goes
+      - run: cargo build --release --locked
+      - name: A keyboard and a KORG, as it was before
+        continue-on-error: true
+        run: GEEKNET_BEFORE=1 PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest -v tests/test_midi.py
+      - name: A keyboard and a KORG
+        continue-on-error: true
+        run: for _ in 1 2 3; do PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest -v tests/test_midi.py; done
+      - name: The engine, four times
         run: |
-          sysctl -n hw.ncpu machdep.cpu.brand_string; uptime
+          cargo test --release --locked --no-run
           for round in 1 2 3 4; do
-            for way in "" b p; do
-              echo "== way '$way' $(date +%T) $(sysctl -n vm.loadavg)"
-              BENCH_WAY=$way cargo test --release --locked a_voice_is_heard -- --test-threads=1 --nocapture 2>&1 | grep -a "BENCH\|test result\|panicked" | cut -c1-1500
-            done
+            uptime
+            cargo test --release --locked -- --test-threads=1 2>&1 | grep -a "FAILED\|panicked\|never in time\|test result" | cut -c1-300
           done
-          top -l 2 -n 12 -o cpu -stats pid,command,cpu,state | tail -14

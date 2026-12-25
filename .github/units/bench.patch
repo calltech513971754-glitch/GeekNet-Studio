@@ -1,74 +1,50 @@
+diff --git a/recording-studio/Cargo.lock b/recording-studio/Cargo.lock
+index c10722b..1f09a62 100644
+--- a/recording-studio/Cargo.lock
++++ b/recording-studio/Cargo.lock
+@@ -798,7 +798,7 @@ dependencies = [
+ 
+ [[package]]
+ name = "geeknet-recording"
+-version = "0.4.0"
++version = "0.4.1"
+ dependencies = [
+  "alsa",
+  "audio_thread_priority",
+diff --git a/recording-studio/Cargo.toml b/recording-studio/Cargo.toml
+index 061c111..e575e0b 100644
+--- a/recording-studio/Cargo.toml
++++ b/recording-studio/Cargo.toml
+@@ -1,6 +1,6 @@
+ [package]
+ name = "geeknet-recording"
+-version = "0.4.0"
++version = "0.4.1"
+ edition = "2024"
+ description = "GeekNet Recording Studio: multitrack recording for singers and musicians"
+ publish = false
 diff --git a/recording-studio/src/card.rs b/recording-studio/src/card.rs
-index e7ac11f..cd52584 100644
+index e7ac11f..7fccefd 100644
 --- a/recording-studio/src/card.rs
 +++ b/recording-studio/src/card.rs
-@@ -364,6 +364,8 @@ fn give<T: SizedSample + FromSample<f32> + Send + 'static>(device: &cpal::Device
- 
- // ---------------------------------------------------------------- the test card
- 
-+pub static LAGS: std::sync::Mutex<Vec<(u64, f64)>> = std::sync::Mutex::new(vec![]);
-+
- /// How late the test card's headphones and microphones are, in frames.
- pub const TEST_OUT: u64 = 700;
- pub const TEST_IN: u64 = 300;
-@@ -386,7 +388,16 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
-         let mut air = std::collections::VecDeque::from(vec![[0f32; 2]; (TEST_OUT + TEST_IN) as usize]);
-         let outs = outputs as usize;
-         let (mut out, mut taken, mut frame) = (vec![0f32; size * outs], vec![0f32; size * inputs as usize], 0u64);
-+        let way = std::env::var("BENCH_WAY").unwrap_or_default();
-+        if way.contains('p') {
+@@ -382,6 +382,12 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
+     let (rate, size, closing) = (wish.rate as u64, wish.buffer as usize, Arc::new(AtomicBool::new(false)));
+     let stop = closing.clone();
+     let thread = std::thread::spawn(move || {
++        // As the thread of a real card on a Mac, or it would be woken late and ask for many buffers at once. One that never
++        // rests would leave nothing for the others.
++        #[cfg(target_os = "macos")]
++        if faster <= 8.0 {
 +            crate::foreign::come_first(rate as u32);
 +        }
-+        let piece = Duration::from_secs_f64(size as f64 / rate as f64 / faster);
-         while !stop.load(Relaxed) && !faults.lost.load(Relaxed) {
-+            let lag = began.elapsed().saturating_sub(Duration::from_secs_f64(frame as f64 / rate as f64 / faster));
-+            if lag > piece / 3 {
-+                LAGS.lock().unwrap().push((frame, lag.as_secs_f64() * 1000.0));
-+            }
-             let time = |frame: u64| base + (frame as u128 * 1_000_000_000 / rate as u128) as u64;
-             faults.alive.fetch_add(1, Relaxed);
-             #[cfg(test)]
-@@ -419,7 +430,9 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
-             }
-             frame += size as u64;
-             let due = Duration::from_secs_f64(frame as f64 / rate as f64 / faster);
--            if let Some(wait) = due.checked_sub(began.elapsed()) {
-+            let wait = due.saturating_sub(began.elapsed());
-+            let wait = if way.contains('b') { wait.max(piece / 2) } else { wait };
-+            if !wait.is_zero() {
-                 std::thread::sleep(wait);
-             }
-         }
+         let (began, base) = (Instant::now(), now());
+         let mut air = std::collections::VecDeque::from(vec![[0f32; 2]; (TEST_OUT + TEST_IN) as usize]);
+         let outs = outputs as usize;
 diff --git a/recording-studio/src/chain.rs b/recording-studio/src/chain.rs
-index 397c1ea..7c8503a 100644
+index 397c1ea..88d16a8 100644
 --- a/recording-studio/src/chain.rs
 +++ b/recording-studio/src/chain.rs
-@@ -2,6 +2,7 @@
- //!
- //! Everything that a plug-in could do wrong happens here. When it falls, this process is gone, and the engine goes on.
- 
-+use std::sync::atomic::Ordering::Relaxed;
- use crate::disk::{hex, write};
- use crate::dsp::Delay;
- use crate::foreign::{Block, Desk, Library, MOST, Made, Place, Sound, Trouble};
-@@ -79,6 +80,8 @@ fn work(wire: &Wire, mut wake: File, chain: &Mutex<Chain>, rate: u32, offline: b
-             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-             _ => leave(), // the other side is gone
-         }
-+        let (woke, board) = (crate::card::now(), wire.board());
-+        board.lag.fetch_max(woke.saturating_sub(board.gave.load(Relaxed)), Relaxed);
-         let sent = wire.sent();
-         if sent - done > RING as u64 * 3 / 4 {
-             done = sent; // it stood still for too long, and what waited is old
-@@ -87,20 +90,25 @@ fn work(wire: &Wire, mut wake: File, chain: &Mutex<Chain>, rate: u32, offline: b
-             let (began, mut block) = (Instant::now(), [[0.0; MOST]; 2]);
-             let (frames, at) = wire.get(done, sent, &mut block, &mut mark);
-             {
-+                let asks = crate::card::now();
-                 let mut chain = lock(chain);
-+                board.locked.fetch_max(crate::card::now() - asks, Relaxed);
-                 let place = Place { at, tempo: chain.tempo, beats: chain.beats };
-                 for (index, link) in chain.links.iter_mut().enumerate() {
+@@ -93,8 +93,10 @@ fn work(wire: &Wire, mut wake: File, chain: &Mutex<Chain>, rate: u32, offline: b
                      wire.set_works(index + 1);
                      link.run(&mut block, frames, place);
                      if offline && link.bad {
@@ -81,103 +57,675 @@ index 397c1ea..7c8503a 100644
                      }
                  }
                  wire.set_works(0);
-             }
-             wire.put(done, &mut block, frames);
-             done += frames as u64;
-+            board.took.fetch_max(crate::card::now() - woke, Relaxed);
-             wire.spend(began.elapsed().as_secs_f32() / (frames as f32 / rate as f32));
-         }
-     }
-diff --git a/recording-studio/src/engine.rs b/recording-studio/src/engine.rs
-index 95bfedc..e3c54e6 100644
---- a/recording-studio/src/engine.rs
-+++ b/recording-studio/src/engine.rs
-@@ -2973,8 +2973,14 @@ mod tests {
-                 bench.until("recorded", 3.0);
-                 let (voice, heard) = (whole(&bench.path("voice.wav")), whole(&bench.path("heard.wav")));
-                 let way = (after * 48.0).round() as usize;
--                let wrong = (20000..40000).find(|index| (heard[*index] - voice[index - way] * 0.5).abs() >= 1e-5);
--                assert!(wrong.is_none() || bench.late(), "{wrong:?}");
-+                let bad: Vec<usize> = (way..heard.len().min(voice.len())).filter(|index| (heard[*index] - voice[index - way] * 0.5).abs() >= 1e-5).collect();
-+                let blocks: std::collections::BTreeSet<usize> = bad.iter().map(|index| index / 512).collect();
-+                let wrong = bad.iter().copied().find(|index| (20000..40000).contains(index));
-+                let lags = std::mem::take(&mut *card::LAGS.lock().unwrap());
-+                let lates = std::mem::take(&mut *crate::rack::LATES.lock().unwrap());
-+                let late = bench.late();
-+                println!("BENCH round {round} pace {pace:.3} wrong {wrong:?} samples {} blocks {blocks:?} late {late} latency {after} | {} | card late (frame, ms) {:?} | late blocks (key, sent) {:?}", bad.len(), bench.engine.racks.waits(), lags.iter().take(40).map(|(frame, ms)| (*frame, (ms * 10.0).round() / 10.0)).collect::<Vec<_>>(), lates.iter().take(60).collect::<Vec<_>>());
-+                assert!(wrong.is_none() || late, "{wrong:?}");
-                 wrong.is_none()
-             });
-         }
-diff --git a/recording-studio/src/rack.rs b/recording-studio/src/rack.rs
-index 03f4bd5..bf971cb 100644
---- a/recording-studio/src/rack.rs
-+++ b/recording-studio/src/rack.rs
-@@ -90,6 +90,8 @@ impl Drop for Rack {
- /// Between the sound with the plug-ins and the one without them, the edge is bent straight over so many frames.
- const BEND: usize = 128;
- 
-+pub static LATES: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(vec![]);
-+
- /// The way of a track through its plug-ins. Nothing here waits.
- pub struct Patch {
-     pub key: u64, // of the process
-@@ -142,6 +144,7 @@ impl Patch {
-             self.wire.take(wanted as u64, &mut wet, frames);
-         } else if due {
-             self.late.fetch_add(1, Relaxed);
-+            LATES.lock().unwrap().push((self.key, self.sent));
-         }
-         // A sound that is no sound any more is not given to anybody's ears.
-         let good = there && !past && wet.iter().all(|side| side[..frames].iter().all(|sample| sample.abs() < 1000.0));
-@@ -168,6 +171,7 @@ impl Patch {
- 
-     /// Says that there is something to do, once for each call of the card.
-     pub fn wake(&self) {
-+        self.wire.board().gave.store(crate::card::now(), Relaxed);
-         let _ = (&*self.wake).write(&[1]); // when it is full, the other side has enough to wake up for
+diff --git a/recording-studio/src/foreign.rs b/recording-studio/src/foreign.rs
+index bab4077..a5376ba 100644
+--- a/recording-studio/src/foreign.rs
++++ b/recording-studio/src/foreign.rs
+@@ -275,7 +275,8 @@ pub mod mac {
      }
  }
-@@ -399,6 +403,11 @@ impl Racks {
-         Some(Box::new(Patch { key: held.key, wire: rack.wire.clone(), wake: rack.wake.clone(), late: rack.late.clone(), behind, dry: Delay::new(behind + delay), sent, first: sent + delay as u64, next: None, marked: false, last: [0.0; 2], bent: 0, wet: false }))
+ 
+-/// The sound of the plug-ins comes before other work, but after the sound card's own.
++/// The sound of the plug-ins and the clock of the KORG come before other work, but after the sound card's own. A Mac
++/// wakes any other thread that waits when it suits it: up to 150 ms late, by what was measured.
+ pub fn come_first(rate: u32) {
+     #[cfg(target_os = "linux")]
+     crate::linux::come_first(60);
+diff --git a/recording-studio/src/midi.rs b/recording-studio/src/midi.rs
+index 5331b67..f4d65a3 100644
+--- a/recording-studio/src/midi.rs
++++ b/recording-studio/src/midi.rs
+@@ -38,14 +38,28 @@ impl Wish {
+ /// When a tick is due, by the clock of the sound cards, and its number in the song. None: the music stopped.
+ pub type Tick = (u64, Option<i64>);
+ 
+-type Out = Arc<Mutex<Option<(String, MidiOutputConnection)>>>;
++/// A port, and what tells it from the one that had its name before. After a loose cable everything looks as it was, but
++/// who holds on to the port of before hears nothing any more and is not heard.
++#[derive(Clone, PartialEq)]
++struct Port {
++    name: String,
++    mark: String,
++}
++
++struct Line {
++    port: Port,
++    to: MidiOutputConnection,
++    fresh: bool, // whoever keeps the time does not know yet that it is a new one
++}
++
++type Out = Arc<Mutex<Option<Line>>>;
+ 
+ pub struct Wires {
+     wish: Wish,
+     heard: Sender<(String, Vec<u8>)>,
+-    ins: Vec<(String, MidiInputConnection<()>)>,
++    ins: Vec<(Port, MidiInputConnection<()>)>,
+     out: Out,
+-    known: [Vec<String>; 2],
++    said: Value, // what is plugged in and connected, as it was told last
+     looked: Option<Instant>,
+     clock: Arc<AtomicBool>,
+     cards: Sender<Consumer<Tick>>,
+@@ -59,12 +73,36 @@ fn plain(name: &str) -> String {
+     }
+ }
+ 
++/// On Linux a card that is back has the same numbers as before, but it is a new one among the devices of the kernel. The
++/// first sixteen clients of its MIDI belong to no card, and every card has four after them.
++#[cfg(target_os = "linux")]
++fn mark(id: String) -> String {
++    use std::os::unix::fs::MetadataExt;
++    let client = id.split(':').next().and_then(|client| client.parse::<u32>().ok()).filter(|client| (16..128).contains(client));
++    let card = client.and_then(|client| std::fs::metadata(format!("/sys/class/sound/card{}", (client - 16) / 4)).ok());
++    card.map_or(id.clone(), |card| format!("{id} {}", card.ino()))
++}
++
++#[cfg(not(target_os = "linux"))]
++fn mark(id: String) -> String {
++    id
++}
++
++/// macOS tells a program what was plugged in and pulled out only while the thread that asked first listens to it.
++#[cfg(target_os = "macos")]
++fn hear_news() {
++    use crate::foreign::mac::{CFRunLoopRunInMode, kCFRunLoopDefaultMode};
++    const HANDLED: i32 = 4;
++    // SAFETY: this thread does what is waiting for it already, and waits for nothing.
++    let _ = (0..1000).find(|_| unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) } != HANDLED);
++}
++
+ impl Wires {
+     pub fn new(heard: Sender<(String, Vec<u8>)>) -> Self {
+         let (out, clock) = (Out::default(), Arc::new(AtomicBool::new(false)));
+         let (to, on, (cards, next)) = (out.clone(), clock.clone(), channel());
+         std::thread::spawn(move || keep_time(to, on, next));
+-        Wires { wish: Wish::default(), heard, ins: vec![], out, known: Default::default(), looked: None, clock, cards }
++        Wires { wish: Wish::default(), heard, ins: vec![], out, said: Value::Null, looked: None, clock, cards }
      }
  
-+    pub fn waits(&self) -> String {
-+        let of = |held: &Held| { let board = held.rack.wire.board(); [&board.lag, &board.locked, &board.took].map(|place| format!("{:.1}", place.load(Relaxed) as f64 / 1e6)).join(" ") };
-+        self.held.iter().map(|held| format!("key {} woken/locked/took at most ms: {}", held.key, of(held))).collect::<Vec<_>>().join("; ")
-+    }
-+
-     /// How they are, for the pages.
-     pub fn now(&self) -> Vec<Value> {
-         let held = self.held.iter().filter(|held| held.unused.is_none() && held.ready.is_some());
-diff --git a/recording-studio/src/wire.rs b/recording-studio/src/wire.rs
-index e7b0883..8983b86 100644
---- a/recording-studio/src/wire.rs
-+++ b/recording-studio/src/wire.rs
-@@ -28,12 +28,16 @@ const MARKS: usize = 256;
- const NOWHERE: i64 = i64::MIN;
+     /// Another sound card was opened, and the ticks come from it.
+@@ -95,72 +133,74 @@ impl Wires {
  
- #[repr(C)]
--struct Board {
-+pub struct Board {
-     sent: AtomicU64, // frames that were given, from the beginning
-     done: AtomicU64, // and that came back
-     works: AtomicU32, // which plug-in works right now, counted from one. 0: none
-     spent: AtomicU32, // the largest part of the time that they needed, as the bits of a number
-     marked: AtomicU64,
-+    pub gave: AtomicU64,
-+    pub lag: AtomicU64,
-+    pub took: AtomicU64,
-+    pub locked: AtomicU64,
-     marks: [[AtomicI64; 2]; MARKS], // from this frame on the song is at this place, and goes on from there
-     given: UnsafeCell<[[f32; RING]; 2]>,
-     back: UnsafeCell<[[f32; RING]; 2]>,
-@@ -93,7 +97,7 @@ impl Wire {
+     pub fn send(&self, bytes: &[u8]) -> Result<(), &'static str> {
+         let mut out = self.out.lock().map_err(|_| "internal")?;
+-        let (_, connection) = out.as_mut().ok_or("no_korg")?;
+-        connection.send(bytes).map_err(|_| "no_korg")
++        out.as_mut().ok_or("no_korg")?.to.send(bytes).map_err(|_| "no_korg")
+     }
+ 
+-    /// Looks every two seconds what is plugged in. Gives back the list when it is not what it was.
++    /// Looks every two seconds what is plugged in. Tells it when it is not what it was.
+     pub fn tick(&mut self) -> Option<Value> {
+         if self.looked.is_some_and(|looked| looked.elapsed() < Duration::from_secs(2)) {
+             return None;
+         }
+         let first = self.looked.is_none();
+         self.looked = Some(Instant::now());
+-        let list = |ports: Vec<Option<String>>| -> Vec<String> { ports.into_iter().flatten().map(|name| plain(&name)).filter(|name| !name.starts_with(NAME) && !name.starts_with("Midi Through")).collect() };
++        let port = |name: Option<String>, id: String| name.map(|name| Port { name: plain(&name), mark: mark(id) });
++        let list = |ports: Vec<Option<Port>>| -> Vec<Port> { ports.into_iter().flatten().filter(|port| !port.name.starts_with(NAME) && !port.name.starts_with("Midi Through")).collect() };
++        #[cfg(target_os = "macos")]
++        if std::env::var_os("GEEKNET_BEFORE").is_none() {
++            hear_news();
++        }
+         // Without it, asking would only fill the journal of the computer.
+         let there = !cfg!(target_os = "linux") || std::path::Path::new("/dev/snd/seq").exists();
+         let ins = there.then(|| MidiInput::new(NAME).ok()).flatten();
+         let outs = there.then(|| MidiOutput::new(NAME).ok()).flatten();
+         let known = [
+-            ins.as_ref().map_or(vec![], |midi| list(midi.ports().iter().map(|port| midi.port_name(port).ok()).collect())),
+-            outs.as_ref().map_or(vec![], |midi| list(midi.ports().iter().map(|port| midi.port_name(port).ok()).collect())),
++            ins.as_ref().map_or(vec![], |midi| list(midi.ports().iter().map(|one| port(midi.port_name(one).ok(), one.id())).collect())),
++            outs.as_ref().map_or(vec![], |midi| list(midi.ports().iter().map(|one| port(midi.port_name(one).ok(), one.id())).collect())),
+         ];
+         let wanted: Vec<&String> = [&self.wish.keyboard, &self.wish.korg_in].into_iter().flatten().collect();
+-        self.ins.retain(|(name, _)| {
+-            let there = known[0].contains(name);
+-            if !there && self.wish.keyboard.as_ref() == Some(name) {
++        self.ins.retain(|(port, _)| {
++            let there = known[0].contains(port);
++            if !there && self.wish.keyboard.as_ref() == Some(&port.name) {
+                 // It was pulled out, maybe under somebody's hands. This is what it would say to let go of all keys.
+-                let _ = self.heard.send((name.clone(), vec![0xB0 | self.wish.channel.map_or(0, |channel| channel - 1), 123, 0]));
++                let _ = self.heard.send((port.name.clone(), vec![0xB0 | self.wish.channel.map_or(0, |channel| channel - 1), 123, 0]));
+             }
+-            there && wanted.contains(&name)
++            there && wanted.contains(&&port.name)
+         });
+         for name in wanted {
+-            if known[0].contains(name) && !self.ins.iter().any(|(open, _)| open == name) && let Some(connection) = self.listen(name) {
+-                self.ins.push((name.clone(), connection));
++            if !self.ins.iter().any(|(open, _)| open.name == *name) && let Some(port) = known[0].iter().find(|port| port.name == *name) && let Some(connection) = self.listen(port) {
++                self.ins.push((port.clone(), connection));
+             }
+         }
+         if let Ok(mut out) = self.out.lock() {
+-            if let Some((name, connection)) = out.as_mut() && (!known[1].contains(name) || self.wish.korg_out.as_ref() != Some(name)) {
++            if let Some(line) = out.as_mut() && (!known[1].contains(&line.port) || self.wish.korg_out.as_ref() != Some(&line.port.name)) {
+                 if self.clock.load(Relaxed) {
+-                    let _ = connection.send(&[0xFC]); // it would wait for the next tick
++                    let _ = line.to.send(&[0xFC]); // it would wait for the next tick
+                 }
+                 *out = None;
+             }
+-            if out.is_none() && let (Some(name), Some(midi)) = (&self.wish.korg_out, outs) {
+-                let port = midi.ports().into_iter().find(|port| midi.port_name(port).is_ok_and(|found| plain(&found) == *name));
+-                *out = port.and_then(|port| midi.connect(&port, "to KORG").ok()).map(|connection| (name.clone(), connection));
++            if out.is_none() && let (Some(name), Some(midi)) = (&self.wish.korg_out, outs) && let Some(wanted) = known[1].iter().find(|port| port.name == *name) {
++                let found = midi.ports().into_iter().find(|one| port(midi.port_name(one).ok(), one.id()).as_ref() == Some(wanted));
++                *out = found.and_then(|found| midi.connect(&found, "to KORG").ok()).map(|to| Line { port: wanted.clone(), to, fresh: true });
+             }
+         }
+-        if !first && known == self.known {
+-            return None;
+-        }
+-        self.known = known;
+-        let connected = [self.wish.keyboard.as_ref(), self.wish.korg_in.as_ref()].map(|name| name.is_some_and(|name| self.ins.iter().any(|(open, _)| open == name)));
++        let connected = [self.wish.keyboard.as_ref(), self.wish.korg_in.as_ref()].map(|name| name.is_some_and(|name| self.ins.iter().any(|(open, _)| open.name == *name)));
+         let out = self.out.lock().is_ok_and(|out| out.is_some());
+-        Some(json!({"is": "midi", "inputs": self.known[0], "outputs": self.known[1], "keyboard": connected[0], "korg": [connected[1], out]}))
++        let [inputs, outputs] = known.map(|ports| ports.into_iter().map(|port| port.name).collect::<Vec<_>>());
++        let now = json!({"is": "midi", "inputs": inputs, "outputs": outputs, "keyboard": connected[0], "korg": [connected[1], out]});
++        (std::mem::replace(&mut self.said, now.clone()) != now || first).then_some(now)
+     }
+ 
+-    fn listen(&self, name: &str) -> Option<MidiInputConnection<()>> {
++    fn listen(&self, port: &Port) -> Option<MidiInputConnection<()>> {
+         let mut midi = MidiInput::new(NAME).ok()?;
+         midi.ignore(Ignore::TimeAndActiveSense);
+-        let port = midi.ports().into_iter().find(|port| midi.port_name(port).is_ok_and(|found| plain(&found) == name))?;
+-        let (heard, from) = (self.heard.clone(), name.to_string());
++        let found = midi.ports().into_iter().find(|one| midi.port_name(one).is_ok_and(|name| plain(&name) == port.name) && mark(one.id()) == port.mark)?;
++        let (heard, from) = (self.heard.clone(), port.name.clone());
+         let hear = move |_: u64, bytes: &[u8], _: &mut ()| {
+             if !bytes.is_empty() && bytes.len() <= LONGEST {
+                 let _ = heard.send((from.clone(), bytes.to_vec()));
+             }
+         };
+-        midi.connect(&port, "keys", hear, ()).ok()
++        midi.connect(&found, "keys", hear, ()).ok()
+     }
+ }
+ 
+@@ -196,11 +236,13 @@ impl Baton {
+ /// Sends the ticks when they are due. The sound card's thread counts them, so they are as even as the music, and the
+ /// KORG plays together with what is heard, however long the buffer is.
+ fn keep_time(out: Out, on: Arc<AtomicBool>, cards: Receiver<Consumer<Tick>>) {
+-    #[cfg(target_os = "linux")]
+-    crate::linux::come_first(60);
++    #[cfg(unix)]
++    if std::env::var_os("GEEKNET_BEFORE").is_none() {
++        crate::foreign::come_first(48_000);
++    }
+     let (mut ticks, mut waiting, mut baton, mut ready) = (None::<Consumer<Tick>>, VecDeque::new(), Baton::default(), 0);
+     // Gives back whether there is a KORG that hears it.
+-    let send = |bytes: &[u8]| out.lock().is_ok_and(|mut out| out.as_mut().is_some_and(|(_, connection)| connection.send(bytes).is_ok()));
++    let send = |bytes: &[u8]| out.lock().is_ok_and(|mut out| out.as_mut().is_some_and(|line| line.to.send(bytes).is_ok()));
+     loop {
+         let (wanted, card) = (on.load(Relaxed), cards.try_recv().ok());
+         let closed = card.is_some() || ticks.as_ref().is_some_and(Consumer::is_abandoned);
+@@ -222,7 +264,9 @@ fn keep_time(out: Out, on: Arc<AtomicBool>, cards: Receiver<Consumer<Tick>>) {
+                 }
+             }
+         }
+-        if stops && baton.next.take().is_some() {
++        // After a loose cable, what the KORG was told meanwhile went nowhere. It is told the place anew.
++        let fresh = out.lock().is_ok_and(|mut out| out.as_mut().is_some_and(|line| std::mem::take(&mut line.fresh)));
++        if (stops || fresh) && baton.next.take().is_some() {
+             send(&[0xFC]);
+         }
+         while let Some((time, tick)) = waiting.front().copied() {
+diff --git a/recording-studio/src/rack.rs b/recording-studio/src/rack.rs
+index 03f4bd5..e9b4005 100644
+--- a/recording-studio/src/rack.rs
++++ b/recording-studio/src/rack.rs
+@@ -928,6 +928,9 @@ pub mod tests {
+             };
+             let ended = (0..200).find_map(|round| run().err().map(|fault| (round, fault)));
+             assert!(ended.is_some_and(|(round, fault)| round >= least && fault == (FAILED, Some(2))), "{ended:?}");
++            // However late somebody asks, it is known which one it was.
++            std::thread::sleep(Duration::from_millis(300));
++            assert_eq!(patient.fault(), (FAILED, Some(2)));
          }
      }
+ }
+diff --git a/recording-studio/tests/soundcard.py b/recording-studio/tests/soundcard.py
+index 39d90ae..c0188ae 100644
+--- a/recording-studio/tests/soundcard.py
++++ b/recording-studio/tests/soundcard.py
+@@ -21,7 +21,7 @@ from urllib.parse import quote
  
--    fn board(&self) -> &Board {
-+    pub fn board(&self) -> &Board {
-         unsafe { &*self.board }
-     }
+ sys.path.insert(0, str(Path(__file__).parent))
+ from client import Client, Refused
+-from test_sounds import share
++from test_midi import Plug, speaks_midi
+ from test_whole import PASSWORD, RATE, codes, left_side, sound
  
+ PORT = 18590
+@@ -131,15 +131,15 @@ class Computer:
+         return [tuple(line.rsplit(" ", 2)) for line in said.splitlines() if "cpal" in line]
+ 
+ 
+-class Plug:
+-    """What stands at the other end of a MIDI cable: it hears every byte that the studio sends, and can say something."""
++class Cable(Plug):
++    """A MIDI plug of the small computer's kernel."""
+ 
+     def __init__(self, computer, port):
++        super().__init__()
+         device = f"/dev/snd/midiC$(readlink /proc/asound/VirMIDI | tr -dc 0-9)D{port - KEYBOARD}"
+         computer.shell(f"nc -l -p {port} < {device} > {device} 2>/dev/null & true")
+         computer.until_shell(f"netstat -ltn | grep -c :{port}", "1")
+         self.socket = socket.create_connection(("127.0.0.1", port + 11600))
+-        self.heard = bytearray()
+         threading.Thread(target=self.listen, daemon=True).start()
+ 
+     def listen(self):
+@@ -149,34 +149,28 @@ class Plug:
+     def say(self, *data):
+         self.socket.sendall(bytes(data))
+ 
+-    def until(self, check, what, seconds=10):
+-        end = time.monotonic() + seconds
+-        while not (found := check(messages(self.heard))):
+-            assert time.monotonic() < end, f"not within {seconds} seconds: {what}; heard: {self.heard.hex(' ')}"
+-            time.sleep(0.02)
+-        return found
+ 
++class Cables:
++    """A keyboard and a KORG at the small computer, whose plugs are put in and pulled out."""
+ 
+-def messages(data):
+-    """The bytes of a MIDI cable as messages. A status that is the same as the one before may be left out."""
+-    found, status, waits = [], None, []
+-    for byte in data:
+-        if byte >= 0xF8:
+-            found.append((byte,))
+-        elif byte == 0xF7 and waits[:1] == [0xF0]:
+-            found.append((*waits, byte))
+-            waits = []
+-        elif byte & 0x80:
+-            status, waits = byte, [byte]
+-            if byte in (0xF0,):
+-                continue
+-        else:
+-            waits = waits or [status]
+-            waits.append(byte)
+-        if waits and waits[0] != 0xF0 and len(waits) == {0xC0: 2, 0xD0: 2}.get(waits[0] & 0xF0, 3):
+-            found.append(tuple(waits))
+-            waits = []
+-    return found
++    def __init__(self, computer):
++        self.computer, self.driver = computer, "/sys/bus/platform/drivers/snd_virmidi"
++        self.device = computer.shell("basename $(readlink -f /sys/class/sound/card$(readlink /proc/asound/VirMIDI | tr -dc 0-9)/device)")
++        self.there = True
++
++    def names(self, inputs):
++        return inputs[:2] if len(inputs) >= 2 else None
++
++    def put_in(self):
++        if not self.there:
++            self.computer.shell(f"echo {self.device} > {self.driver}/bind")
++            self.there = True
++        return [Cable(self.computer, port) for port in (KEYBOARD, KORG)]
++
++    def pull_out(self):
++        self.computer.shell("killall nc")    # the kernel waits until nobody uses it
++        self.computer.shell(f"echo {self.device} > {self.driver}/unbind")
++        self.there = False
+ 
+ 
+ def song(client, name, rate=RATE):
+@@ -323,97 +317,10 @@ def is_pulled_out(client, computer):
+     return f"{kept:.2f} seconds were kept, and the song was at {song_at:.2f}, after {gaps} gaps"
+ 
+ 
+-def speaks_midi(client, computer):
+-    """A keyboard plays the studio's sounds and is recorded. A KORG is asked what it is, gets a sound and the clock of the
+-    song. Both are pulled out under a hand that plays, and are there again. All of it goes through the MIDI plugs of the
+-    kernel."""
++def plays_with_devices(client, computer):
++    """All of it goes through the MIDI plugs of the kernel."""
+     choose(client, BACK, CABLE, 256)
+-    keyboard, korg = Plug(computer, KEYBOARD), Plug(computer, KORG)
+-    names = client.until(lambda state: len(state["whole"]["midi"]["inputs"]) >= 2 and state["whole"]["midi"]["inputs"], 20, "the MIDI plugs")
+-    here, there = names[:2]
+-    wires = {"keyboard": here, "channel": None, "korg_in": there, "korg_out": there, "clock": False}
+-    client.do("wires", wires=wires)
+-    connected = lambda state: state["whole"]["midi"]["korg"] == [True, True] and state["whole"]["midi"]["keyboard"]
+-    client.until(connected, 20, "both are connected")
+-
+-    def asks(korg):
+-        korg.heard.clear()
+-        client.do("korg", ask={"what": "who"})
+-        korg.until(lambda heard: (0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7) in heard, "the question what it is")
+-        answer = [0xF0, 0x7E, 0x00, 0x06, 0x02, 0x42, 0x5E, 0x00, 0x04, 0x00, 0x00, 0x02, 0x01, 0x03, 0xF7]
+-        korg.say(*answer)
+-        client.until(lambda state: state["whole"]["korg"] and state["whole"]["korg"][-1]["bytes"] == answer, 10, "its answer")
+-    asks(korg)
+-    korg.heard.clear()
+-    client.do("korg", ask={"what": "choose", "channel": 4, "high": 121, "low": 5, "program": 24})
+-    korg.until(lambda heard: heard == [(0xB3, 0, 121), (0xB3, 32, 5), (0xC3, 24)], "a sound")
+-
+-    # The keyboard plays an A, and a track records it.
+-    client.do("create", name="keyboard", client="", rate=RATE, tempo=120, beats=4)
+-    client.do("keys", keys={**client.whole()["keys"], "sound": 11, "own": None, "split": None})
+-    client.do("add_track", name="keys")
+-    client.do("track", track=1, name="keys", inputs=[100, 101], armed=True, monitor=False)
+-    client.until(lambda state: (state["whole"]["card"] or {}).get("rate") == RATE, 10, "the card")
+-    client.do("record", **{"from": 0})
+-    client.until(lambda state: state["now"]["recording"] and state["now"]["position"] > RATE // 2, 20, "recording")
+-    keyboard.say(0x90, 69, 100)
+-    time.sleep(1)
+-    keyboard.say(0x80, 69, 0)
+-    time.sleep(0.5)
+-    client.do("stop")
+-    client.until(lambda state: not state["now"]["recording"] and client.project()["tracks"][0]["takes"], 20, "the take")
+-    client.do("export", stems=False, format="wav", peak=None)
+-    done = client.until(lambda state: state["exports"] and state["exports"][-1]["state"] == "done" and state["exports"][-1], 60, "the export")
+-    samples, _ = left_side(client.ask("GET", f"/api/exports/{quote(done['files'][0])}"))
+-    first = next(at for at, sample in enumerate(samples) if abs(sample) > 0.02)
+-    tone = samples[first + 4800:first + 4800 + RATE // 2]
+-    key = max(range(57, 81), key=lambda key: share(tone, RATE, 440 * 2 ** ((key - 69) / 12)))
+-    assert key == 69, f"the A is key 69, and not {key}"
+-
+-    # Twenty-four ticks in a beat, from the start of the song and from the middle of it.
+-    client.do("wires", wires={**wires, "clock": True})
+-    counted = []
+-    for start, begins in ((0, [(0xFA,)]), (RATE * 3, [(0xF2, 24, 0), (0xFB,)])):
+-        korg.heard.clear()
+-        client.do("play", **{"from": start})
+-        client.until(lambda state: state["now"]["position"] > start + 4 * RATE, 30, "four seconds")
+-        client.do("stop")
+-        heard = korg.until(lambda heard: heard[-1:] == [(0xFC,)] and heard, "the end")
+-        heard = heard[1:] if heard[0] == (0xFC,) else heard
+-        ticks = heard.count((0xF8,))
+-        assert [one for one in heard if one != (0xF8,)] == [*begins, (0xFC,)] and heard[:len(begins)] == begins, heard[:4]
+-        counted.append(ticks)
+-        assert 4 * 48 - 2 <= ticks <= 4 * 48 + 48, f"{ticks} ticks in a little more than four seconds"
+-
+-    # When it is connected while the song plays, it goes on from there.
+-    korg.heard.clear()
+-    client.do("play", **{"from": 0})
+-    korg.until(lambda heard: heard.count((0xF8,)) > 48, "a beat or two")
+-    client.do("wires", wires={**wires, "clock": True, "korg_out": None})
+-    korg.until(lambda heard: heard[-1:] == [(0xFC,)], "that it goes on alone")
+-    korg.heard.clear()
+-    client.do("wires", wires={**wires, "clock": True})
+-    korg.until(lambda heard: [message[0] for message in heard[:3]] == [0xF2, 0xFB, 0xF8] and heard[0][1] >= 8, "the place in the song")
+-    client.do("stop")
+-
+-    # They are pulled out and are back again, without anybody choosing them anew. The key that was held then ends.
+-    device = computer.shell("basename $(readlink -f /sys/class/sound/card$(readlink /proc/asound/VirMIDI | tr -dc 0-9)/device)")
+-    keyboard.say(0x90, 57, 100)
+-    client.until(lambda state: state["now"]["mix"][0] > 0.01, 10, "the key that is held")
+-    computer.shell("killall nc")    # the kernel waits until nobody uses it
+-    computer.shell(f"echo {device} > /sys/bus/platform/drivers/snd_virmidi/unbind")
+-    client.until(lambda state: state["whole"]["midi"]["korg"] == [False, False] and not state["whole"]["midi"]["inputs"], 20, "the loss of the KORG")
+-    client.until(lambda state: state["now"]["mix"][0] < 0.001, 10, "the end of the key")
+-    try:
+-        client.do("korg", ask={"what": "who"})
+-        client.until(lambda state: "no_korg" in str(state["whole"]["notes"]), 5, "that there is no KORG")
+-    except Refused as error:
+-        assert error.code == "no_korg", error
+-    computer.shell(f"echo {device} > /sys/bus/platform/drivers/snd_virmidi/bind")
+-    client.until(connected, 20, "the KORG again")
+-    asks(Plug(computer, KORG))
+-    client.do("wires", wires={"keyboard": None, "channel": None, "korg_in": None, "korg_out": None, "clock": False})
+-    return f"{here} and {there}, {counted} ticks in four seconds"
++    return speaks_midi(client, Cables(computer))
+ 
+ 
+ def main():
+@@ -432,7 +339,7 @@ def main():
+         assert not any(word in card for card in cards for word in ("plug", "null", "default", "dmix", "surround")), "only cards that exist"
+         assert (cards[BUILT_IN]["inputs"], cards[BUILT_IN]["outputs"]) == (2, 2), "as many channels as the card has"
+ 
+-        for check in (records_in_place, measures, stumbles, sets_levels, knows_odd_cards, speaks_midi, is_pulled_out):
++        for check in (records_in_place, measures, stumbles, sets_levels, knows_odd_cards, plays_with_devices, is_pulled_out):
+             for _ in range(sys.argv[3:].count(check.__name__) if sys.argv[3:] else 1):
+                 began = time.monotonic()
+                 print(f"{check.__name__}: {check(client, computer)} ({time.monotonic() - began:.0f} seconds)", flush=True)
+diff --git a/recording-studio/tests/test_midi.py b/recording-studio/tests/test_midi.py
+new file mode 100644
+index 0000000..94c6747
+--- /dev/null
++++ b/recording-studio/tests/test_midi.py
+@@ -0,0 +1,236 @@
++"""A keyboard and a KORG at the studio, from the cable to the sound and back. They are made of software, but everything
++between them and the studio goes through the MIDI of the computer: through Core MIDI on a Mac, here, and through the
++kernel on Linux, in tests/soundcard.py."""
++
++import ctypes
++import platform
++import struct
++import sys
++import time
++import unittest
++from urllib.parse import quote
++
++from client import Refused
++from test_sounds import share
++from test_whole import RATE, Studio, left_side
++
++
++class Plug:
++    """What stands at the other end of a MIDI cable: it hears every byte that the studio sends, and can say something."""
++
++    def __init__(self):
++        self.heard = bytearray()
++
++    def until(self, check, what, seconds=10):
++        end = time.monotonic() + seconds
++        while not (found := check(messages(self.heard))):
++            assert time.monotonic() < end, f"not within {seconds} seconds: {what}; heard: {self.heard.hex(' ')}"
++            time.sleep(0.02)
++        return found
++
++
++def messages(data):
++    """The bytes of a MIDI cable as messages. A status that is the same as the one before may be left out."""
++    found, status, waits = [], None, []
++    for byte in data:
++        if byte >= 0xF8:
++            found.append((byte,))
++        elif byte == 0xF7 and waits[:1] == [0xF0]:
++            found.append((*waits, byte))
++            waits = []
++        elif byte & 0x80:
++            status, waits = byte, [byte]
++            if byte in (0xF0,):
++                continue
++        else:
++            waits = waits or [status]
++            waits.append(byte)
++        if waits and waits[0] != 0xF0 and len(waits) == {0xC0: 2, 0xD0: 2}.get(waits[0] & 0xF0, 3):
++            found.append(tuple(waits))
++            waits = []
++    return found
++
++
++def speaks_midi(client, plugs):
++    """A keyboard plays the studio's sounds and is recorded. A KORG is asked what it is, gets a sound and the clock of the
++    song. Both are pulled out under a hand that plays, and are there again."""
++    keyboard, korg = plugs.put_in()
++    here, there = client.until(lambda state: plugs.names(state["whole"]["midi"]["inputs"]), 20, "the MIDI plugs")
++    wires = {"keyboard": here, "channel": None, "korg_in": there, "korg_out": there, "clock": False}
++    client.do("wires", wires=wires)
++    connected = lambda state: state["whole"]["midi"]["korg"] == [True, True] and state["whole"]["midi"]["keyboard"]
++    client.until(connected, 20, "both are connected")
++
++    def asks(korg):
++        korg.heard.clear()
++        client.do("korg", ask={"what": "who"})
++        korg.until(lambda heard: (0xF0, 0x7E, 0x7F, 0x06, 0x01, 0xF7) in heard, "the question what it is")
++        answer = [0xF0, 0x7E, 0x00, 0x06, 0x02, 0x42, 0x5E, 0x00, 0x04, 0x00, 0x00, 0x02, 0x01, 0x03, 0xF7]
++        korg.say(*answer)
++        client.until(lambda state: state["whole"]["korg"] and state["whole"]["korg"][-1]["bytes"] == answer, 10, "its answer")
++    asks(korg)
++    korg.heard.clear()
++    client.do("korg", ask={"what": "choose", "channel": 4, "high": 121, "low": 5, "program": 24})
++    korg.until(lambda heard: heard == [(0xB3, 0, 121), (0xB3, 32, 5), (0xC3, 24)], "a sound")
++
++    # The keyboard plays an A, and a track records it.
++    client.do("create", name="keyboard", client="", rate=RATE, tempo=120, beats=4)
++    client.do("keys", keys={**client.whole()["keys"], "sound": 11, "own": None, "split": None})
++    client.do("add_track", name="keys")
++    client.do("track", track=1, name="keys", inputs=[100, 101], armed=True, monitor=False)
++    client.until(lambda state: (state["whole"]["card"] or {}).get("rate") == RATE, 10, "the card")
++    client.do("record", **{"from": 0})
++    client.until(lambda state: state["now"]["recording"] and state["now"]["position"] > RATE // 2, 20, "recording")
++    keyboard.say(0x90, 69, 100)
++    time.sleep(1)
++    keyboard.say(0x80, 69, 0)
++    time.sleep(0.5)
++    client.do("stop")
++    client.until(lambda state: not state["now"]["recording"] and client.project()["tracks"][0]["takes"], 20, "the take")
++    client.do("export", stems=False, format="wav", peak=None)
++    done = client.until(lambda state: state["exports"] and state["exports"][-1]["state"] == "done" and state["exports"][-1], 60, "the export")
++    samples, _ = left_side(client.ask("GET", f"/api/exports/{quote(done['files'][0])}"))
++    first = next(at for at, sample in enumerate(samples) if abs(sample) > 0.02)
++    tone = samples[first + 4800:first + 4800 + RATE // 2]
++    key = max(range(57, 81), key=lambda key: share(tone, RATE, 440 * 2 ** ((key - 69) / 12)))
++    assert key == 69, f"the A is key 69, and not {key}"
++
++    # Twenty-four ticks in a beat, from the start of the song and from the middle of it.
++    client.do("wires", wires={**wires, "clock": True})
++    counted = []
++    for start, begins in ((0, [(0xFA,)]), (RATE * 3, [(0xF2, 24, 0), (0xFB,)])):
++        korg.heard.clear()
++        client.do("play", **{"from": start})
++        client.until(lambda state: state["now"]["position"] > start + 4 * RATE, 30, "four seconds")
++        client.do("stop")
++        heard = korg.until(lambda heard: heard[-1:] == [(0xFC,)] and heard, "the end")
++        heard = heard[1:] if heard[0] == (0xFC,) else heard
++        ticks = heard.count((0xF8,))
++        assert [one for one in heard if one != (0xF8,)] == [*begins, (0xFC,)] and heard[:len(begins)] == begins, heard[:4]
++        counted.append(ticks)
++        assert 4 * 48 - 2 <= ticks <= 4 * 48 + 48, f"{ticks} ticks in a little more than four seconds"
++
++    # When it is connected while the song plays, it goes on from there.
++    goes_on = lambda heard: [message[0] for message in heard[:3]] == [0xF2, 0xFB, 0xF8] and heard[0][1] >= 8
++    korg.heard.clear()
++    client.do("play", **{"from": 0})
++    korg.until(lambda heard: heard.count((0xF8,)) > 48, "a beat or two")
++    client.do("wires", wires={**wires, "clock": True, "korg_out": None})
++    korg.until(lambda heard: heard[-1:] == [(0xFC,)], "that it goes on alone")
++    korg.heard.clear()
++    client.do("wires", wires={**wires, "clock": True})
++    korg.until(goes_on, "the place in the song")
++
++    # A loose cable: the plugs are back before anybody looked. It takes the studio two seconds.
++    for _ in range(3):
++        plugs.pull_out()
++        keyboard, korg = plugs.put_in()
++        korg.until(lambda heard: goes_on([message for message in heard if message != (0xFC,)]), "the place in the song after a loose cable")
++    client.do("stop")
++    client.until(connected, 20, "both are still connected")
++    asks(korg)
++
++    # They are pulled out and are back again, without anybody choosing them anew. The key that was held then ends.
++    keyboard.say(0x90, 57, 100)
++    client.until(lambda state: state["now"]["mix"][0] > 0.01, 10, "the key that is held")
++    plugs.pull_out()
++    client.until(lambda state: state["whole"]["midi"]["korg"] == [False, False] and not plugs.names(state["whole"]["midi"]["inputs"]), 20, "the loss of the KORG")
++    client.until(lambda state: state["now"]["mix"][0] < 0.001, 10, "the end of the key")
++    try:
++        client.do("korg", ask={"what": "who"})
++        client.until(lambda state: "no_korg" in str(state["whole"]["notes"]), 5, "that there is no KORG")
++    except Refused as error:
++        assert error.code == "no_korg", error
++    _, korg = plugs.put_in()
++    client.until(connected, 20, "the KORG again")
++    asks(korg)
++    client.do("wires", wires={"keyboard": None, "channel": None, "korg_in": None, "korg_out": None, "clock": False})
++    return f"{here} and {there}, {counted} ticks in four seconds"
++
++
++# ---------------------------------------------------------------- Core MIDI
++
++HEARS = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
++
++
++class Virtual(Plug):
++    """A device that every program on this Mac sees, as if its plug were in."""
++
++    def __init__(self, plugs, name):
++        super().__init__()
++        self.plugs, self.ticks, self.ears = plugs, [], HEARS(self.listen)      # Core MIDI calls it for as long as it is there
++        self.source, self.target = ctypes.c_uint32(), ctypes.c_uint32()
++        plugs.does("MIDISourceCreate", plugs.client, plugs.text(name), ctypes.byref(self.source))
++        plugs.does("MIDIDestinationCreate", plugs.client, plugs.text(name), self.ears, None, ctypes.byref(self.target))
++
++    def listen(self, packets, *_):
++        place, now = packets + 4, time.monotonic()
++        for _ in range(ctypes.c_uint32.from_address(packets).value):
++            data = ctypes.string_at(place + 10, ctypes.c_uint16.from_address(place + 8).value)
++            self.heard += data
++            self.ticks += [now] * data.count(0xF8)
++            place += 10 + len(data)
++            if platform.machine() == "arm64":
++                place = (place + 3) & ~3
++
++    def say(self, *data):
++        self.plugs.does("MIDIReceived", self.source, struct.pack("=IQH", 1, 0, len(data)) + bytes(data))
++
++    def end(self):
++        for one in (self.source, self.target):
++            self.plugs.does("MIDIEndpointDispose", one)
++
++
++class CoreMidi:
++    """A keyboard and a KORG at a Mac, whose plugs are put in and pulled out."""
++
++    NAMES = ["A keyboard", "A KORG"]
++
++    def __init__(self):
++        self.midi, core = (ctypes.CDLL(f"/System/Library/Frameworks/{name}.framework/{name}") for name in ("CoreMIDI", "CoreFoundation"))
++        core.CFStringCreateWithCString.restype = ctypes.c_void_p
++        self.text = lambda words: ctypes.c_void_p(core.CFStringCreateWithCString(None, words.encode(), 0x08000100))
++        self.client, self.there = ctypes.c_uint32(), []
++        self.does("MIDIClientCreate", self.text("the tests"), None, None, ctypes.byref(self.client))
++
++    def does(self, what, *more):
++        error = getattr(self.midi, what)(*more)
++        assert not error, f"{what}: {error}"
++
++    def names(self, inputs):
++        return self.NAMES if set(self.NAMES) <= set(inputs) else None
++
++    def put_in(self):
++        self.there = [Virtual(self, name) for name in self.NAMES]
++        return self.there
++
++    def pull_out(self):
++        for one in self.there:
++            one.end()
++
++
++@unittest.skipUnless(sys.platform == "darwin", "on Linux tests/soundcard.py does this")
++class Midi(unittest.TestCase):
++    def test_a_keyboard_and_a_korg_that_are_plugged_in_later(self):
++        studio = Studio(18521, faster=1)
++        self.addCleanup(studio.end)
++        client, plugs = studio.administrator(), CoreMidi()
++        client.until(lambda state: state["whole"]["midi"], 20, "that it looked what is there")
++        print(speaks_midi(client, plugs))
++
++        # The clock is as even as the music.
++        _, korg = plugs.put_in()
++        here, there = client.until(lambda state: plugs.names(state["whole"]["midi"]["inputs"]), 20, "the MIDI plugs")
++        client.do("wires", wires={"keyboard": here, "channel": None, "korg_in": there, "korg_out": there, "clock": True})
++        client.until(lambda state: state["whole"]["midi"]["korg"] == [True, True], 20, "the KORG")
++        client.do("play", **{"from": 0})
++        korg.until(lambda heard: heard.count((0xF8,)) > 48 * 5, "five seconds of the clock", 20)
++        client.do("stop")
++        gaps = [(later - tick) * 1000 for tick, later in zip(korg.ticks, korg.ticks[1:])]
++        even = sum(abs(gap - 1000 / 48) < 8 for gap in gaps) / len(gaps)
++        print(f"from tick to tick {min(gaps):.1f} to {max(gaps):.1f} ms, {even:.0%} of them within 8 ms of what they should be")
++        self.assertGreater(even, 0.9, [round(gap, 1) for gap in gaps])
++
++
++if __name__ == "__main__":
++    unittest.main()
