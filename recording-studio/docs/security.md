@@ -1,6 +1,6 @@
 # Security
 
-As of 25 December 2026, version 0.6.2. What was tried here was tried by programs and by the author, not by somebody independent.
+As of 25 December 2026, version 0.6.3. What was tried here was tried by programs and by the author, not by somebody independent.
 
 ## Who could want what
 
@@ -13,6 +13,7 @@ A studio's computer stands in a network with other people's computers and phones
 | First administrator | Needs a code that only the computer's own screen shows. On a Mac that is the window of the application, which also gives it to the browser there, after a #, the part of an address that no browser sends |
 | Password | At least 10 characters, kept with scrypt (N 32768, r 8, p 1) and a salt of its own |
 | Second step | A code from an authenticator app, for everybody. A code works once. Eight recovery codes |
+| The clock for these codes | Without the internet the studio's can be wrong. Where the app is set up, with its secret on the screen anyway, and after a recovery code, the browser is believed what time it is. The studio keeps the difference. A code then has to fit the studio's clock with or without that difference, half a minute to both sides, whatever a browser says |
 | Guessing | Five wrong tries lock the name for a minute. The answer does not tell whether a name exists |
 | Session | 256 random bits in a cookie that pages cannot read, for 12 hours, only in memory: restarting the studio signs everybody out. A session that began with encryption stays with it: its cookie has a name that browsers take only from an encrypted answer |
 | Roles | Every request is checked by the server, not only hidden in the page |

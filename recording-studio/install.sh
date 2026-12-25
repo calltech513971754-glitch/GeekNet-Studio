@@ -67,6 +67,10 @@ else
     install -m 755 "$here/system/geeknet-recording" /usr/local/bin/geeknet-recording
     install -d -m 755 /etc/issue.d
     ln -sfn /run/geeknet-recording/console.issue /etc/issue.d/geeknet-recording.issue
+    # Ubuntu installs security updates by itself, soon after the computer was switched on, and then starts every service
+    # anew that uses a library from them. This one goes on, because it may record, and uses them from its next start.
+    install -d -m 755 /etc/needrestart/conf.d
+    echo '$nrconf{override_rc}{qr(^geeknet-recording)} = 0;' > /etc/needrestart/conf.d/geeknet-recording.conf
 fi
 switch "$version"
 

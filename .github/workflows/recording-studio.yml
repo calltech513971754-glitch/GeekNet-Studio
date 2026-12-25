@@ -197,11 +197,12 @@ jobs:
           sha256sum geeknet-all.iso | tee geeknet-all.iso.sha256
       - name: Keep the test studios away from the makers' servers
         run: grep -oh "https://[a-z0-9.-]*workers\.dev" live/studio/*.py | sort -u | sed "s,https://,0.0.0.0 ," | sudo tee -a /etc/hosts
+      # The old one has internet, from where the installer takes newer packages than those on the disc.
       - name: Install from it on two empty computers, a new one and an old one
         run: |
           sudo chmod 666 /dev/kvm
           python3 -u iso/try.py geeknet-all.iso /mnt/disc/try --recording > uefi.txt 2>&1 & new=$!
-          python3 -u iso/try.py geeknet-all.iso /mnt/disc/try-bios --recording --bios > bios.txt 2>&1 & old=$!
+          python3 -u iso/try.py geeknet-all.iso /mnt/disc/try-bios --recording --bios --internet > bios.txt 2>&1 & old=$!
           failed=0
           wait $new || failed=1
           wait $old || failed=1

@@ -32,6 +32,9 @@ struct Entry {
     totp: Option<String>,
     #[serde(default)]
     last_step: u64,
+    /// How many steps the phone was ahead of this computer the last time.
+    #[serde(default)]
+    ahead: i64,
     #[serde(default)]
     recovery: Vec<String>,
 }
@@ -76,11 +79,13 @@ pub fn code_at(secret: &str, step: u64) -> String {
     format!("{:06}", number % 1_000_000)
 }
 
-/// The step that a code belongs to; the phone's clock may be half a minute off.
-fn matching_step(secret: &str, code: &str) -> Option<u64> {
+/// The step that a code belongs to, and how many steps that is ahead of this computer's clock. The phone's may be half a
+/// minute off. This computer's can be hours off: without the internet nobody sets it, and one that had Windows before keeps
+/// the local time in it. So a code also counts when it fits the difference that is known.
+fn matching_step(secret: &str, code: &str, known: i64) -> Option<(u64, i64)> {
     let code: String = code.chars().filter(|letter| !letter.is_whitespace()).collect();
-    let step = now() / 30;
-    [step, step.saturating_sub(1), step + 1].into_iter().find(|step| same(&code_at(secret, *step), &code))
+    let here = now() / 30;
+    [0, known].into_iter().flat_map(|ahead| [ahead, ahead - 1, ahead + 1]).map(|ahead| (here.saturating_add_signed(ahead), ahead)).find(|(step, _)| same(&code_at(secret, *step), &code))
 }
 
 #[derive(Clone)]
@@ -175,7 +180,7 @@ impl Users {
             if users.len() >= MAX_USERS {
                 return Err("too_many");
             }
-            users.insert(name.into(), Entry { salt, hash, role, totp: None, last_step: 0, recovery: vec![] });
+            users.insert(name.into(), Entry { salt, hash, role, totp: None, last_step: 0, ahead: 0, recovery: vec![] });
             Ok(())
         })
     }
@@ -194,7 +199,7 @@ impl Users {
         let (salt, hash) = self.fresh(password)?;
         self.change(|users| {
             let entry = users.get_mut(name).ok_or("not_found")?;
-            *entry = Entry { salt, hash, role: entry.role, totp: None, last_step: 0, recovery: vec![] };
+            *entry = Entry { salt, hash, role: entry.role, totp: None, last_step: 0, ahead: 0, recovery: vec![] };
             Ok(())
         })
     }
@@ -263,14 +268,16 @@ impl Users {
     }
 
     /// Gives back a session, and the first time also the recovery codes.
-    pub fn code_step(&self, address: &str, ticket: &str, code: &str) -> Answer<(String, String, Vec<String>)> {
+    /// time: what the browser says, in seconds since 1970. It counts at the first setup and with a recovery code.
+    pub fn code_step(&self, address: &str, ticket: &str, code: &str, time: Option<u64>) -> Answer<(String, String, Vec<String>)> {
         let found = self.open.lock().unwrap().tickets.get(ticket).cloned();
         let (name, secret, _) = found.filter(|(_, _, end)| *end > Instant::now()).ok_or("signed_out")?;
         let key = format!("code:{name}");
         self.attempt(&[address, &key])?;
+        let ahead = time.map(|time| (time / 30) as i64 - (now() / 30) as i64);
         let recovery = match secret {
-            Some(secret) => self.enroll(&name, &secret, code)?,
-            None => self.check_code(&name, code).map(|_| vec![])?,
+            Some(secret) => self.enroll(&name, &secret, code, ahead.unwrap_or(0))?,
+            None => self.check_code(&name, code, ahead).map(|_| vec![])?,
         };
         self.succeeded(&[address, &key]);
         let version = self.entries().0.get(&name).map(|entry| entry.hash.clone()).ok_or("signed_out")?;
@@ -282,33 +289,35 @@ impl Users {
         Ok((name, token, recovery))
     }
 
-    fn enroll(&self, name: &str, secret: &str, code: &str) -> Answer<Vec<String>> {
-        let step = matching_step(secret, code).ok_or("bad_code")?;
+    /// Whoever is here has the secret on the screen, and could make a code for any time. So the browser is believed.
+    fn enroll(&self, name: &str, secret: &str, code: &str, ahead: i64) -> Answer<Vec<String>> {
+        let (step, ahead) = matching_step(secret, code, ahead).ok_or("bad_code")?;
         let codes: Vec<String> = (0..RECOVERY_CODES).map(|_| format!("{}-{}", random(3), random(3))).collect();
         self.change(|users| {
             let entry = users.get_mut(name).filter(|entry| entry.totp.is_none()).ok_or("bad_code")?;
-            (entry.totp, entry.last_step) = (Some(secret.into()), step);
+            (entry.totp, entry.last_step, entry.ahead) = (Some(secret.into()), step, ahead);
             entry.recovery = codes.iter().map(|code| hex(&Sha256::digest(code))).collect();
             Ok(())
         })?;
         Ok(codes)
     }
 
-    /// Every code works once.
-    fn check_code(&self, name: &str, code: &str) -> Answer<()> {
+    /// Every code works once. Whoever comes in with a recovery code is believed what time it is, so the next code fits again.
+    fn check_code(&self, name: &str, code: &str, ahead: Option<i64>) -> Answer<()> {
         self.change(|users| {
             let entry = users.get_mut(name).ok_or("bad_code")?;
             let secret = entry.totp.clone().ok_or("bad_code")?;
-            if let Some(step) = matching_step(&secret, code) {
+            if let Some((step, ahead)) = matching_step(&secret, code, entry.ahead) {
                 if step <= entry.last_step {
                     return Err("bad_code");
                 }
-                entry.last_step = step;
+                (entry.last_step, entry.ahead) = (step, ahead);
                 return Ok(());
             }
             let digest = hex(&Sha256::digest(code.trim().to_lowercase()));
             let at = entry.recovery.iter().position(|kept| same(kept, &digest)).ok_or("bad_code")?;
             entry.recovery.remove(at);
+            entry.ahead = ahead.unwrap_or(entry.ahead);
             Ok(())
         })
     }
@@ -369,17 +378,17 @@ mod tests {
         users.add("dana", "a long password", Role::Admin).unwrap();
         assert_eq!(users.password_step("here", "dana", "wrong password").err(), Some("bad_login"));
         let Next::Enroll { ticket, secret, .. } = users.password_step("here", "dana", "a long password").unwrap() else { panic!() };
-        assert_eq!(users.code_step("here", &ticket, "000000").err(), Some("bad_code"));
+        assert_eq!(users.code_step("here", &ticket, "000000", None).err(), Some("bad_code"));
         let code = code_at(&secret, now() / 30);
-        let (_, token, recovery) = users.code_step("here", &ticket, &code).unwrap();
+        let (_, token, recovery) = users.code_step("here", &ticket, &code, None).unwrap();
         assert_eq!(users.user(&token), Some(User { name: "dana".into(), role: Role::Admin }));
-        assert_eq!(users.code_step("here", &ticket, &code).err(), Some("signed_out"));
+        assert_eq!(users.code_step("here", &ticket, &code, None).err(), Some("signed_out"));
         let Next::Code { ticket } = users.password_step("here", "dana", "a long password").unwrap() else { panic!() };
-        assert_eq!(users.code_step("here", &ticket, &code).err(), Some("bad_code"));
-        users.code_step("here", &ticket, &recovery[0]).unwrap();
+        assert_eq!(users.code_step("here", &ticket, &code, None).err(), Some("bad_code"));
+        users.code_step("here", &ticket, &recovery[0], None).unwrap();
         let again = Users::load(&folder).unwrap(); // and after a restart
         let Next::Code { ticket } = again.password_step("here", "dana", "a long password").unwrap() else { panic!() };
-        assert_eq!(again.code_step("here", &ticket, &recovery[0]).err(), Some("bad_code"));
+        assert_eq!(again.code_step("here", &ticket, &recovery[0], None).err(), Some("bad_code"));
         users.change_password("here", &token, "dana", "a long password", "another password").unwrap();
         assert!(users.user(&token).is_some());
         std::thread::sleep(Duration::from_millis(20));

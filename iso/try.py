@@ -123,6 +123,20 @@ def over_ssh(folder, command, password=PASSWORD):
                           env={**os.environ, "SSH_ASKPASS": str(helper), "SSH_ASKPASS_REQUIRE": "force"})
 
 
+# A lid for a computer that has none, made with the kernel's uinput. It is closed after a moment and stays closed.
+LID = """
+import fcntl, os, struct, time
+lid = os.open("/dev/uinput", os.O_WRONLY)
+fcntl.ioctl(lid, 0x40045564, 5)     # it has switches,
+fcntl.ioctl(lid, 0x4004556D, 0)     # and one of them is a lid
+fcntl.ioctl(lid, 0x405C5503, struct.pack("4H80sI", 3, 1, 1, 1, b"A lid", 0))
+fcntl.ioctl(lid, 0x5501)
+time.sleep(5)
+os.write(lid, struct.pack("2q2Hi", 0, 0, 5, 0, 1) + struct.pack("2q2Hi", 0, 0, 0, 0, 0))
+time.sleep(3600)
+"""
+
+
 def recording_studio(folder, computer, patience):
     """The other studio on the disc, as a person at a browser uses it."""
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "recording-studio" / "tests"))
@@ -132,6 +146,9 @@ def recording_studio(folder, computer, patience):
     code = re.search(r"Setup code:\s+(\S+)", over_ssh(folder, "cat /run/geeknet-recording/console.issue").stdout)
     if not code:
         computer.give_up("the recording studio shows no setup code")
+    # Without the internet nobody sets the clock, and a computer that had Windows before is hours off.
+    as_root = f"echo '{PASSWORD}' | sudo -S -p '' "
+    print("the studio's clock:", over_ssh(folder, as_root + "sh -c 'timedatectl set-ntp false; date -s \"+2 hours\"'").stdout.strip(), flush=True)
     person = Client(f"https://127.0.0.1:{RECORDING_PORT}")
     try:
         person.set_up(code[1], "admin", PASSWORD)
@@ -145,7 +162,7 @@ def recording_studio(folder, computer, patience):
         person.do("card", input=card["input"], output=card["output"], buffer=1024)
         person.until(lambda state: (state["whole"]["card"] or {}).get("buffer") == 1024, 30, "a longer buffer")
         # Only root sees what others run.
-        first = over_ssh(folder, f"echo '{PASSWORD}' | sudo -S -p '' ps -eLo rtprio,comm | grep cpal").stdout.split()
+        first = over_ssh(folder, as_root + "ps -eLo rtprio,comm | grep cpal").stdout.split()
         if first[::2] != ["70", "70"]:
             computer.give_up(f"the sound does not come before other work: {first}")
         song = person.do("create", name="שיר ניסיון", client="", rate=48000, tempo=120, beats=4)["id"]
@@ -163,6 +180,8 @@ def recording_studio(folder, computer, patience):
         person.until(lambda state: state["whole"]["plugs"][str(room)]["state"] == "ready", 30 * patience, "a plug-in that works")
         # The sound card of a virtual computer stands still when the computer that it runs on is busy, and the studio
         # says so. One recording without such a gap is enough to know that the way through the system is right.
+        # It is a laptop, and somebody closes it while it records.
+        over_ssh(folder, f"echo {base64.b64encode(LID.encode()).decode()} | base64 -d > lid.py; " + as_root + "sh -c 'nohup python3 lid.py > lid.txt 2>&1 &'")
         for attempt in range(1, 4):
             known = len(person.whole()["notes"])
             person.record(0, 30)
@@ -175,10 +194,19 @@ def recording_studio(folder, computer, patience):
                 break
         else:
             computer.give_up("no recording is whole")
+        if "Lid closed" not in over_ssh(folder, as_root + "journalctl -b -q -o cat -u systemd-logind").stdout:
+            computer.give_up("nobody noticed the lid: " + over_ssh(folder, "cat lid.txt").stdout)
         person.do("record", **{"from": 0})
         # The place of the recording before is still there for a moment.
         person.until(lambda state: state["recording"] and state["now"].get("position", 0) < 5 * 48000, 30, "the beginning")
         person.until(lambda state: state["now"].get("position", 0) > 10 * 48000, 60, "the second recording")
+        # Ubuntu installs updates by itself, and starts services anew that use a library from them. The studios go on with the old one.
+        update = over_ssh(folder, as_root + "sh -c 'apt-get update; apt-get install -y -o DPkg::Lock::Timeout=300 --reinstall libasound2t64 libssl3t64'")
+        for service, library in (("geeknet-recording", "libasound"), ("geeknet-studio", "libssl")):
+            if not over_ssh(folder, as_root + f"grep '{library}.*(deleted)' /proc/$(systemctl show --value -p MainPID {service})/maps").stdout:
+                computer.give_up(f"an update started {service} anew: {update.stdout[-3000:]} {update.stderr[-1000:]}")
+        if not person.state()["recording"]:
+            computer.give_up("an update ended the recording")
         computer.tell("system_reset")
         computer.wait_for(RECORDING_PORT, 300 * patience)
         computer.wait_for(OTHER_PORT, 60 * patience)

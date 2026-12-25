@@ -82,7 +82,7 @@ class Client:
         self.secret = found.get("secret", self.secret)
         for later in (0, 30):       # a code works once, and the studio takes the next one half a minute early
             try:
-                self.recovery = self.post("code", {"ticket": found["ticket"], "code": one_time_code(self.secret, later)})["recovery"] or self.recovery
+                self.recovery = self.post("code", {"ticket": found["ticket"], "code": one_time_code(self.secret, later), "time": int(time.time())})["recovery"] or self.recovery
                 return self
             except Refused as error:
                 if error.code != "bad_code" or later:

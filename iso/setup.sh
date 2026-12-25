@@ -46,3 +46,17 @@ network:
       optional: true
 END
 chmod 600 /etc/netplan/80-geeknet-studio-wired.yaml
+
+# Ubuntu installs security updates by itself, soon after the computer was switched on, and then starts every service anew
+# that uses a library from them. A stream is not broken off for that. The studio uses them from its next start.
+mkdir -p /etc/needrestart/conf.d
+echo '$nrconf{override_rc}{qr(^geeknet-studio)} = 0;' > /etc/needrestart/conf.d/geeknet-studio.conf
+
+# A studio on a laptop works on with its lid closed, and no key of a keyboard sends it to sleep.
+mkdir -p /etc/systemd/logind.conf.d
+cat > /etc/systemd/logind.conf.d/80-geeknet-studio.conf <<'END'
+[Login]
+HandleLidSwitch=ignore
+HandleSuspendKey=ignore
+HandleHibernateKey=ignore
+END

@@ -87,7 +87,7 @@ async function openTaken(track, take, clip) {
     return { now, title: takenTitle(track, take), home: "song", taken: { track, take, begin, first, voices, now: false }, channel: 1, view: "first" };
   });
 }
-const takenTitle = (track, take) => `\u2068${trackOf(track).name}\u2069 · ${takeName(trackOf(track), take)}`;
+const takenTitle = (track, take) => `${inOrder(`\u2068${trackOf(track).name}\u2069`)} · ${takeName(trackOf(track), take)}`;
 /** Where the studio is asked about them. begin: they stay on the bars on which they were opened, also when the song has changed.
     before: the takes that this one was made of. The song may have gone a step back since then. */
 function takenAt({ track, take, clip, begin, before = [] }) {
@@ -354,7 +354,7 @@ function scoreBar() {
   return [button(t(heardPart ? "sample_stop" : score.taken ? "notes_listen" : "score_listen"), toggleScore, "", { symbol: heardPart ? "stop" : "play" }),
     !score.taken && h("label", { className: "toolbar" }, t("tempo"), h("input", { type: "number", className: "ltr bank", min: 20, max: 400, step: "any", value: Math.round(score.now.tempo * 100) / 100, onchange: (event) => setTempo(event.target.value) })),
     h("div", { className: "toolbar", role: "group", "aria-label": t("score_tool") }, tool("pen", "edit"), tool("choose", "choose")),
-    h("label", { className: "toolbar" }, t("score_grid"), choice(t("score_grid"), [...FINE.map(([name, steps]) => [steps, `\u2066${name}\u2069`]), [0, t("score_grid_none")]], scoreGrid, (steps) => { scoreGrid = Number(steps); showScore(); })),
+    h("label", { className: "toolbar" }, t("score_grid"), choice(t("score_grid"), [...FINE.map(([name, steps]) => [steps, leftward(name)]), [0, t("score_grid_none")]], scoreGrid, (steps) => { scoreGrid = Number(steps); showScore(); })),
     check(t("score_fold"), score.folded[kind], (on) => { score.folded = score.folded.map((old, index) => index === kind ? on : old); score.down = null; showScore(); }),
     h("span", { className: "space" }), h("div", { className: "toolbar" }, stepButtons(score, stepScore), zoom("zoomout", "zoom_out", () => zoomScore(1 / 2)), zoom("zoomin", "zoom_in", () => zoomScore(2)), button(t(score.taken ? "notes_whole" : "score_whole"), () => { score.view = null; drawScore(); }, "small"))];
 }

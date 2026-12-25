@@ -532,7 +532,7 @@ function drawVoice(context, voice, clip, { up, across, degrees, tall, height, wi
 function moveTuneLine() {
   const { canvas, line } = tunePanel;
   if (!canvas?.isConnected || !project()) return;
-  placeLine(line, canvas.clientWidth);
+  placeLine(line, canvas);
 }
 
 // ---------------------------------------------------------------- the hand

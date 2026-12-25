@@ -15,8 +15,8 @@ const copiesPlace = ({ kind, host, share: shared, folder, path }) => kind === "s
 
 /** On the dashboard: when it was last known that everything is there. Today it is the hour, and before that the day. */
 function copiesFact() {
-  const { fault, checked, lost } = whole.copies, [[day, hour], [today]] = [checked, Date.now() / 1000].map((time) => date(time).split(/[,،] /));
-  const words = day === today ? `\u2066${hour}` : `${day}\u2069`;
+  const { fault, checked, lost } = whole.copies, [[day, hour], [today]] = [checked, Date.now() / 1000].map((time) => dayAndHour(time).split(/[,،] /));
+  const words = leftward(day === today ? hour : day);
   return h("span", { className: `lamp ${fault || lost || !checked ? "wait" : "good"}` }, fault ? t("copies_failed") : checked ? words : t("copies_never"));
 }
 

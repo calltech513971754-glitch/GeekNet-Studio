@@ -73,7 +73,7 @@ FAULTS = """() => {
   // A number stands behind its word, wherever the names around them begin, and the ending of a file behind its name.
   for (const place of places) {
     const texts = document.createTreeWalker(place, NodeFilter.SHOW_TEXT);
-    while (texts.nextNode()) for (const match of texts.currentNode.data.matchAll(/([A-Za-z]{2,}|[א-ת\\u0600-\\u06ff]{2,}) \\u2068?\\d|[^\\s.]\\.(wav|flac|mp3|mid|zip)\\b/g)) {
+    while (texts.nextNode()) for (const match of texts.currentNode.data.matchAll(/([A-Za-z]{2,}|[א-ת\\u0600-\\u06ff]{2,}) [\\u2068\\u200e\\u200f\\u202a]*\\d|[^\\s.]\\.(wav|flac|mp3|mid|zip)\\b/g)) {
       const [first, last] = [match.index, match.index + match[0].length - 1].map((at) => box(texts.currentNode, at));
       if (first.width && last.width && Math.abs(first.top - last.top) < 4 && (last.left < first.left) !== /^[א-ת\\u0600-\\u06ff]{2}/.test(match[0])) found.push(`turned round: ${match[0]}`);
     }
@@ -103,12 +103,12 @@ WATCH = """(levels) => {
   window.faults = [];
   const ask = fetch;
   window.fetch = async (where, ...more) => {
-    if (where === "/api/levels") return Response.json(levels);
+    if (where === "/api/levels") return new Response(JSON.stringify(levels));
     const answer = await ask(where, ...more);
     if (!window.midi || !where.startsWith("/api/state")) return answer;
     const state = await answer.json();
     if (state.whole) state.whole.midi = window.midi;
-    return Response.json(state);
+    return new Response(JSON.stringify(state));
   };
   addEventListener("error", (event) => window.faults.push(`${event.message}, ${event.filename}:${event.lineno}`));
   addEventListener("unhandledrejection", (event) => window.faults.push(String(event.reason?.stack ?? event.reason)));

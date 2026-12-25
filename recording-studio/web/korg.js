@@ -107,7 +107,11 @@ function korgSets() {
 /** What a folder of a set holds, in the words of the instrument. */
 const FOLDERS = ["STYLE", "SOUND", "PERFORM", "PAD", "SONGBOOK", "GLOBAL", "PCM", "SONG", "KEYBOARDSET", "MULTISMP", "SAMPLES"];
 function filesTable(files, more) {
-  const groups = Map.groupBy ? Map.groupBy(files, (file) => file.path.includes("/") ? file.path.split("/")[0].toUpperCase() : "") : files.reduce((all, file) => all.set(file.path.split("/")[0].toUpperCase(), [...(all.get(file.path.split("/")[0].toUpperCase()) ?? []), file]), new Map());
+  const groups = new Map();
+  for (const file of files) {
+    const folder = file.path.includes("/") ? file.path.split("/")[0].toUpperCase() : "";
+    groups.set(folder, [...(groups.get(folder) ?? []), file]);
+  }
   return h("table", { className: "data" }, h("tbody", {}, [...groups].flatMap(([folder, list]) => [h("tr", {}, h("th", { scope: "rowgroup", colSpan: more ? 3 : 2 }, FOLDERS.includes(folder) ? t(`folder_${folder}`) : "", " ", ltr(folder))),
     ...list.map((file) => h("tr", {}, h("td", {}, ltr(file.path.split("/").slice(1).join("/") || file.path), factoryBank(file.path) && h("span", { className: "muted" }, ` · ${t("factory")}`)), h("td", { className: "size" }, size(file.size)), more && h("td", {}, more(file))))])));
 }

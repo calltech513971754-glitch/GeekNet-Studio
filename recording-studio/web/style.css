@@ -63,8 +63,6 @@
 }
 
 * { box-sizing: border-box; }
-
-* { box-sizing: border-box; }
 /* Everything that has a size to read or to touch is in rem, so that the size of the text can be chosen. */
 /* Whoever goes on with the Tab key sees where they are, and not the bar below it. */
 html { scroll-padding-block: 5rem 9rem; -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; font: calc(14px * var(--size, 1))/1.5 Heebo, "Segoe UI", Roboto, "Noto Sans Arabic", "Noto Sans", "DejaVu Sans", sans-serif; }
@@ -611,3 +609,19 @@ kbd { display: inline-block; min-width: 1.8em; padding: 0 6px; border: 1px solid
 @media (max-height: 599px) { .desk { max-height: none; overflow: visible; } .desk:has(.mixer) { height: 24rem; } }
 @media (max-height: 599px) and (min-width: 761px) { .desk:has(.tune) { height: 24rem; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* A browser that keeps no room for the bar that scrolls the tracks, as Safari before 18.2, shows none, or the tracks would be narrower than the ruler. */
+@supports not (scrollbar-gutter: stable) { .song .lanes::-webkit-scrollbar { display: none; } }
+/* Safari before 16.2, the last one of an iPad from 2014, and the last Chrome for Windows 7 cannot mix colours. */
+@supports not (color: color-mix(in srgb, red, red)) {
+  :root { --hairline: rgb(128 128 128 / .3); --border: rgb(128 128 128 / .5); --hover: rgb(128 128 128 / .18); --selected: rgb(128 128 128 / .3); --control: rgb(128 128 128 / .1);
+    --muted: var(--text2); --program-ink: var(--red); --preview-ink: var(--ok); }
+  [data-theme=geeknet] { --button: #7746cc; }
+  [data-theme=light] { --button: #12823b; }
+  button.main:hover:not(:disabled), button[aria-pressed=true]:hover:not(:disabled), a.button.main:hover { background: var(--accent); }
+  button.danger { border-color: var(--red); }
+  input[type=checkbox] { border: 1.5px solid var(--text2); }
+  .notice, .notice.bad { background: var(--selected); }
+  .lane-head.chosen, .score-track.chosen, .pad.down, .pad.down:hover:not(:disabled) { background: var(--wa-active); }
+  .keyboard .down, .keyboard .black.down, .keyboard .down.chord-key { background: var(--line); }
+}

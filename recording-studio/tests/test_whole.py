@@ -1117,6 +1117,43 @@ class Doors(unittest.TestCase):
         finally:
             studio.end()
 
+    def test_a_studio_whose_clock_is_wrong(self):
+        """Without the internet nobody sets the clock of the studio's computer, and one that had Windows before is hours off."""
+        for hours in (2, -3):       # how far the right time is ahead of it
+            studio, begins = Studio(18513), time.time() // 30 * 30 + 15
+            try:
+                client = Client(studio.client.address)
+
+                def phone(hours, step=0):
+                    return one_time_code(client.secret, begins + hours * 3600 + step * 30 - time.time())
+
+                def signs_in(code, says=None):
+                    """says: how many hours the clock of the browser is ahead of the studio's."""
+                    found = client.post("login", {"name": "admin", "password": PASSWORD})
+                    client.secret = found.get("secret", client.secret)
+                    return client.post("code", {"ticket": found["ticket"], "code": code or phone(hours), **({} if says is None else {"time": int(time.time() + says * 3600)})})["recovery"]
+
+                def is_refused(code, says=None):
+                    with self.assertRaises(Refused) as refused:
+                        signs_in(code, says)
+                    self.assertEqual(refused.exception.code, "bad_code")
+
+                client.post("setup", {"code": studio.code, "name": "admin", "password": PASSWORD})
+                is_refused(None)        # nobody said what time it is
+                recovery = signs_in(None, hours)
+                self.assertEqual(len(recovery), 8)
+                self.assertEqual(signs_in(phone(hours, 1)), [])     # from now on the studio knows the difference
+                studio.stop()
+                studio.start()
+                is_refused(phone(hours, 1))     # a code works once
+                is_refused(phone(hours + 5), hours + 5)     # and nobody chooses the time to make another one fit
+                signs_in(recovery[0], hours + 1)        # somebody set the clock, so only a recovery code helps, and tells the difference
+                self.assertEqual(signs_in(phone(hours + 1)), [])
+                if hours < 0:
+                    self.assertEqual(signs_in(phone(0)), [])        # the internet is there and the clock is right
+            finally:
+                studio.end()
+
     def test_guessing_passwords_users_and_sessions(self):
         studio = Studio(18513)
         try:

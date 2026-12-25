@@ -1827,7 +1827,7 @@ impl Studio {
             self.unsaved = false;
         }
         if let Some(current) = &mut self.current && current.dirty && current.save().is_err() {
-            let told = self.notes.back().is_some_and(|note| note["code"] == "disk" && now() - note["time"].as_u64().unwrap_or(0) < 60);
+            let told = self.notes.back().is_some_and(|note| note["code"] == "disk" && now().abs_diff(note["time"].as_u64().unwrap_or(0)) < 60);
             if !told {
                 self.note("disk", Value::Null);
             }

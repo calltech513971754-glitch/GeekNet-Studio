@@ -21,6 +21,8 @@ let live = null;            // the open connection
 let settingsSection = "card";
 let settingsData = {};      // users and activities, read when their section opens
 
+CanvasRenderingContext2D.prototype.roundRect ??= CanvasRenderingContext2D.prototype.rect;       // Safari before 16 has no round corners
+
 const project = () => whole?.current?.project;
 const ROLES = ["preview", "musician", "engineer", "admin"];
 // The server decides what each role may do; the page only leaves out what would be refused.
@@ -29,7 +31,7 @@ const is = (needed) => ROLES.indexOf(me?.role) >= ROLES.indexOf(needed);
 function t(key, value) {
   const words = WORDS[key]?.[Object.keys(LANGUAGES).indexOf(language)] ?? key;
   // Isolated, so an English name does not disturb a Hebrew sentence.
-  return value === undefined ? words : words.replace("{}", `\u2068${value}\u2069`);
+  return inOrder(value === undefined ? words : words.replace("{}", () => `\u2068${value}\u2069`));
 }
 const problem = (code) => WORDS[`error_${code}`] ? t(`error_${code}`) : t("error_unknown", code);
 
@@ -71,8 +73,21 @@ const barChoices = (beats) => options([...new Set([2, 3, 4, 5, 6, 7, 8, 9, 10, 1
 const choice = (label, list, selected, onchange, more = {}) =>
   h("select", { "aria-label": label, onchange: (event) => onchange(event.target.value), ...more }, options(list, selected));
 const ltr = (text) => h("bdi", { className: "ltr" }, text);
+/** An old Safari does not know the marks that keep "90 Hz" together between Hebrew words. It knows the kind that was before them. */
+const knowsMarks = (() => {
+  const line = h("p", { dir: "rtl" }, "\u20661 a\u2069"), range = document.createRange();
+  document.body.append(line);
+  const [first, last] = [1, 3].map((at) => { range.setStart(line.firstChild, at); range.setEnd(line.firstChild, at + 1); return range.getBoundingClientRect().left; });
+  line.remove();
+  return first <= last;
+})();
+const inOrder = (words) => knowsMarks ? words : words.replace(/[\u2066\u2068]([^\u2066-\u2069]*)\u2069/g, (_, inside) => {
+  const around = language === "en" ? "\u200e" : "\u200f";
+  return `${around}${/^[^A-Za-z]*[\u0590-\u08ff]/.test(inside) ? "\u202b" : "\u202a"}${inside}\u202c${around}`;
+});
+const leftward = (words) => inOrder(`\u2066${words}\u2069`);
 /** "2 / 5" in every language. Between Hebrew and Arabic words it would turn into "5 / 2". */
-const outOf = (done, all) => `\u2066${done} / ${all}\u2069`;
+const outOf = (done, all) => leftward(`${done} / ${all}`);
 /** A file's name in parts, or its ending would stand before a Hebrew name, and the time before the day. */
 const fileParts = (file) => {
   const [, name, made, kind] = /^(.*?)(?: - (\d{4}-\d\d-\d\d \d\d\.\d\d(?:\.\d\d)?))?\.(\w{2,9})$/.exec(file) ?? [file, file];
@@ -111,11 +126,15 @@ async function copied(text) {
   try { return document.execCommand("copy"); } catch { return false; } finally { box.remove(); }
 }
 
+/** How many seconds the clock of the studio's computer is ahead of this one's. Without the internet nobody sets it. */
+let apart = 0;
+
 async function ask(path, body, signal) {
   let response, data;
   try {
     response = await fetch(`/api/${path}`, body === undefined ? { signal }
       : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
+    apart = Math.round((Date.parse(response.headers.get("Date")) - Date.now()) / 1000) || 0;
     data = await response.json();
   } catch {
     throw new Error(t("connection_lost"));
@@ -165,7 +184,8 @@ const pad = (number, digits = 2) => String(Math.floor(number)).padStart(digits, 
 const duration = (seconds) => `${seconds >= 3600 ? `${Math.floor(seconds / 3600)}:` : ""}${pad(seconds / 60 % 60)}:${pad(seconds % 60)}`;
 const LOCALES = { he: "he-IL", ar: "ar-u-nu-latn", en: "en-GB" };
 /** From left to right in every language, or the day and the hour change places. */
-const date = (time) => `\u2066${new Date(time * 1000).toLocaleString(LOCALES[language], { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).replace(/\u200f/g, "")}\u2069`;
+const dayAndHour = (time) => new Date(time * 1000).toLocaleString(LOCALES[language], { day: "numeric", month: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).replace(/\u200f/g, "");
+const date = (time) => leftward(dayAndHour(time));
 function size(bytes) {
   const steps = ["B", "KB", "MB", "GB", "TB"];
   let step = 0;
@@ -308,10 +328,15 @@ function codeStep(found) {
   const enrolling = found.step === "enroll";
   step(t(enrolling ? "enroll" : "sign_in"), [
     enrolling && [h("p", {}, t("enroll_help")), qrPicture(found.address),
+      // A phone cannot scan its own screen.
+      matchMedia("(pointer: coarse)").matches && h("p", {}, h("a", { href: found.address, className: "button" }, t("enroll_here"))),
       h("p", { className: "muted" }, t("enroll_manual"), h("br"), ltr(found.secret.match(/.{1,4}/g).join(" ")))],
     field(t("code"), h("input", { name: "code", className: "ltr", autocomplete: "one-time-code", inputMode: enrolling ? "numeric" : "text", required: true, maxLength: 20 }), enrolling ? null : t("code_help")),
   ], t("enter"), async (data) => {
-    const { recovery } = await ask("code", { ticket: found.ticket, code: data.get("code").trim() });
+    const { recovery } = await ask("code", { ticket: found.ticket, code: data.get("code").trim(), time: Math.floor(Date.now() / 1000) }).catch((error) => {
+      if (error.code === "bad_code" && !enrolling && Math.abs(apart) > 60) error.message += ` ${t("code_clock", date(Date.now() / 1000 + apart))}`;
+      throw error;
+    });
     if (!recovery.length) return begin();
     step(t("recovery"), [h("p", {}, t("recovery_help")), h("ul", { className: "codes ltr" }, recovery.map((code) => h("li", {}, code))),
       h("div", { className: "actions" }, button(t("recovery_copy"), async () => toast(t(await copied(recovery.join("\n")) ? "recovery_copied" : "recovery_select")), "", { symbol: "copy" }))], t("recovery_done"), begin);
@@ -332,7 +357,7 @@ async function begin() {
   }
   const wanted = location.hash.slice(1);
   page = wanted in PAGES || wanted === "mixer" ? wanted : whole.current ? "song" : "projects";
-  dismissed = Math.max(0, ...whole.notes.filter((note) => Date.now() / 1000 - note.time > 600).map((note) => note.number));
+  dismissed = Math.max(0, ...whole.notes.filter((note) => Date.now() / 1000 + apart - note.time > 600).map((note) => note.number));
   draw();
   listen();
 }
@@ -355,7 +380,9 @@ async function load() {
  *  studio speaks in an answer that never ends, and what the page says goes in requests, one after the other. */
 function connect(straight, heard, opened, closed) {
   if (straight) {
-    const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/live`);
+    let socket;
+    // An old Safari does not take this line for one to the studio itself, and refuses it at once.
+    try { socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/live`); } catch { setTimeout(closed); return { say() {}, close() {} }; }
     socket.onmessage = (event) => heard(JSON.parse(event.data));
     socket.onopen = opened;
     socket.onclose = closed;
@@ -667,7 +694,7 @@ function askProject() {
     field(t("project_name"), h("input", { name: "name", required: true, maxLength: 100 })),
     field(t("project_client"), h("input", { name: "client", maxLength: 100 })), albumField(chosenAlbum()),
     h("div", { className: "columns" },
-      field(t("rate"), h("select", { name: "rate" }, options((rates.length ? rates : [48000]).map((rate) => [rate, `\u2066${rate / 1000} kHz · 24 bit\u2069`]), 48000))),
+      field(t("rate"), h("select", { name: "rate" }, options((rates.length ? rates : [48000]).map((rate) => [rate, leftward(`${rate / 1000} kHz · 24 bit`)]), 48000))),
       field(t("tempo"), h("input", { name: "tempo", type: "number", className: "ltr", min: 30, max: 300, step: "any", value: 100, required: true })),
       field(t("beats"), h("select", { name: "beats" }, barChoices(4)))),
   ], t("project_create"), async (data) => {
@@ -736,7 +763,7 @@ function cardSettings() {
         h("div", { className: "columns" },
           field(t("card_input"), choice(t("card_input"), [["", t("card_none")], ...whole.cards.filter((card) => card.inputs).map((card) => [card.id, `${card.name} (${card.inputs})`])], wanted.input ?? "", (value) => set({ input: value || null }), locked)),
           field(t("card_output"), choice(t("card_output"), [...(wanted.output ? [] : [["", t("card_none")]]), ...whole.cards.filter((card) => card.outputs).map((card) => [card.id, `${card.name} (${card.outputs})`])], wanted.output ?? "", (value) => set({ output: value }), locked)),
-          field(t("card_buffer"), choice(t("card_buffer"), buffers.map((frames) => [frames, `\u2066${frames} · ${(frames * 1000 / rate).toFixed(1)} ms\u2069`]), wanted.buffer, (value) => set({ buffer: Number(value) }), locked), t("card_buffer_help"))),
+          field(t("card_buffer"), choice(t("card_buffer"), buffers.map((frames) => [frames, leftward(`${frames} · ${(frames * 1000 / rate).toFixed(1)} ms`)]), wanted.buffer, (value) => set({ buffer: Number(value) }), locked), t("card_buffer_help"))),
         h("p", {}, h("span", { className: `lamp ${whole.card ? "good" : "wait"}` }, whole.card ? t("card_works", `${whole.card.rate / 1000} kHz`) : t("state_no_card"))),
         chosen.length > 0 && h("p", { className: "muted" }, t("card_rates"), " ", ltr([44100, 48000, 96000].filter((one) => chosen.every((card) => card.rates.includes(one))).map((one) => `${one / 1000} kHz`).join(" · ") || "—")),
         wanted.input && wanted.output && clockOf(wanted.input) !== clockOf(wanted.output) && h("p", {}, t("card_two")),

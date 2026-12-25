@@ -314,12 +314,13 @@ async fn login(State(app): State<Arc<App>>, from: Where, body: Bytes) -> Reply {
 struct Code {
     ticket: String,
     code: String,
+    time: Option<u64>,
 }
 
 async fn code(State(app): State<Arc<App>>, Extension(way): Extension<Way>, from: Where, body: Bytes) -> Reply {
     let (asked, from) = (read::<Code>(&body)?, address(&from));
     let (token, recovery) = work(move || {
-        let (name, token, recovery) = app.users.code_step(&from, &asked.ticket, &asked.code)?;
+        let (name, token, recovery) = app.users.code_step(&from, &asked.ticket, &asked.code, asked.time)?;
         app.activity.add(&name, &from, "signed_in", Value::Null);
         Ok((token, recovery))
     })

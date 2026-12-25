@@ -327,10 +327,14 @@ function drawClip(context, lane, source, clip, height, width) {
 const handles = (clip, from, wide) => [from + Math.max(8, inSeconds(clip.fade_in) * view.scale), from + wide - Math.max(8, inSeconds(clip.fade_out) * view.scale)];
 
 /** Where the song is. The line never stands out over the edge, or what is under it could be moved sideways. */
-function placeLine(line, width) {
-  const x = (inSeconds(position()) - view.from) * view.scale;
+function placeLine(line, canvas) {
+  const x = (inSeconds(position()) - view.from) * view.scale, width = canvas.clientWidth, left = Math.min(Math.max(x - 1, 0), width - 2);
   line.hidden = x < 0 || x > width;
-  line.style.left = `${Math.min(Math.max(x - 1, 0), width - 2)}px`;
+  line.style.left = `${left}px`;
+  if (line.hidden) return;
+  // Chrome 109 counts from the wrong side of the bar that scrolls, when a page runs from right to left.
+  const off = canvas.getBoundingClientRect().left + left - line.getBoundingClientRect().left;
+  if (Math.abs(off) > 1) line.style.marginLeft = `${(parseFloat(line.style.marginLeft) || 0) + off}px`;
 }
 
 function movePlayhead() {
@@ -349,7 +353,7 @@ function movePlayhead() {
     }
   }
   if (!now.recording && rolled) { rolled = null; requestAnimationFrame(drawSong); }
-  placeLine(songArea.line, width);
+  placeLine(songArea.line, songArea.ruler);
   songArea.line.style.height = `${songArea.lanes.scrollHeight}px`;
   moveTuneLine();
 }
@@ -723,7 +727,7 @@ async function exportDialog() {
     is("engineer") && form([h("div", { className: "columns" },
       field(t("export_what"), h("select", { name: "what" }, options([["mix", t("export_mix")], ["stems", t("export_stems")]], "mix"))),
       field(t("export_format"), h("select", { name: "format" }, options([["wav", "WAV · 24 bit"], ["flac", "FLAC · 24 bit"], ["mp3", "MP3 · 320 kbps"]], "wav"))),
-      field(t("export_level"), h("select", { name: "peak" }, options([["", t("export_as_is")], ...["-1", "-0.3", "-3"].map((peak) => [peak, `\u2066${peak.replace("-", "−")} dB\u2069`])], "")))),
+      field(t("export_level"), h("select", { name: "peak" }, options([["", t("export_as_is")], ...["-1", "-0.3", "-3"].map((peak) => [peak, leftward(`${peak.replace("-", "−")} dB`)])], "")))),
       h("p", { className: "muted" }, t("export_help"))], t("export_start"), async (data) => { await bringTunes(); await ask("do", { do: "export", stems: data.get("what") === "stems", format: data.get("format"), peak: data.get("peak") ? Number(data.get("peak")) : null }); await load(); progress(); }),
     state, h("h3", {}, t("export_files")), list], [], "wide");
   const read = async () => {
