@@ -26,9 +26,9 @@ assert STUB in page and DRIVE in page
 (web / "look.html").write_text(page)
 server = subprocess.Popen([sys.executable, "-m", "http.server", "8123", "-d", str(web), "-b", "127.0.0.1"], stderr=subprocess.DEVNULL)
 try:
-    for name, query, size in (("he", "l=he&t=dark", "1280,1000"), ("en-light", "l=en&t=light", "1280,1000"), ("ar-phone", "l=ar&t=dark", "500,1100"), ("joined", "l=en&t=dark&send=1", "900,760")):
+    for name, query, size in (("he", "l=he&t=dark", "1280,1000"), ("en-light", "l=en&t=light", "1280,1000"), ("ar-phone", "l=ar&t=dark", "500,1100"), ("joined", "l=en&t=dark&send=1", "900,900")):
         out = f"/tmp/{name}.png"
-        subprocess.run(["google-chrome", "--headless=new", "--no-sandbox", "--hide-scrollbars", f"--window-size={size}", "--virtual-time-budget=8000", f"--screenshot={out}", f"http://127.0.0.1:8123/look.html?{query}"], check=False, stderr=subprocess.DEVNULL, timeout=60)
+        subprocess.run(["google-chrome", "--headless=new", "--no-sandbox", "--hide-scrollbars", f"--window-size={size}", "--virtual-time-budget=20000", f"--screenshot={out}", f"http://127.0.0.1:8123/look.html?{query}"], check=False, stderr=subprocess.DEVNULL, timeout=60)
         subprocess.run(["convert", out, "-resize", "900x900", "-quality", "70", out[:-3] + "jpg"], check=False)
         data = pathlib.Path(out[:-3] + "jpg")
         print(f"PICTURE {name}", base64.b64encode((data if data.exists() else pathlib.Path(out)).read_bytes()).decode(), flush=True)
