@@ -1,0 +1,63 @@
+# Only for the owner's own test: one installation disc with GeekNet Studio 0.15.0 (pull request 4) and the recording
+# studio. It stays with this run, for people who are signed in to GitHub, and is not released.
+name: Test disc with both studios
+on:
+  push:
+    branches: [claude/test-disc-both]
+    paths: [".github/workflows/test-disc-both.yml"]
+
+permissions:
+  contents: read
+
+env:
+  STUDIO: d71089bb3de5e9c0a99c93caaf5bea2da23b096a      # GeekNet Studio 0.15.0
+  RECORDING_RUN: 51775860904      # where the recording studio 0.5.0 of 7ee7563 was built and tested
+
+jobs:
+  disc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.STUDIO }}
+          path: live
+          persist-credentials: false
+      - name: The recording studio that was tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$RECORDING_RUN" -R "$GITHUB_REPOSITORY" -n linux -D more/geeknet-recording
+          chmod +x more/geeknet-recording/geeknet-recording
+          cp -r recording-studio/install.sh recording-studio/system more/geeknet-recording/
+          sha256sum more/geeknet-recording/geeknet-recording; grep VERSION live/studio/__init__.py
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso squashfs-tools dpkg-dev qemu-system-x86 qemu-utils ovmf python3-pil
+      - name: Build
+        run: |
+          sudo STUDIO="$PWD/live" MORE="$PWD/more" iso/build.sh "$PWD/geeknet-all-0.15.0.iso" /mnt/disc
+          sudo chown "$USER" geeknet-all-0.15.0.iso /mnt/disc
+          sha256sum geeknet-all-0.15.0.iso; stat -c '%s bytes' geeknet-all-0.15.0.iso
+      - name: Keep the test studios away from the makers' servers
+        run: grep -oh "https://[a-z0-9.-]*workers\.dev" live/studio/*.py | sort -u | sed "s,https://,0.0.0.0 ," | sudo tee -a /etc/hosts
+      - name: Install from it on two empty computers, a new one and an old one
+        run: |
+          sudo chmod 666 /dev/kvm
+          python3 -u iso/try.py geeknet-all-0.15.0.iso /mnt/disc/try --recording > uefi.txt 2>&1 & new=$!
+          python3 -u iso/try.py geeknet-all-0.15.0.iso /mnt/disc/try-bios --recording --bios > bios.txt 2>&1 & old=$!
+          failed=0
+          wait $new || failed=1
+          wait $old || failed=1
+          grep -v "a PNG in base64" uefi.txt bios.txt
+          exit $failed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: geeknet-all-0.15.0.iso
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
