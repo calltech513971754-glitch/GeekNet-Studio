@@ -18,7 +18,8 @@ const files = [new File([await shot("#285", 1600, 900)], "a.png", { type: "image
 const f = document.querySelector("input[type=file]"), d = new DataTransfer(); files.forEach((x) => d.items.add(x)); f.files = d.files; f.dispatchEvent(new Event("change"));
 await new Promise((r) => setTimeout(r, 600));
 if (q.get("send")) { const w = document.querySelector("textarea"); w.value = "x y z"; w.dispatchEvent(new Event("input")); document.querySelector("form.fault").requestSubmit(); await new Promise((r) => setTimeout(r, 1500));
-  document.body.replaceChildren(h("img", { src: "data:image/jpeg;base64," + sent.shot, style: "height:680px" }), h("p", {}, sent.text + " / " + sent.shot.length)); }
+  try { const i = new Image(); i.src = "data:image/jpeg;base64," + window.sent.shot; await i.decode(); i.style.height = "680px"; const p = document.createElement("p"); p.textContent = `${window.sent.text} / ${window.sent.shot.length} / ${i.naturalWidth}x${i.naturalHeight}`; document.documentElement.innerHTML = "<body style='background:#777'></body>"; document.body.append(p, i); }
+  catch (e) { document.title = String(e); document.querySelector("h1").textContent = `${e} ${JSON.stringify(window.sent).slice(0, 300)}`; } }
 })();
 </script>'''
 page = html.replace("<head>", "<head>" + STUB, 1).replace("</body>", DRIVE + "</body>", 1)
