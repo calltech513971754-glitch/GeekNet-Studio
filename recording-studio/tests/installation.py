@@ -167,6 +167,10 @@ def main():
     wait(lambda: health().get("version") == newer, "the version before")
     assert DATA.joinpath("projects", song, "project.json").exists()
 
+    # The command without a word says what it can do, instead of starting a second studio for whoever typed it.
+    said = subprocess.run(["geeknet-recording"], capture_output=True, text=True, check=True, timeout=30).stdout
+    assert "geeknet-recording port NUMBER" in said and " run " not in said, said
+
     # It falls, and systemd starts it again.
     run("systemctl", "kill", "-s", "KILL", "geeknet-recording")
     wait(lambda: health().get("ok"), "the studio after it fell")

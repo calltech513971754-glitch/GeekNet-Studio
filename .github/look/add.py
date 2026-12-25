@@ -41,17 +41,18 @@ says(root + "true; free -h; df -h /; " + root + "cat /dev/vcs1 | fold -w 80 | gr
 says(f"curl -fsSLO {FILE} && tar -xzf geeknet-recording-linux.tar.gz && ls -la geeknet-recording")
 # The way of installing is the one of this branch.
 import base64  # noqa: E402
-now = base64.b64encode((Path(__file__).resolve().parents[2] / "recording-studio" / "install.sh").read_bytes()).decode()
-trial.over_ssh(after, f"echo {now} | base64 -d > geeknet-recording/install.sh")
+for name in ("install.sh", "system/geeknet-recording"):
+    now = base64.b64encode((Path(__file__).resolve().parents[2] / "recording-studio" / name).read_bytes()).decode()
+    trial.over_ssh(after, f"echo {now} | base64 -d > geeknet-recording/{name}")
 says("sha256sum geeknet-recording/install.sh; grep -c NEEDRESTART_SUSPEND geeknet-recording/install.sh")
 done = says(f"(echo '{trial.PASSWORD}'; sleep 1; echo y) > answers; sudo -S -p '' sh geeknet-recording/install.sh < answers")
 if done.returncode:
     computer.give_up("the recording studio did not come onto it")
 computer.wait_for(trial.RECORDING_PORT, 60)
-says("grep -hE '^(Commandline|Upgrade):' /var/log/apt/history.log | tail -4; " + root + "needrestart -b -r l")
+says("grep -ahE '^(Commandline|Upgrade):' /var/log/apt/history.log | tail -4; " + root + "needrestart -b -r l")
 if says(started).stdout != first:
     computer.give_up("the live studio was started anew")
-says("systemctl is-active geeknet-studio geeknet-recording; geeknet-recording 2>&1 | head -20; ls -l /etc/issue.d; cat /run/geeknet-recording/console.issue /run/geeknet-studio/console.issue")
+says("systemctl is-active geeknet-studio geeknet-recording; timeout 20 geeknet-recording 2>&1 | head -20; geeknet-recording version; ls -l /etc/issue.d; cat /run/geeknet-recording/console.issue /run/geeknet-studio/console.issue")
 says("systemctl --failed --no-legend --plain")
 computer.show("before-the-restart")
 computer.tell("system_reset")

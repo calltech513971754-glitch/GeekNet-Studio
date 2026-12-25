@@ -3,9 +3,14 @@
 # would let a hijacked service redirect the write to any file.
 set -eu
 program=/opt/geeknet-recording/current/geeknet-recording
-case "${1:-help}" in
+case "${1:-}" in
     user | remove-user | network | port) ;;
-    *) exec "$program" "$@" ;;
+    version | --version) exec "$program" version ;;
+    *)
+        # What it can do here. The studio runs as a service: started by hand, it would be a second one with songs of its own.
+        "$program" help | sed '/ run /d; /^$/,$d'
+        exit
+        ;;
 esac
 if [ "$(id -u)" -ne 0 ]; then
     echo "sudo geeknet-recording $*" >&2
