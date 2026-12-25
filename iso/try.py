@@ -40,10 +40,11 @@ class Computer:
         self.monitor = folder / "monitor"
         self.monitor.unlink(missing_ok=True)
         fast = os.access("/dev/kvm", os.W_OK)
-        firmware = [] if bios else [
-            "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd", "-drive", f"if=pflash,format=raw,file={folder}/vars.fd"]
+        # A new computer comes with Secure Boot on, and with the keys of Microsoft in it.
+        firmware = [] if bios else ["-global", "driver=cfi.pflash01,property=secure,value=on",
+            "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd", "-drive", f"if=pflash,format=raw,file={folder}/vars.fd"]
         self.process = subprocess.Popen([
-            "qemu-system-x86_64", "-machine", "q35", "-accel", "kvm" if fast else "tcg,thread=multi", "-cpu", "host" if fast else "max",
+            "qemu-system-x86_64", "-machine", "q35" if bios else "q35,smm=on", "-accel", "kvm" if fast else "tcg,thread=multi", "-cpu", "host" if fast else "max",
             "-smp", "4", "-m", "4096", "-display", "none", "-vga", "std", *firmware,
             "-qmp", f"unix:{self.monitor},server,nowait", "-serial", f"file:{folder}/serial.txt",
             "-drive", f"file={folder}/disk.qcow2,if=virtio,cache=unsafe", *arguments])
@@ -198,7 +199,7 @@ def main():
     folder.mkdir(parents=True)
     folder = folder.resolve()
     subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", str(folder / "disk.qcow2"), "40G"], check=True)
-    shutil.copyfile("/usr/share/OVMF/OVMF_VARS_4M.fd", folder / "vars.fd")
+    shutil.copyfile("/usr/share/OVMF/OVMF_VARS_4M.ms.fd", folder / "vars.fd")
     disc_with_answers(folder)
     patience = 1 if os.access("/dev/kvm", os.W_OK) else 8
 
@@ -254,6 +255,8 @@ def main():
                               "loginctl show-user studio > /dev/null && echo login; systemctl is-active geeknet-studio systemd-logind fail2ban").stdout.split()
     if checks != ["log", "ok", "login", *["active"] * 3]:
         computer.give_up(f"what the person can reach is not right: {checks}")
+    if not bios and "enabled" not in over_ssh(folder, "mokutil --sb-state").stdout:
+        computer.give_up("the computer did not start with Secure Boot")
     computer.show("repair-screen")
     if "--recording" in sys.argv:
         computer.press("ret")

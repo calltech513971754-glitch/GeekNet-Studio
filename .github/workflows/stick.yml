@@ -1,5 +1,5 @@
 # Only for a while: the disc of version 0.6.2 as a USB stick, which is how people bring it to a computer. This time as Rufus
-# writes it unless it is told otherwise: a stick of its own making, with the files of the disc on it.
+# writes it unless it is told otherwise: a stick of its own making, with the files of the disc on it. And with Secure Boot on.
 name: Stick
 on:
   push:
@@ -11,6 +11,10 @@ permissions:
 
 jobs:
   stick:
+    strategy:
+      fail-fast: false
+      matrix:
+        written: [whole, files]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -25,7 +29,11 @@ jobs:
           echo "19af8a5320ba7ee28f7b082e0472d3b2e0c6cd43567c454ac3e972380a670562  geeknet-all.iso" | sha256sum -c
       - name: Keep the test studios away from the makers' servers
         run: grep -oh "https://[a-z0-9.-]*workers\.dev" studio/*.py | sort -u | sed "s,https://,0.0.0.0 ," | sudo tee -a /etc/hosts
+      - name: A stick that is the disc, byte for byte
+        if: matrix.written == 'whole'
+        run: mv geeknet-all.iso /mnt/disc/stick.img
       - name: A stick with its files
+        if: matrix.written == 'files'
         run: |
           truncate -s 4G /mnt/disc/stick.img
           printf 'label: dos\n2048,,c,*\n' | sfdisk -q /mnt/disc/stick.img
