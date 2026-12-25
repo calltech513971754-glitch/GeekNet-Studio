@@ -4,9 +4,9 @@ web = pathlib.Path("studio/web"); html = (web / "index.html").read_text()
 STUB = '''<script>
 const q = new URLSearchParams(location.search.slice(1) || location.hash.slice(1));
 localStorage.setItem("language", q.get("l")); localStorage.setItem("theme", q.get("t")); localStorage.setItem("seen_version", "0.15.0");
-window.sent = null;
+window.sent = null; const real = window.fetch.bind(window);
 window.fetch = async (u, o) => { if (u === "/api/setup") return { json: async () => ({ needed: false }) };
-  if (u.startsWith("/api/stream")) return new Promise(() => {}); window.sent = JSON.parse(o.body); return { ok: true, status: 200, json: async () => ({ number: 7 }) }; };
+  if (u.startsWith("/api/stream")) return new Promise(() => {}); window.sent = JSON.parse(o.body); await real("/save", { method: "POST", body: o.body }); return { ok: true, status: 200, json: async () => ({ number: 7 }) }; };
 </script>'''
 DRIVE = '''<script>
 (async () => { await new Promise((r) => setTimeout(r, 200));
@@ -25,7 +25,19 @@ if (q.get("send")) { const w = document.querySelector("textarea"); w.value = "x 
 page = html.replace("<head>", "<head>" + STUB, 1).replace("</body>", DRIVE + "</body>", 1)
 assert STUB in page and DRIVE in page
 (web / "look.html").write_text(page)
-server = subprocess.Popen([sys.executable, "-m", "http.server", "8123", "-d", str(web), "-b", "127.0.0.1"], stderr=subprocess.DEVNULL)
+import functools, http.server, json, threading
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        print("TEXT", json.dumps(body["text"]), len(body["shot"] or ""), flush=True)
+        if body["shot"]:
+            pathlib.Path("/tmp/sent.jpg").write_bytes(base64.b64decode(body["shot"]))
+            subprocess.run(["convert", "/tmp/sent.jpg", "-print", "SIZE %wx%h\n", "-resize", "600x600", "/tmp/sent-small.jpg"], check=False)
+            print("PICTURE sent", base64.b64encode(pathlib.Path("/tmp/sent-small.jpg").read_bytes()).decode(), flush=True)
+        self.send_response(200); self.end_headers()
+    def log_message(self, *_): pass
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 8123), functools.partial(Handler, directory=str(web)))
+threading.Thread(target=server.serve_forever, daemon=True).start()
 try:
     for name, query, size in (("he", "l=he&t=dark", "1280,1000"), ("en-light", "l=en&t=light", "1280,1000"), ("ar-phone", "l=ar&t=dark", "500,1100"), ("joined", "l=en&t=dark&send=1", "900,900")):
         out = f"/tmp/{name}.png"
@@ -34,4 +46,4 @@ try:
         data = pathlib.Path(out[:-3] + "jpg")
         print(f"PICTURE {name}", base64.b64encode((data if data.exists() else pathlib.Path(out)).read_bytes()).decode(), flush=True)
 finally:
-    server.kill()
+    server.shutdown()
