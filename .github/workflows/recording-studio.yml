@@ -91,7 +91,9 @@ jobs:
         if: ${{ !cancelled() }}
         run: sudo python3 -u -B tests/installation.py linux/geeknet-recording newer/geeknet-recording
 
-  # Macs are seldom free. Whichever comes builds the application for both kinds and tests it, and the first one releases it.
+  # Macs are seldom free. Whichever comes builds the application for both kinds and tests it, and the first one that can do
+  # every test releases it. On macos-26-intel Safari opens no window for its driver, with any page:
+  # https://github.com/actions/runner-images/issues/15262
   mac:
     strategy:
       fail-fast: false
@@ -133,7 +135,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests
       - name: Every page in Safari
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os != 'macos-26-intel' }}
         run: sudo safaridriver --enable && PROGRAM="$PWD/target/release/geeknet-recording" python3 -u -B tests/pages.py safari "$RUNNER_TEMP/safari"
       - name: The application, as a person opens it
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -145,7 +147,7 @@ jobs:
           name: window-${{ matrix.os }}
           path: ${{ runner.temp }}/window/*.jpg
       - name: Release
-        if: contains(github.event.head_commit.message, '[mac]')
+        if: contains(github.event.head_commit.message, '[mac]') && matrix.os != 'macos-26-intel'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

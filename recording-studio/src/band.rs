@@ -343,11 +343,14 @@ impl Voice {
                 }
                 *sample += raw * self.level * gain;
             }
-            self.age += count as u32;
+            self.age = self.age.saturating_add(count as u32);
             if self.ends > 0 && self.age >= self.ends {
                 self.let_go();
             }
-            if !self.held && !self.kept && self.level < 2e-4 || self.age as f32 > rate * 30.0 {
+            // What was plucked or struck is over by itself. The others sound for as long as somebody holds them: a singer
+            // may improvise over one tone for minutes.
+            let over = !matches!(KINDS[self.sound], Kind::Held(_)) && self.age as f32 > rate * 30.0;
+            if !self.held && !self.kept && self.level < 2e-4 || over {
                 self.on = false;
             }
             done += count;
@@ -1300,6 +1303,26 @@ mod tests {
         band.obey(Play::Pedal(false));
         let quiet = play(&mut band, 48000, 256, None);
         assert!(quiet[0][40000..].iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
+    fn a_tone_that_is_held_goes_on_and_one_that_was_plucked_ends_by_itself() {
+        let loud = |sound: [Vec<f32>; 2]| sound[0].iter().fold(0f32, |most, sample| most.max(sample.abs()));
+        for (sound, kind) in KINDS.iter().enumerate() {
+            let mut band = Band::new(44100);
+            band.obey(Play::Sound(sound));
+            band.obey(Play::On(57, 0.7));
+            play(&mut band, 44100 * 2, 256, None);
+            let before = loud(play(&mut band, 44100, 256, None));
+            play(&mut band, 44100 * 40, 256, None);
+            let after = loud(play(&mut band, 44100, 256, None));
+            if matches!(kind, Kind::Held(_)) {
+                assert!(after > before * 0.7, "{}: {before} and then {after}", SOUNDS[sound]);
+                band.obey(Play::Off(57));
+                play(&mut band, 44100 * 5, 256, None);
+            }
+            assert!(!band.voices.iter().any(|voice| voice.on), "{} is over", SOUNDS[sound]);
+        }
     }
 
     #[test]

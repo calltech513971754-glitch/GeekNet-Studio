@@ -46,6 +46,7 @@ code = re.search(r"Setup code: (\S+)", (FOLDER / "output.txt").read_text())[1]
 admin.set_up(code, "admin", PASSWORD)
 admin.do("card", input="test", output="test", buffer=256)
 admin.until(lambda state: (state["whole"]["card"] or {}).get("output") == "test", 60, "the card for tests")
+admin.do("phones", phones={**admin.whole()["phones"], "output": 2, "talk": 3})
 admin.post("users", {"do": "add", "name": "tablet", "password": PASSWORD, "role": "engineer"})
 tablet = Client(f"https://{sys.argv[3]}:8490").sign_in("tablet", PASSWORD)
 admin.upload("library-file", tone(6, 220, 330), name="עוד, לה 3.wav")
@@ -71,7 +72,7 @@ say("notes", admin.whole()["notes"])
 (FOLDER / "ready.json").write_text(json.dumps({"cookie": tablet.cookie}))
 say("ready")
 
-before, loud, said, strips = None, 0.0, 0.0, None
+before, loud, said, strips, flags = None, 0.0, 0.0, None, None
 while not (FOLDER / "stop").exists():
     try:
         now, strips_now = admin.state()["now"], [[track["name"], track["strip"]["volume"], track["strip"]["pan"]] for track in admin.project()["tracks"]]
@@ -82,6 +83,9 @@ while not (FOLDER / "stop").exists():
     if strips != strips_now:
         strips = strips_now
         say("volumes and sides", json.dumps(strips, ensure_ascii=False))
+    if flags != (flags_now := {name: now.get(name) for name in ("playing", "talking", "recording")}):
+        flags = flags_now
+        say(json.dumps(flags))
     loud = max(loud, *now["mix"]) if now.get("mix") else loud
     if time.monotonic() - said > 1 and round(loud, 3) != before:
         say("mix", round(loud, 3))

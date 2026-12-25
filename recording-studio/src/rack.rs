@@ -402,7 +402,7 @@ impl Racks {
     /// How they are, for the pages.
     pub fn now(&self) -> Vec<Value> {
         let held = self.held.iter().filter(|held| held.unused.is_none() && held.ready.is_some());
-        held.map(|held| json!({"plug": held.fit.plugs[0].id, "load": (held.rack.wire.spent() * 1000.0).round() / 1000.0, "late": held.rack.late.load(Relaxed)})).collect()
+        held.map(|held| json!({"plug": held.fit.plugs[0].id, "load": (f64::from(held.rack.wire.spent()) * 1000.0).round() / 1000.0, "late": held.rack.late.load(Relaxed)})).collect()
     }
 }
 

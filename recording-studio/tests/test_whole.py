@@ -831,31 +831,36 @@ class Strangers(unittest.TestCase):
                 self.assertGreater(self.client.state()["now"]["mix"][0], 0.02)
             self.client.until(lambda state: state["now"]["mix"][0] < 0.001, 5, "silence")
 
-    def test_a_line_that_nobody_empties_keeps_no_key(self):
-        """A tablet that lost its network takes nothing any more either, and in a big song the line to it is full at once."""
+    def test_a_line_that_nobody_empties_keeps_nothing_open(self):
+        """A tablet that lost its network takes nothing any more either. In a big song the line to it is soon full, and then
+        the studio still has to let go of what was held there: a key, and the microphone at the desk."""
         def narrow(address, timeout=None, source=None):
             line = socket.socket()
             line.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
-            line.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 512)
+            line.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 256)
             line.settimeout(timeout)
             line.connect(address)
             return line
 
+        self.client.post("users", {"do": "add", "name": "tablet", "password": PASSWORD, "role": "engineer"})
+        tablet = Client(f"http://127.0.0.1:{self.studio.port}").sign_in("tablet", PASSWORD)
         self.client.do("create", name="גדול", client="", rate=RATE, tempo=120, beats=4)
         for number in range(40):
             self.client.do("add_track", name=f"קול {number + 1}")
         self.client.do("keys", keys={**self.client.whole()["keys"], "sound": 9})
-        self.client.do("play", **{"from": 0})
+        self.client.do("play", **{"from": 0})       # so that there is something new to send all the time
         try:
-            for kind in ("live", "other"):
-                with mock.patch("socket.create_connection", narrow):
-                    line = getattr(self.client, kind)()
-                if kind == "other":
-                    time.sleep(3)       # what is played comes another way there, so it can come late
-                line.say({"play": "on", "key": 72, "strength": 1})
-                self.client.until(lambda state: state["now"]["mix"][0] > 0.02, 3, "a sound")
-                self.client.until(lambda state: state["now"]["mix"][0] < 0.001, 5, f"silence ({kind})")
-                line.close()
+            with mock.patch("socket.create_connection", narrow):
+                line = tablet.live()
+            line.say({"play": "on", "key": 72, "strength": 1})
+            line.say({"talk": True})
+            self.client.until(lambda state: state["now"]["talking"] and state["now"]["mix"][0] > 0.02, 3, "a sound")
+            for _ in range(8):
+                time.sleep(0.5)
+                line.say({"holds": True})       # this is heard as long as the line has room
+                line.say({"talk": True})
+            self.client.until(lambda state: not state["now"]["talking"] and state["now"]["mix"][0] < 0.001, 5, "silence")
+            line.close()
         finally:
             self.client.do("stop")
             self.client.do("open", id=self.song)

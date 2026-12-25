@@ -24,34 +24,29 @@ final class Look: XCTestCase {
     }
 
     /// In the page itself, and exactly this: "Keys" may be in a sentence and on the tab as well.
-    @MainActor func inside(_ words: String) -> XCUIElement? {
+    @MainActor func inside(_ words: String, within seconds: Double = 30) -> XCUIElement? {
         let found = safari.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", words))
-        guard found.firstMatch.waitForExistence(timeout: 30) else { return nil }
+        guard found.firstMatch.waitForExistence(timeout: seconds) else { return nil }
         return (0..<min(found.count, 5)).map { found.element(boundBy: $0) }.max { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }
     }
 
     @MainActor @discardableResult
-    func tap(_ words: String, within seconds: Double = 40, must: Bool = true, exact: Bool = false) -> Bool {
+    func tap(_ words: String, within seconds: Double = 40, must: Bool = true, exact: Bool = false, holds: Double = 0) -> Bool {
         let found = exact ? inside(words) ?? one(words) : one(words)
         guard found.waitForExistence(timeout: seconds) else {
             if must { say("NOT THERE: \(words)"); shot("missing-\(UUID().uuidString.prefix(4))") }
             return false
         }
-        found.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let place = found.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        if holds > 0 { place.press(forDuration: holds) } else { place.tap() }
         say("pressed \(words) at \(found.frame)")
         return true
     }
 
-    @MainActor func open(_ address: String) {
-        say("open \(address)")
-        XCUIDevice.shared.system.open(URL(string: address)!)
-        _ = safari.wait(for: .runningForeground, timeout: 90)
-        sleep(4)
-    }
-
-    /// What Safari asks of somebody who comes to a computer whose certificate nobody signed.
-    @MainActor func accept() {
-        guard one("Show Details").waitForExistence(timeout: 30) else { return say("no warning") }
+    /// What Safari asks of somebody who comes to a computer whose certificate nobody signed. The first time it may take
+    /// minutes until it asks.
+    @MainActor func accept(within seconds: Double) {
+        guard one("Show Details").waitForExistence(timeout: seconds) else { return say("no warning") }
         tap("Show Details")
         sleep(1)
         tap("visit this website")
@@ -67,52 +62,68 @@ final class Look: XCTestCase {
 
     @MainActor func testStudio() {
         XCUIDevice.shared.orientation = .landscapeLeft
-        open("\(given["PROBE"]!)studio")
-        accept()
-        tap("Open the studio")
-        accept()
-        sleep(6)
-        shot("1-first")
-        tap("השיר", exact: true)
+        say("open the door")
+        XCUIDevice.shared.system.open(URL(string: "\(given["PROBE"]!)studio")!)
+        _ = safari.wait(for: .runningForeground, timeout: 90)
+        accept(within: 330)
+        tap("Open the studio", within: 90)
+        accept(within: 60)
+        _ = inside("השיר", within: 90)
+        shot("01-first")
+
+        tap("קלידים", exact: true)
         sleep(3)
-        shot("2-song")
+        if let keys = inside("מקלדת") {
+            say("the keyboard \(keys.frame)")
+            keys.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.85)).press(forDuration: 2)
+            say("one key was held")
+            drag(keys, CGVector(dx: 0.2, dy: 0.85), CGVector(dx: 0.8, dy: 0.85))
+            say("a finger went over the keys")
+        }
+        shot("02-keys-after")
+
+        tap("השיר", exact: true, holds: 1.5)
+        sleep(3)
+        shot("03-song-after-a-long-press")
+        tap("דיבור אל הזמר, כל עוד מחזיקים", exact: true, holds: 2.5)
+        shot("04-talk")
+        tap("נגינה", exact: true)
+        sleep(3)
+        shot("05-plays")
+        tap("עצירה", exact: true)
+
         tap("מיקסר", exact: true)
         sleep(2)
-        shot("3-mixer")
         let sliders = safari.webViews.sliders
         say("sliders \(sliders.count)")
-        for index in 0..<min(sliders.count, 6) { say("slider \(index) \(sliders.element(boundBy: index).label) \(sliders.element(boundBy: index).frame)") }
         if let fader = (0..<min(sliders.count, 8)).map({ sliders.element(boundBy: $0) }).first(where: { $0.frame.height > $0.frame.width * 1.5 }) {
             say("a fader at \(fader.frame)")
             drag(fader, CGVector(dx: 0.5, dy: 0.2), CGVector(dx: 0.5, dy: 0.75))
-            shot("4-fader")
         }
-        tap("קלידים", exact: true)
-        sleep(3)
-        shot("5-keys")
-        if let keys = inside("מקלדת") {
-            say("the keyboard \(keys.frame)")
-            for part in [0.12, 0.31, 0.52] { keys.coordinate(withNormalizedOffset: CGVector(dx: part, dy: 0.85)).press(forDuration: 1.2) }
-            drag(keys, CGVector(dx: 0.2, dy: 0.85), CGVector(dx: 0.8, dy: 0.85))
-        }
-        shot("6-keys-after")
+        shot("06-mixer")
+
         tap("ספרייה", exact: true)
         sleep(3)
         tap("האזנה אל")
         sleep(2)
-        shot("7-library")
-        for (index, page) in ["קורג", "הגדרות", "פרויקטים"].enumerated() {
-            tap(page, exact: true)
-            sleep(3)
-            shot("\(8 + index)-page")
-        }
+        shot("07-library")
+
+        tap("פרויקטים", exact: true)
+        sleep(2)
+        tap("פרויקט חדש", exact: true)
+        sleep(1)
+        tap("שם השיר", exact: true)
+        sleep(1)
+        safari.typeText("Layla")
+        shot("08-writes")
+        tap("ביטול", exact: true, must: false)
+
         XCUIDevice.shared.orientation = .portrait
         sleep(3)
-        shot("upright-projects")
-        for page in ["השיר", "קלידים", "ספרייה"] {
+        for (index, page) in ["השיר", "קלידים", "קורג", "הגדרות"].enumerated() {
             tap(page, exact: true)
             sleep(3)
-            shot("upright-\(["השיר": "song", "קלידים": "keys", "ספרייה": "library"][page]!)")
+            shot("\(["09", "10", "11", "12"][index])-upright")
         }
         say("no connection is shown: \(one("אין קשר").exists)")
         XCUIDevice.shared.orientation = .landscapeLeft

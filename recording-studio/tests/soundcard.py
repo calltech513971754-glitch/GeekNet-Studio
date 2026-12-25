@@ -325,7 +325,8 @@ def is_pulled_out(client, computer):
 
 def speaks_midi(client, computer):
     """A keyboard plays the studio's sounds and is recorded. A KORG is asked what it is, gets a sound and the clock of the
-    song, is pulled out and is there again. All of it goes through the MIDI plugs of the kernel."""
+    song. Both are pulled out under a hand that plays, and are there again. All of it goes through the MIDI plugs of the
+    kernel."""
     choose(client, BACK, CABLE, 256)
     keyboard, korg = Plug(computer, KEYBOARD), Plug(computer, KORG)
     names = client.until(lambda state: len(state["whole"]["midi"]["inputs"]) >= 2 and state["whole"]["midi"]["inputs"], 20, "the MIDI plugs")
@@ -395,11 +396,14 @@ def speaks_midi(client, computer):
     korg.until(lambda heard: [message[0] for message in heard[:3]] == [0xF2, 0xFB, 0xF8] and heard[0][1] >= 8, "the place in the song")
     client.do("stop")
 
-    # It is pulled out and is back again, without anybody choosing it anew.
+    # They are pulled out and are back again, without anybody choosing them anew. The key that was held then ends.
     device = computer.shell("basename $(readlink -f /sys/class/sound/card$(readlink /proc/asound/VirMIDI | tr -dc 0-9)/device)")
+    keyboard.say(0x90, 57, 100)
+    client.until(lambda state: state["now"]["mix"][0] > 0.01, 10, "the key that is held")
     computer.shell("killall nc")    # the kernel waits until nobody uses it
     computer.shell(f"echo {device} > /sys/bus/platform/drivers/snd_virmidi/unbind")
     client.until(lambda state: state["whole"]["midi"]["korg"] == [False, False] and not state["whole"]["midi"]["inputs"], 20, "the loss of the KORG")
+    client.until(lambda state: state["now"]["mix"][0] < 0.001, 10, "the end of the key")
     try:
         client.do("korg", ask={"what": "who"})
         client.until(lambda state: "no_korg" in str(state["whole"]["notes"]), 5, "that there is no KORG")

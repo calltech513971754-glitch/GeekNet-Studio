@@ -3,7 +3,6 @@ PROGRAM=file python3 pad.py DEVICE FOLDER"""
 
 import os
 import sys
-import threading
 import time
 import traceback
 from pathlib import Path
@@ -28,23 +27,23 @@ class Pad:
     def __init__(self, browser, studio, person):
         self.browser, self.studio, self.person = browser, studio, person
 
-    def finger(self, *actions):
-        self.browser.ask("POST", "/actions", actions=[{"type": "pointer", "id": "finger", "parameters": {"pointerType": "touch"}, "actions": list(actions)}])
-
-    def place(self, selector, across=0.5, down=0.5):
-        return self.browser.run("(selector, across, down) => { const box = document.querySelector(selector).getBoundingClientRect(); return [Math.round(box.left + box.width * across), Math.round(box.top + box.height * down)]; }", selector, across, down)
-
-    def drag(self, start, end, holds=0):
-        steps = [{"type": "pointerMove", "duration": 40, "x": round(start[0] + (end[0] - start[0]) * step / 8), "y": round(start[1] + (end[1] - start[1]) * step / 8)} for step in range(1, 9)]
-        self.finger({"type": "pointerMove", "duration": 0, "x": start[0], "y": start[1]}, {"type": "pointerDown", "button": 0}, {"type": "pause", "duration": 60 + holds}, *steps, {"type": "pointerUp", "button": 0})
-        time.sleep(0.6)
-
-    def strips(self):
-        return [[track["name"], {key: value for key, value in track["strip"].items() if key in ("volume", "gain", "level", "pan", "side", "muted")}] for track in self.studio.client.project()["tracks"]]
-
     def comes_in(self):
-        self.person.comes_in()
-        say("the window", self.browser.run("() => [innerWidth, innerHeight, devicePixelRatio, visualViewport.scale, matchMedia('(pointer: coarse)').matches, navigator.maxTouchPoints, document.documentElement.dir]"))
+        """Through the page itself. The driver of the simulated iPad loses letters, its clicks are as long as the iPad is
+        slow, and what it does with a finger leaves it without words: https://bugs.webkit.org/show_bug.cgi?id=322937"""
+        browser, fill = self.browser, "(fields) => { for (const [name, value] of Object.entries(fields)) document.querySelector(`form [name=${name}]`).value = value; document.querySelector('form button.main').click(); }"
+        browser.ask("POST", "/url", url=self.studio.client.address)
+        browser.there("form [name=password]")
+        browser.run(pages.WATCH)
+        self.person.look("sign-in")
+        browser.run(fill, {"name": "dana", "password": pages.PASSWORD})
+        for later in (0, 30):
+            browser.there("form [name=code]")
+            browser.run(fill, {"code": pages.one_time_code(self.person.secret, later)})
+            time.sleep(4)
+            if browser.run("() => !!document.querySelector('.studio')"):
+                break
+        self.person.back()
+        say("the window", browser.run("() => [innerWidth, innerHeight, devicePixelRatio, visualViewport.scale, matchMedia('(pointer: coarse)').matches, navigator.maxTouchPoints, document.documentElement.dir, 'wakeLock' in navigator]"))
 
     def every_page(self):
         for page in ("projects", "song", "keys", "library", "korg", "settings", "guide"):
@@ -57,61 +56,6 @@ class Pad:
     def questions(self):
         self.person.dialogs("pad")
 
-    def writes(self):
-        """Safari enlarges the whole page for a field with small words."""
-        self.person.go("projects")
-        self.person.press("project_new")
-        self.browser.click("dialog[open] input[name=name]")
-        self.browser.type("dialog[open] input[name=name]", "שיר מהטאבלט")
-        time.sleep(1)
-        say("while writing: scale, top", self.browser.run("() => [visualViewport.scale, visualViewport.offsetTop, innerHeight, visualViewport.height, document.activeElement.name, document.activeElement.value]"))
-        self.browser.shot("writes")
-        self.browser.run("() => document.querySelectorAll('dialog').forEach((box) => box.close())")
-
-    def plays(self):
-        self.person.go("keys")
-        self.browser.run("() => { window.went = []; const board = document.querySelector('.keyboard'); new MutationObserver(() => { const now = [...board.querySelectorAll('.down')].map((one) => one.dataset.key).join('+'); if (window.went.at(-1) !== now) window.went.push(now); }).observe(board, { subtree: true, attributes: true, attributeFilter: ['class'] }); }")
-        start, end, loud = self.place('.keyboard [data-key="60"]', 0.5, 0.9), self.place('.keyboard [data-key="67"]', 0.5, 0.9), []
-        listens = threading.Thread(target=lambda: [loud.append(self.studio.client.state()["now"]["mix"][0]) or time.sleep(0.05) for _ in range(40)])
-        listens.start()
-        self.finger({"type": "pointerMove", "duration": 0, "x": start[0], "y": start[1]}, {"type": "pointerDown", "button": 0}, {"type": "pause", "duration": 1200}, {"type": "pointerUp", "button": 0})
-        listens.join()
-        say("a key under a finger", self.browser.run("() => window.went.splice(0)"), "as loud as", round(max(loud), 3))
-        self.drag(start, end)
-        say("a finger that slides over the keys", self.browser.run("() => window.went"))
-        say("keys that stay down", self.browser.run("() => document.querySelectorAll('.keyboard .down').length"))
-        self.browser.shot("keys-played")
-
-    def mixes(self):
-        self.person.go("song")
-        self.browser.run("() => { [...document.querySelectorAll('.desk .tabs button')].find((one) => one.textContent.trim() === t('tab_mixer')).click(); }")
-        time.sleep(0.4)
-        say("before", self.strips())
-        value, least, most = self.browser.run("() => { const one = document.querySelector('.mixer .fader input'); return [one.value, one.min, one.max].map(Number); }")
-        start = self.place(".mixer .fader input", 0.5, 1 - (value - least) / (most - least))
-        self.drag(start, (start[0], start[1] + 40))
-        say("a fader 40 lower", self.browser.run("() => document.querySelector('.mixer .fader input').value"), self.strips())
-        start = self.place(".mixer .channel:nth-child(2) > input[type=range], .mixer .channel:nth-child(2) input[type=range]")
-        self.drag(start, (start[0] + 20, start[1]))
-        say("a side", self.strips())
-        self.browser.shot("mixes")
-        self.browser.run("() => { [...document.querySelectorAll('.desk .tabs button')].find((one) => one.textContent.trim() === t('tab_strip')).click(); }")
-        time.sleep(0.4)
-        before = self.browser.run("() => scrollY")
-        self.drag(self.place(".desk", 0.5, 0.9), self.place(".desk", 0.5, 0.3))
-        say("the panel moved under the finger", self.browser.run("() => [document.querySelector('.desk').scrollTop, scrollY]"), before)
-        self.browser.shot("strip")
-
-    def chooses(self):
-        """A finger over the song marks a part of it."""
-        self.person.go("song")
-        self.drag(self.place(".song .ruler", 0.1), self.place(".song .ruler", 0.5))
-        say("a part of the song", self.studio.client.whole()["desk"]["around"])
-        self.browser.shot("around")
-
-    def listens(self):
-        self.person.listens()
-
 
 def main():
     FOLDER.mkdir(parents=True, exist_ok=True)
@@ -121,7 +65,7 @@ def main():
         browser = pages.Browser(NAME, FOLDER)
         person = pages.Person(browser, studio, secret)
         pad = Pad(browser, studio, person)
-        for step in [pad.comes_in, pad.plays, pad.mixes, pad.chooses, pad.listens, pad.writes, pad.every_page, pad.questions][:int(os.environ.get("STEPS", 9))]:
+        for step in [pad.comes_in, pad.every_page, pad.questions][:int(os.environ.get("STEPS", 9))]:
             began = time.monotonic()
             try:
                 step()

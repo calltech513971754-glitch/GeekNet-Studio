@@ -46,7 +46,7 @@ jobs:
           P
           )
           echo "PAD=$pad" >> "$GITHUB_ENV"; echo "the iPad: $pad"
-          if [ -n "$pad" ]; then nohup sh -c "xcrun simctl boot $pad; xcrun simctl bootstatus $pad -b" > "$RUNNER_TEMP/boot.txt" 2>&1 & fi
+          if [ -n "$pad" ]; then nohup sh -c "xcrun simctl boot $pad; xcrun simctl bootstatus $pad -b; xcrun simctl launch $pad com.apple.mobilesafari" > "$RUNNER_TEMP/boot.txt" 2>&1 & fi
       - run: rustup update stable --no-self-update
       - name: What an earlier run has built
         continue-on-error: true
@@ -72,7 +72,7 @@ jobs:
           sudo safaridriver --enable
       - name: A person with an iPad
         continue-on-error: true
-        timeout-minutes: 17
+        timeout-minutes: 22
         run: |
           export TEST_RUNNER_PROBE="https://$HERE:8491/" TEST_RUNNER_PICTURES="$RUNNER_TEMP/look/ipad"
           cd ../.github/look
@@ -81,17 +81,12 @@ jobs:
         continue-on-error: true
         timeout-minutes: 9
         run: PROGRAM="$PWD/target/debug/geeknet-recording" python3 -u -B ../.github/look/pad.py "$PAD" "$RUNNER_TEMP/look/pad" > "$RUNNER_TEMP/look/pad.txt" 2>&1
-      - name: Every page in Safari on the Mac
-        continue-on-error: true
-        timeout-minutes: 8
-        run: PROGRAM="$PWD/target/debug/geeknet-recording" python3 -u -B tests/pages.py safari "$RUNNER_TEMP/look/mac" > "$RUNNER_TEMP/look/mac.txt" 2>&1
       - name: What was seen and heard
         if: ${{ !cancelled() }}
         run: |
           cd "$RUNNER_TEMP/look"
           grep -aE "LOOK|Test Case|error:|failed" xcode.txt | cut -c1-500 | tail -150; sleep 5
           cut -c1-900 pad.txt | tail -90; sleep 5
-          cut -c1-700 mac.txt | tail -60; sleep 5
           tail -60 probe.txt; cut -c1-1000 studio.txt | tail -80; sleep 5
           touch studio/stop
           chosen=$(ls pad/*{sign-in,pad-projects,pad-song,pad-song-4,pad-keys,pad-library,pad-korg,pad-settings,pad-dialog-export,keys-played,mixes,strip,around,writes,sample,listens}.png pad/*failed*.png pad/*wrong*.png mac/*{sign-in,he-song,he-song-4,he-keys,he-library,he-korg,he-settings,he-dialog-export,ar-song,en-song,en-keys,sample,key,wrong}.png 2>/dev/null || true)

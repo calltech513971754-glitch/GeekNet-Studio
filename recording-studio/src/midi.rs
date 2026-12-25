@@ -72,10 +72,13 @@ impl Wires {
         let _ = self.cards.send(ticks);
     }
 
-    pub fn wish(&mut self, wish: Wish) {
+    /// Gives back whether another keyboard plays from now on. What was held on the one before has no end any more.
+    pub fn wish(&mut self, wish: Wish) -> bool {
         self.clock.store(wish.clock, Relaxed);
+        let other = (&self.wish.keyboard, self.wish.channel) != (&wish.keyboard, wish.channel);
         self.wish = wish;
         self.looked = None;
+        other
     }
 
     pub fn plays(&self, from: &str) -> bool {
@@ -113,7 +116,14 @@ impl Wires {
             outs.as_ref().map_or(vec![], |midi| list(midi.ports().iter().map(|port| midi.port_name(port).ok()).collect())),
         ];
         let wanted: Vec<&String> = [&self.wish.keyboard, &self.wish.korg_in].into_iter().flatten().collect();
-        self.ins.retain(|(name, _)| known[0].contains(name) && wanted.contains(&name));
+        self.ins.retain(|(name, _)| {
+            let there = known[0].contains(name);
+            if !there && self.wish.keyboard.as_ref() == Some(name) {
+                // It was pulled out, maybe under somebody's hands. This is what it would say to let go of all keys.
+                let _ = self.heard.send((name.clone(), vec![0xB0 | self.wish.channel.map_or(0, |channel| channel - 1), 123, 0]));
+            }
+            there && wanted.contains(&name)
+        });
         for name in wanted {
             if known[0].contains(name) && !self.ins.iter().any(|(open, _)| open == name) && let Some(connection) = self.listen(name) {
                 self.ins.push((name.clone(), connection));

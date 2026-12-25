@@ -112,7 +112,8 @@ class Client:
             if found := check(state):
                 return found
             if time.monotonic() > end:
-                raise AssertionError(f"not within {seconds} seconds: {what}; notes: {state['whole']['notes']}")
+                known = {name: state["whole"].get(name) for name in ("notes", "wanted", "card", "cards")}
+                raise AssertionError(f"not within {seconds} seconds: {what}; {known}; now: {str(state['now'])[:200]}")
             time.sleep(0.05)
 
     def record(self, start, seconds):

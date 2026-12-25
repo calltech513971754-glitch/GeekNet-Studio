@@ -191,12 +191,9 @@ impl Keys {
         if new(|a, b| a.tuning == b.tuning) {
             plays.push(Tell::Play(Play::Tuning(self.tuning)));
         }
-        if new(|a, b| a.transpose == b.transpose) {
+        if new(|a, b| (a.transpose, a.split) == (b.transpose, b.split)) {
             // A key that is held would not find its end any more.
-            plays.extend([Tell::Play(Play::Quiet), Tell::Play(Play::Transpose(self.transpose))]);
-        }
-        if new(|a, b| a.split == b.split) {
-            plays.push(Tell::Play(Play::Split(self.split)));
+            plays.extend([Play::Quiet, Play::Transpose(self.transpose), Play::Split(self.split)].map(Tell::Play));
         }
         if new(|a, b| a.style == b.style) {
             plays.push(Tell::Play(Play::Style(Box::new(self.style.clone()))));
@@ -1369,8 +1366,8 @@ impl Engine {
                 Ok(())
             }
             Ask::Wires(wish) => {
-                if let Some(wires) = &mut self.wires {
-                    wires.wish(wish);
+                if self.wires.as_mut().is_some_and(|wires| wires.wish(wish)) {
+                    self.tell(Tell::Play(Play::Quiet));
                 }
                 Ok(())
             }
@@ -2050,9 +2047,10 @@ impl Engine {
             return;
         };
         let shared = &device.shared;
-        let round = |value: f32| (value * 10000.0).round() / 10000.0;
-        let tracks: Vec<[f32; 2]> = (0..self.song.tracks.len()).map(|index| [round(drop_to_zero(&shared.peaks[index])), round(drop_to_zero(&shared.squares[index]).sqrt())]).collect();
-        let inputs: Vec<f32> = shared.inputs[..device.inputs.min(MAX_INPUTS as u16) as usize].iter().map(|place| round(drop_to_zero(place))).collect();
+        // As f64, because an f32 would be written with all the digits that it has as one: 0.13480000197887421.
+        let round = |value: f32| (f64::from(value) * 10000.0).round() / 10000.0;
+        let tracks: Vec<[f64; 2]> = (0..self.song.tracks.len()).map(|index| [round(drop_to_zero(&shared.peaks[index])), round(drop_to_zero(&shared.squares[index]).sqrt())]).collect();
+        let inputs: Vec<f64> = shared.inputs[..device.inputs.min(MAX_INPUTS as u16) as usize].iter().map(|place| round(drop_to_zero(place))).collect();
         let band = shared.band.load(Relaxed);
         let chord = if band >> 4 & 15 < 12 { json!([band >> 4 & 15, band >> 8 & 15]) } else { Value::Null };
         let now = json!({
@@ -2646,6 +2644,24 @@ mod tests {
         let reels = vec![Reel { track: 0, path: "/dev/full".into(), inputs: vec![1] }];
         bench.engine.ask(Ask::Play { from: 0, counted: 0, around: None, until: None, reels });
         assert_eq!(bench.until("refused", 2.0)["error"], "disk");
+    }
+
+    /// A key that is held belongs to the chords or to the music. When that changes under the hand, nobody would end it.
+    #[test]
+    fn a_held_key_ends_when_the_keys_are_divided_anew() {
+        let mut bench = Bench::new("divided", 1.0, 48000, 256);
+        let until = |bench: &mut Bench, sounds: bool| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while (bench.until("now", 1.0)["mix"][0].as_f64().unwrap() > 0.005) != sounds {
+                assert!(Instant::now() < end, "sounds: {}", !sounds);
+            }
+        };
+        bench.engine.ask(Ask::Keys(Keys { sound: 11, split: None, ..Keys::default() }));
+        bench.engine.ask(Ask::Touch { touch: Touch::On { key: 45, strength: 0.9 } });
+        until(&mut bench, true);
+        bench.engine.ask(Ask::Keys(Keys { sound: 11, split: Some(60), ..Keys::default() }));
+        bench.engine.ask(Ask::Touch { touch: Touch::Off { key: 45 } });
+        until(&mut bench, false);
     }
 
     /// The keys and the band are recorded where they were heard together with the tracks, and the band begins

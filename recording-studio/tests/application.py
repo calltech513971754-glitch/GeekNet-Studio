@@ -1,11 +1,11 @@
 """Opens the application on a Mac as a person does, and works with its window, its menu and the questions of macOS. It
 takes the screen, the browser and the folder "GeekNet Recording" at home, so it is for a Mac that nobody uses: GitHub's.
 
-    python3 -B tests/application.py GeekNet-Recording-Mac.zip FOLDER
+    python3 -B tests/application.py GeekNet-Recording-Mac.zip FOLDER [PART ...]
 
-FOLDER gets the pictures. System Events reads the windows and presses the buttons, so whoever runs this needs the
-permission for Accessibility, and Full Disk Access for the list of who may use the microphones. Nothing here is in a
-hurry, because those computers can be very slow."""
+FOLDER gets the pictures. PART is for only some of what follows, such as "first asked". System Events reads the windows
+and presses the buttons, so whoever runs this needs the permission for Accessibility, and Full Disk Access for the list
+of who may use the microphones. Nothing here is in a hurry, because those computers can be very slow."""
 
 import base64
 import http.client
@@ -175,6 +175,11 @@ class Application:
         until(lambda: not self.running(), "the end of all its processes")
         assert not health()
 
+    def end(self):
+        if self.running():
+            quit_it()
+        self.gone()
+
     def picture(self, name, window=False, front=True):
         """Of the screen, or only of the window, as large as it is. The browser comes before it, so it is called again."""
         self.count += 1
@@ -293,12 +298,12 @@ def window(application):
     application.open()
     until(lambda: HERE in texts(), "the window again")
     assert application.running() == before
-    quit_it()
-    application.gone()
+    application.end()
 
 
 def recording(application):
     """It asks before it ends a recording, and keeps what was recorded."""
+    application.end()
     application.open(GEEKNET_TEST_CARD="1")
     client = application.enter()
     client.do("create", name="A song", client="", rate=RATE, tempo=120, beats=4)
@@ -350,7 +355,9 @@ def twice(application):
 
 
 def asked(application):
-    """As long as nobody answers macOS the card stays closed, and the studio says what it waits for."""
+    """As long as nobody answers macOS the card stays closed, and the studio says what it waits for. After the yes it is
+    opened, so this comes before a part that chooses another card, which is not there later."""
+    application.end()
     run("tccutil", "reset", "Microphone", NAME)
     application.open()
     application.enter()
@@ -366,9 +373,12 @@ def asked(application):
         application.picture("microphones")
         press(question()[0])
         until(lambda: not notes(application), "a studio that knows of the yes")
+        began = time.monotonic()
         application.client.until(lambda state: state["now"].get("card"), 60, "an open card")
+        print(f"    an open card: {time.monotonic() - began:.1f} s")
         quit_it()
     application.gone()
+    answer(True)
 
 
 def languages(application):
@@ -388,12 +398,14 @@ def languages(application):
 
 
 def main():
-    archive, folder = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    archive, folder, only = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3:]
     assert not DATA.exists(), f"{DATA} belongs to somebody"
     folder.mkdir(parents=True)
     application, failed = Application(archive, folder), []
     answer(True)
-    for part in (first, microphones, network, window, recording, twice, asked, languages):
+    for part in (first, microphones, network, window, asked, recording, twice, languages):
+        if only and part.__name__ not in only:
+            continue
         print(part.__name__, flush=True)
         try:
             part(application)
@@ -410,6 +422,7 @@ def main():
                 break
             [run("kill", one) for one in application.running()]
             time.sleep(5)
+            answer(True)
             if part in (microphones, network):
                 application.open()
                 application.enter()
