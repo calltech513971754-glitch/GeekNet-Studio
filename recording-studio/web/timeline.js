@@ -483,6 +483,20 @@ function desk() {
     () => plugHere() ? plugPanel(plugHere()) : ({ strip: stripPanel, clip: clipPanel, takes: takesPanel, tune: tunePanel, mixer: mixerPanel, master: masterPanel })[panel]()));
 }
 
+/** Safari before 17.4 and Chrome before 123 do not turn a slider with the direction of its writing. They have an older name for one that stands. */
+const sliderTurns = (() => {
+  const input = h("input", { type: "range" });
+  input.style.writingMode = "vertical-lr";
+  document.body.append(input);
+  const turned = getComputedStyle(input).writingMode !== "horizontal-tb";
+  input.remove();
+  return turned;
+})();
+function fader({ input }, ...meters) {
+  if (!sliderTurns) { input.classList.add("older"); input.setAttribute("orient", "vertical"); }
+  return h("div", { className: "fader" }, input, meters);
+}
+
 /** A slider that follows the studio, except while a hand is on it. */
 function slider(label, get, set, { min, max, step: by, text, disabled = !is("engineer"), rest }) {
   let touched = 0;
@@ -676,10 +690,10 @@ function earsMixer(name) {
     const volume = slider(`${t("phones")}: ${track.name}`, () => trackOf(id)?.cue ?? trackOf(id)?.strip.volume, set, mine);
     const same = h("button", { type: "button", className: "small", "aria-label": `${t("as_in_mix")}: ${track.name}`, "aria-pressed": String(track.cue === null), disabled: mine.disabled, onclick: () => set(trackOf(id).cue === null ? trackOf(id).strip.volume : null) }, t("as_in_mix"));
     follow(same, () => setPressed(same, (trackOf(id)?.cue ?? null) === null));
-    return h("div", { className: "channel" }, name(track), same, h("div", { className: "fader" }, volume.input), volume.output);
+    return h("div", { className: "channel" }, name(track), same, fader(volume), volume.output);
   };
   const volume = slider(t("phones_volume"), () => whole.phones.volume, (value) => setPhones({ volume: value }), mine);
-  return [project().tracks.map(channel), h("div", { className: "channel" }, h("b", {}, t("phones_all")), h("div", { className: "fader" }, volume.input, meter(() => now.phones?.[0] ?? 0, "tall"), meter(() => now.phones?.[1] ?? 0, "tall")), volume.output)];
+  return [project().tracks.map(channel), h("div", { className: "channel" }, h("b", {}, t("phones_all")), fader(volume, meter(() => now.phones?.[0] ?? 0, "tall"), meter(() => now.phones?.[1] ?? 0, "tall")), volume.output)];
 }
 
 function mainMixer(name) {
@@ -693,10 +707,10 @@ function mainMixer(name) {
     };
     return h("div", { className: "channel" }, name(track),
       h("div", { className: "switches" }, toggle("M", "mute", "muted"), toggle("S", "solo", "solo")), pan.input, pan.output,
-      h("div", { className: "fader" }, volume.input, meter(() => levelOf(id), "tall")), volume.output);
+      fader(volume, meter(() => levelOf(id), "tall")), volume.output);
   };
   const volume = slider(t("master"), () => project()?.master.volume, (value) => setMaster({ volume: value }), level);
-  return [project().tracks.map(channel), h("div", { className: "channel" }, h("b", {}, t("master")), h("div", { className: "fader" }, volume.input, meter(() => now.mix?.[0] ?? 0, "tall"), meter(() => now.mix?.[1] ?? 0, "tall")), volume.output)];
+  return [project().tracks.map(channel), h("div", { className: "channel" }, h("b", {}, t("master")), fader(volume, meter(() => now.mix?.[0] ?? 0, "tall"), meter(() => now.mix?.[1] ?? 0, "tall")), volume.output)];
 }
 /** The mixer alone, for a second screen or a tablet. */
 const mixerWindow = () => [notices(), h("header", { className: "page-head" }, h("h1", {}, t("tab_mixer"))), part("div", "alone", mixerShows, () => project() ? mixerPanel() : h("p", { className: "empty" }, t("no_song"))), transport()];

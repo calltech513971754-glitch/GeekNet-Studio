@@ -334,6 +334,11 @@ class Person:
               return [fader.height, fader.top - place(".desk .tabs").bottom, place(".transport").top - fader.bottom, `${innerWidth} by ${innerHeight}`];
             }""")
             assert tall > 80 and over >= 0 and under >= 0, f"a fader of {tall} at {size}, {over} under the tabs and {under} above the row that plays"
+            # It stands also inside: a touch near its lower end makes it quiet.
+            x, y = browser.run("() => { const box = document.querySelector('.mixer .fader input').getBoundingClientRect(); return [box.left + box.width / 2, box.bottom - 14].map(Math.round); }")
+            browser.hand({"type": "pointerMove", "duration": 0, "x": x, "y": y}, {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0})
+            browser.until(lambda: float(browser.run("() => document.querySelector('.mixer .fader input').value")) < -30, f"a fader that goes down at {size}", 5)
+            browser.run("() => document.querySelector('.mixer .fader input').dispatchEvent(new MouseEvent('dblclick'))")
 
     def plays_the_keys(self):
         browser = self.browser
