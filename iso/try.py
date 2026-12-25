@@ -7,11 +7,12 @@ that the studio answers, also after a fixed address and another port are chosen 
 --internet: with a cable that leads to the internet. The installer then takes newer packages from there. Without it there is
 no network at all, and the disc has to hold everything.
 --recording: the recording studio is on the disc too. It then records from the computer's sound card, and the
-power goes out in the middle of a recording.
+power goes out in the middle of a recording, right after somebody brought in a sound and a backup of a KORG.
 
 It uses KVM when there is one. Pictures of the screen are kept in FOLDER."""
 
 import base64
+import io
 import json
 import os
 import re
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+import wave
 from collections import Counter
 from pathlib import Path
 
@@ -220,6 +222,15 @@ def recording_studio(folder, computer, patience):
                 computer.give_up(f"an update started {service} anew: {update.stdout[-3000:]} {update.stderr[-1000:]}")
         if not person.state()["recording"]:
             computer.give_up("an update ended the recording")
+        # The system keeps new files in memory for half a minute. What somebody brought in is on the disk before the studio says so.
+        content, loop = os.urandom(3 << 20), io.BytesIO()
+        with wave.open(loop, "wb") as file:
+            file.setparams((2, 2, 48000, 0, "NONE", None))
+            file.writeframes(content)
+        backup = person.post("korg", {"do": "begin"})["id"]
+        person.upload("korg-file", content, id=backup, path="PCM/USER01.PCM")
+        person.post("korg", {"do": "finish", "id": backup, "name": "גיבוי", "model": "pa4x"})
+        kept = person.upload("library-file", loop.getvalue(), name="לופ.wav")["id"]
         computer.tell("system_reset")
         computer.wait_for(RECORDING_PORT, 300 * patience)
         computer.wait_for(OTHER_PORT, 60 * patience)
@@ -232,6 +243,8 @@ def recording_studio(folder, computer, patience):
         print("after the power cut:", [take["length"] / 48000 for take in takes], "seconds, notes:", notes, flush=True)
         if len(takes) != attempt + 1 or takes[-1]["length"] < 8 * 48000 or "recovered" not in notes:
             computer.give_up("the recording that the power cut ended is not whole")
+        if person.get(f"library/{kept}") != loop.getvalue() or person.post("korg", {"do": "verify", "id": backup})["changed"]:
+            computer.give_up("a sound or a backup that came right before the power cut is not whole")
     except (AssertionError, OSError, Refused) as error:
         print(over_ssh(folder, "cat /proc/asound/cards; ls -l /dev/snd; systemctl --no-pager status geeknet-recording").stdout)
         computer.give_up(f"the recording studio: {error}")

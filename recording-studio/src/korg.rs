@@ -5,7 +5,7 @@
 //! KORG's files is not read and not changed: what is known here is only what KORG's manuals say about folders and
 //! names. Factory banks are never copied into a new set.
 
-use crate::disk::{hex, now, private_folder, random, read_json, write_json};
+use crate::disk::{hex, now, private_folder, random, read_json, settle, settle_name, write_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -284,9 +284,15 @@ impl Korg {
             if files.is_empty() {
                 return Err("empty_set");
             }
+            // It counts as a backup when it is on the disk itself.
+            for file in &files {
+                settle(&folder.join("files").join(&file.path)).map_err(|_| "disk")?;
+            }
             let about = About { id: id.into(), name: name.into(), model: model.into(), kind: kind.into(), created: now(), note: String::new(), files, from, checked: None };
             write_json(&folder.join("about.json"), &about).map_err(|_| "disk")?;
-            std::fs::rename(&folder, self.place(id)?).map_err(|_| "disk")?;
+            let place = self.place(id)?;
+            std::fs::rename(&folder, &place).map_err(|_| "disk")?;
+            settle_name(&place);
             Ok(about)
         })();
         if result.is_err() {

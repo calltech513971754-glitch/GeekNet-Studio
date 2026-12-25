@@ -1,7 +1,7 @@
 //! The studio's own collection: samples, loops, backing tracks, MIDI and KORG files that people brought, with what
 //! they know about them. A file stays as it came. Nothing is fetched from the network, and nothing is sent to it.
 
-use crate::disk::{hex, now, private_folder, random, read_or_aside, write_json};
+use crate::disk::{hex, now, private_folder, random, read_or_aside, settle, write_json};
 use crate::files;
 use crate::instruments::{Instrument, Own};
 use crate::sample;
@@ -214,7 +214,7 @@ impl Library {
         let place = self.place(&item);
         std::fs::rename(received, &place).or_else(|_| std::fs::copy(received, &place).map(|_| ())).map_err(|_| "disk")?;
         self.items.push(item.clone());
-        if let Err(error) = self.save() {
+        if let Err(error) = settle(&place).map_err(|_| "disk").and_then(|_| self.save()) {
             self.items.pop();
             let _ = std::fs::remove_file(place);
             return Err(error);

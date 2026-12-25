@@ -7,7 +7,7 @@
 use crate::band::Style;
 use crate::card::{self, Found};
 use crate::copies::Copies;
-use crate::disk::{now, private_folder, random, read_json, read_or_aside, write_json};
+use crate::disk::{self, now, private_folder, random, read_json, read_or_aside, settle_name, write_json};
 use crate::dsp::BLOCK;
 use crate::engine::{Ask, Keys, Line, Phones, Reel, Route, Song, Touch};
 use crate::instruments::Own;
@@ -1419,7 +1419,8 @@ impl Studio {
                 let from = current.folder.join(PLUGS);
                 let plug = current.project.plug(plug).ok_or("not_found")?;
                 let (kind, code, state) = (plug.kind, plug.code.clone(), plug.state.clone().ok_or("plug_keeps_nothing")?);
-                std::fs::copy(from.join(&state), self.folder.join(PLUGS).join(&state)).map_err(|_| "disk")?;
+                let kept = self.folder.join(PLUGS).join(&state);
+                std::fs::copy(from.join(&state), &kept).and_then(|_| disk::settle(&kept)).map_err(|_| "disk")?;
                 let presets = &mut self.settings.plug_presets;
                 presets.retain(|preset| (preset.kind, &preset.code, &preset.name) != (kind, &code, &name));
                 if presets.len() >= 1000 {
@@ -1431,7 +1432,7 @@ impl Studio {
             Act::UsePlugPreset { plug, preset } => {
                 let preset = self.settings.plug_presets.iter().find(|other| other.id == preset).ok_or("not_found")?.clone();
                 let to = self.current.as_ref().ok_or("no_project")?.folder.join(PLUGS).join(&preset.state);
-                if !crate::model::safe_state(&preset.state) || !to.exists() && std::fs::copy(self.folder.join(PLUGS).join(&preset.state), &to).is_err() {
+                if !crate::model::safe_state(&preset.state) || !to.exists() && std::fs::copy(self.folder.join(PLUGS).join(&preset.state), &to).and_then(|_| disk::settle(&to)).is_err() {
                     return Err("not_found");
                 }
                 self.cut(|project| {
@@ -2422,6 +2423,7 @@ pub fn unpack(studio: &Shared, ticket: &str, password: &str, alive: &Alive) -> A
         write_json(&coming.join("project.json"), &project).map_err(|_| "disk")?;
         let id = random(6);
         std::fs::rename(&coming, projects.join(&id)).map_err(|_| "disk")?;
+        settle_name(&projects.join(&id));
         Ok(json!({"id": id, "name": project.name}))
     });
     // After a wrong password it stays, for another try.
@@ -2490,6 +2492,7 @@ pub fn export(studio: &Shared, stems: bool, format: String, peak: Option<f32>) -
                 let beside = folder.join("exports").join(format!(".{}.{format}", random(6)));
                 files::write(&sides, project.rate, &format, &project.name, &project.album, &beside).inspect_err(|_| drop(std::fs::remove_file(&beside))).map_err(|error| (error, None))?;
                 std::fs::rename(&beside, folder.join("exports").join(&name)).map_err(|_| ("disk", None))?;
+                settle_name(&folder.join("exports").join(&name));
                 made.push(name);
                 done.fetch_add(1, Relaxed);
             }

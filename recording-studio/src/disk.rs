@@ -22,11 +22,25 @@ pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&beside);
         return Err(error);
     }
-    #[cfg(unix)]
+    settle_name(path);
+    Ok(())
+}
+
+/// Waits until a file that came into its place is on the disk itself. Whatever says that it is there is written after
+/// that: the system keeps new files in memory for half a minute, and a power cut would leave an empty one.
+pub fn settle(path: &Path) -> io::Result<()> {
+    // Windows does it only for somebody who may write.
+    OpenOptions::new().write(true).open(path)?.sync_all()?;
+    settle_name(path);
+    Ok(())
+}
+
+/// The same for the name of a file or a folder, which is part of the folder around it.
+pub fn settle_name(path: &Path) {
+    // Windows opens no folder like this, and does not need it.
     if let Some(folder) = path.parent().and_then(|folder| fs::File::open(folder).ok()) {
         let _ = folder.sync_all();
     }
-    Ok(())
 }
 
 pub fn write_json(path: &Path, data: &impl Serialize) -> io::Result<()> {

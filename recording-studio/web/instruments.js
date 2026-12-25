@@ -227,14 +227,14 @@ function addSounds() {
   const bring = async (files) => {
     const failed = [];
     for (const [index, file] of files.entries()) {
-      const said = (part) => works(true, `${outOf(index + 1, files.length)} · ${t("import_works", file.name)} ${Math.round(part * 100)}%`);
+      const said = (part) => works(true, `${outOf(index + 1, files.length)} · ${t("import_works", withoutEnding(file.name))} ${Math.round(part * 100)}%`);
       said(0);
       try {
         const item = await upload(`library-file?${new URLSearchParams({ name: file.name })}`, file, said);
-        if (item.seconds > LONGEST_SOUND) failed.push(`${file.name}: ${t("error_sample_long")}`); else { fresh.add(item.id); marked.add(item.id); }
+        if (item.seconds > LONGEST_SOUND) failed.push(`${withoutEnding(file.name)}: ${t("error_sample_long")}`); else { fresh.add(item.id); marked.add(item.id); }
       } catch (error) {
         const known = error.code === "already_there" && library.items.filter((item) => item.size === file.size).sort((one, two) => (two.file === file.name) - (one.file === file.name))[0];
-        if (known) { fresh.add(known.id); marked.add(known.id); } else failed.push(`${file.name}: ${error.message}`);
+        if (known) { fresh.add(known.id); marked.add(known.id); } else failed.push(`${withoutEnding(file.name)}: ${error.message}`);
       }
     }
     await readLibrary();

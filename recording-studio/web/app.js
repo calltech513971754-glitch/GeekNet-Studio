@@ -93,6 +93,8 @@ const fileParts = (file) => {
   const [, name, made, kind] = /^(.*?)(?: - (\d{4}-\d\d-\d\d \d\d\.\d\d(?:\.\d\d)?))?\.(\w{2,9})$/.exec(file) ?? [file, file];
   return [h("bdi", {}, name), kind && [" · ", ltr(kind.toUpperCase())], made && [" · ", ltr(made)]];
 };
+/** A message about a file does without its ending. */
+const withoutEnding = (file) => file.replace(/\.\w{2,9}$/, "");
 
 /** Asks for a file that the studio makes at this moment, and lets the browser keep it. */
 async function keepFile(path, name, body) {
@@ -658,7 +660,7 @@ function packProject({ id, name }) {
 /** And back: the project comes in beside the others, and nothing that is there changes. */
 async function unpackProject(file) {
   const bar = h("progress", { max: 1, value: 0, "aria-label": t("unpack_sends") }), state = h("div", { className: "part", role: "status" }, h("div", { className: "toolbar" }, t("unpack_sends"), bar)), closed = new AbortController();
-  const box = dialog(t("unpack_title"), [h("p", {}, h("b", {}, h("bdi", {}, file.name)), " ", h("span", { className: "muted" }, ltr(size(file.size)))), state]);
+  const box = dialog(t("unpack_title"), [h("p", {}, h("b", {}, fileParts(file.name)), " ", h("span", { className: "muted" }, ltr(size(file.size)))), state]);
   let ticket = null;
   box.addEventListener("close", () => { closed.abort(); if (ticket) ask("pack", { do: "drop", file: ticket }).catch(() => {}); });
   try { ticket = (await upload("unpack", file, (part) => { bar.value = part; }, closed.signal)).file; } catch (error) { return state.replaceChildren(h("p", { className: "error" }, error.message)); }
@@ -883,7 +885,7 @@ function activitySettings() {
     part("div", "list scroll-x", () => settingsData.activity, () => h("table", { className: "data" },
       h("thead", {}, h("tr", {}, ["when", "user", "what", "address"].map((name) => h("th", { scope: "col" }, t(`activity_${name}`))))),
       h("tbody", {}, (settingsData.activity ?? []).map((row) => h("tr", {}, h("td", {}, date(row.time)), h("td", {}, ltr(row.user || "—")),
-        h("td", {}, t(`did_${row.what}`), row.more !== null && row.what !== "signed_in" && [" · ", ["downloaded", "export_removed"].includes(row.what) ? fileParts(row.more) : h("bdi", {}, row.what === "sign_in_failed" ? problem(row.more) : String(row.more))]), h("td", {}, ["127.0.0.1", "::1"].includes(row.address) ? t("activity_here") : ltr(row.address)))))))];
+        h("td", {}, t(`did_${row.what}`), row.more !== null && row.what !== "signed_in" && [" · ", ["downloaded", "export_removed", "imported"].includes(row.what) ? fileParts(row.more) : h("bdi", {}, row.what === "sign_in_failed" ? problem(row.more) : String(row.more))]), h("td", {}, ["127.0.0.1", "::1"].includes(row.address) ? t("activity_here") : ltr(row.address)))))))];
 }
 
 const aboutSettings = () => [h("h2", {}, t("settings_about")), h("div", { className: "card" }, h("p", {}, ltr(`GeekNet Recording Studio ${me.version}`)), h("p", {}, t("about_local")), h("p", {}, t("about_korg")), h("p", {}, t("about_vst")), h("p", { className: "muted" }, t("about_sounds")),

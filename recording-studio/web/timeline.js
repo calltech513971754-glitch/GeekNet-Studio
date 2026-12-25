@@ -163,11 +163,11 @@ function trackDialog(track, fresh = false) {
 /** Files that were chosen or dropped become tracks, one after the other. */
 async function bringIn(files) {
   for (const file of files) {
-    toast(t("import_works", file.name));
+    toast(t("import_works", withoutEnding(file.name)));
     try {
-      await upload(`import?${new URLSearchParams({ name: file.name, at: cursor })}`, file, (part) => toast(`${t("import_works", file.name)} ${Math.round(part * 100)}%`));
-      toast(t("import_done", file.name));
-    } catch (error) { return toast(`${file.name}: ${error.message}`); }
+      await upload(`import?${new URLSearchParams({ name: file.name, at: cursor })}`, file, (part) => toast(`${t("import_works", withoutEnding(file.name))} ${Math.round(part * 100)}%`));
+      toast(t("import_done", withoutEnding(file.name)));
+    } catch (error) { return toast(`${withoutEnding(file.name)}: ${error.message}`); }
   }
 }
 

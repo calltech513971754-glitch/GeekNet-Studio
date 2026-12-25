@@ -157,18 +157,18 @@ async function bringSets(files) {
     try {
       ({ id } = await korgDo("begin"));
       let done = 0;
-      for (const [path, file] of set.files) { await upload(`korg-file?${new URLSearchParams({ id, path })}`, file); done += 1; toast(`${set.name}: ${outOf(done, set.files.length)}`); }
+      for (const [path, file] of set.files) { await upload(`korg-file?${new URLSearchParams({ id, path })}`, file); done += 1; toast(`${withoutEnding(set.name)}: ${outOf(done, set.files.length)}`); }
       await korgDo("finish", { id, name: set.name, model });
-      toast(t("set_added", set.name));
-    } catch (error) { toast(`${set.name}: ${error.message}`); if (id) korgDo("drop", { id }).catch(() => {}); }
+      toast(t("set_added", withoutEnding(set.name)));
+    } catch (error) { toast(`${withoutEnding(set.name)}: ${error.message}`); if (id) korgDo("drop", { id }).catch(() => {}); }
   }
   readKorg();
 }
 async function bringZip(file) {
-  const model = await askModel(file.name);
+  const model = await askModel(withoutEnding(file.name));
   if (model === null) return;
-  toast(t("import_works", file.name));
-  try { await upload(`korg-zip?${new URLSearchParams({ name: file.name, model })}`, file, (part) => toast(`${t("import_works", file.name)} ${Math.round(part * 100)}%`)); toast(t("set_added", file.name)); } catch (error) { toast(error.message); }
+  toast(t("import_works", withoutEnding(file.name)));
+  try { await upload(`korg-zip?${new URLSearchParams({ name: file.name, model })}`, file, (part) => toast(`${t("import_works", withoutEnding(file.name))} ${Math.round(part * 100)}%`)); toast(t("set_added", withoutEnding(file.name))); } catch (error) { toast(error.message); }
   readKorg();
 }
 

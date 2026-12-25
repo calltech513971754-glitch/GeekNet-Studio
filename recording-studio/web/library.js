@@ -115,7 +115,7 @@ async function keepFiles(files) {
   const kept = [], failed = [];
   for (const [index, file] of files.entries()) {
     const many = files.length > 1 ? `${outOf(index + 1, files.length)} · ` : "";
-    try { kept.push(await upload(`library-file?${new URLSearchParams({ name: file.name })}`, file, (part) => toast(`${many}${t("import_works", file.name)} ${Math.round(part * 100)}%`))); } catch (error) { failed.push(`${file.name}: ${error.message}`); }
+    try { kept.push(await upload(`library-file?${new URLSearchParams({ name: file.name })}`, file, (part) => toast(`${many}${t("import_works", withoutEnding(file.name))} ${Math.round(part * 100)}%`))); } catch (error) { failed.push(`${withoutEnding(file.name)}: ${error.message}`); }
   }
   toast(failed.length ? failed.slice(0, 3).join(" · ") : t("library_kept", kept.length));
   await readLibrary();
@@ -124,7 +124,7 @@ async function keepFiles(files) {
 
 function editItem({ id, file, about }) {
   const select = (name, key, list, none) => h("select", { name }, options([...(none ? [["", t(none)]] : []), ...list.filter(Boolean).map((value) => [value, t(`${key}_${value}`)])], about[name]));
-  const box = dialog(t("library_edit"), form([h("p", { className: "muted" }, h("bdi", {}, file)), field(t("library_name"), h("input", { name: "name", required: true, maxLength: 100, value: about.name })), h("div", { className: "columns" },
+  const box = dialog(t("library_edit"), form([h("p", { className: "muted" }, fileParts(file)), field(t("library_name"), h("input", { name: "name", required: true, maxLength: 100, value: about.name })), h("div", { className: "columns" },
     field(t("library_kind"), select("kind", "kind", library.kinds)), field(t("library_category"), select("category", "category", library.categories, "library_unknown")),
     field(t("library_tempo"), h("input", { name: "tempo", type: "number", className: "ltr", min: 20, max: 400, step: "any", value: about.tempo ?? "" })), field(t("library_maqam"), select("maqam", "scale", library.maqams, "library_unknown")),
     field(t("library_model"), h("select", { name: "model" }, options([["", t("library_any_model")], ...(korg?.models ?? []).map((model) => [model.id, model.name])], about.model))), field(t("library_license"), select("license", "license", library.licenses, "library_unknown"))),

@@ -619,8 +619,10 @@ def prepare(studio):
     secret = Client(admin.address).sign_in("dana", PASSWORD).secret
     admin.upload("library-file", sound(4, tone=0.3), name="עוד, לה 3.wav")
     admin.upload("library-file", sound(3, tone=0.2), name="Kanun A4 with a name that is rather long.wav")
+    time.sleep(1)       # the newest stands first, and the question about it shows whether its ending stands behind its name
     admin.upload("library-file", STYLE, name="ערב חאפלה.mid")
     admin.do("create", name="מה שנשאר מהקיץ האחרון, גרסה עם תזמורת", client="רנא", album="شمس وقمر", rate=RATE, tempo=74, beats=3)
+    admin.upload("import", sound(2, tone=0.1), name="פלייבק של רנא.wav")
     admin.do("create", name="ליל אהבה", client="להקת הגליל", album="ערב ראשון בגליל", rate=RATE, tempo=90, beats=4)
     admin.do("desk", desk={**admin.whole()["desk"], "count_in": 0, "click": False})
     for name, inputs in (("סמיר, קול ראשי", [0]), ("עוד", [100, 101]), ("להקה עם שם ארוך במיוחד", [102, 103])):
