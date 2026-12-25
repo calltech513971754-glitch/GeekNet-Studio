@@ -40,29 +40,18 @@ if after == "application":
 import by_hand  # noqa: E402
 import pages  # noqa: E402
 
-DRAWS = "() => Promise.race([new Promise((go) => requestAnimationFrame(() => requestAnimationFrame(() => go(true)))), new Promise((go) => setTimeout(go, 1500))])"
+waits = by_hand.Hands.drawn
 
 
 def drawn(self):
-    for turn in range(20):
-        if self.run(DRAWS):
-            if turn:
-                print(f"it draws again after {turn}", flush=True)
-            return
-        if turn in (0, 4, 19):
-            on_screen(f"nothing is drawn, {turn}")
-        by_hand.events(f"key code {by_hand.ESCAPE}")
-        time.sleep(1)
-    for name, does in (("comes to the front", lambda: ask("osascript", "-e", 'tell application "Safari" to activate')),
-                       ("a click on its title", lambda: by_hand.events("click at {700, 40}")),
-                       ("Return", lambda: by_hand.events(f"key code {by_hand.RETURN}"))):
-        print(name, does(), flush=True)
-        time.sleep(1)
-        by_hand.events(f"key code {by_hand.ESCAPE}")
-        time.sleep(1)
-        if self.run(DRAWS):
-            return print("this helped:", name, flush=True)
-    raise AssertionError("Safari draws nothing")
+    began = time.monotonic()
+    try:
+        waits(self)
+    except AssertionError:
+        on_screen("nothing is drawn")
+        raise
+    if time.monotonic() - began > 3:
+        print(f"Safari stood still for {time.monotonic() - began:.0f} seconds", flush=True)
 
 
 by_hand.Hands.drawn = drawn
