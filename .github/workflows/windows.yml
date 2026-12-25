@@ -1,0 +1,42 @@
+# Only for a while: how far the recording studio gets on Windows.
+name: Windows
+on:
+  push:
+    branches: [claude/project-thread-98ux75]
+    paths: [".github/windows/**", ".github/workflows/windows.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: recording-studio
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: .
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: git apply .github/windows/changes.diff && git status --short
+        working-directory: .
+      - name: What there is
+        shell: pwsh
+        run: |
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
+          Get-Service Audiosrv, AudioEndpointBuilder | Format-Table Name, Status
+          python --version; rustc -vV; Get-Command chromedriver, msedgedriver, geckodriver -ErrorAction SilentlyContinue | Format-Table Name, Version
+      - run: rustup update stable --no-self-update && cargo build --release --locked && ls -l target/release/geeknet-recording.exe
+      - run: cargo test --release --locked
+        if: ${{ !cancelled() }}
+      - name: The whole program, as people and strangers use it
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        run: PROGRAM="$(cygpath -w "$PWD/target/release/geeknet-recording.exe")" python -B -m unittest discover -s tests 2>&1 | grep -v ResourceWarning | tail -400

@@ -1,0 +1,226 @@
+diff --git a/recording-studio/src/main.rs b/recording-studio/src/main.rs
+index 18c8830..ce1b169 100644
+--- a/recording-studio/src/main.rs
++++ b/recording-studio/src/main.rs
+@@ -169,7 +169,7 @@ fn explain(code: &'static str) -> Box<dyn Error> {
+ /// systemd names the folder of a service; for a person it is in their own home.
+ fn data_folder() -> PathBuf {
+     let named = ["GEEKNET_RECORDING_DATA", "STATE_DIRECTORY"].iter().find_map(std::env::var_os);
+-    named.map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("GeekNet Recording"))
++    named.map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default()).join("GeekNet Recording"))
+ }
+ 
+ fn known(folder: &Path) -> std::io::Result<Net> {
+@@ -355,10 +355,8 @@ fn run(folder: &Path, open: bool, front: &Arc<Front>) -> Result<(), Box<dyn Erro
+     run_copies(&studio);
+     look_after(&studio, folder);
+     if open {
+-        #[cfg(target_os = "macos")]
+-        let _ = Command::new("open").arg(&here).spawn();
+-        #[cfg(not(target_os = "macos"))]
+-        let _ = Command::new("xdg-open").arg(&here).spawn();
++        let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
++        let _ = Command::new(opener).arg(&here).spawn();
+     }
+     let ended = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build()?.block_on(answer(app, listener, folder, front));
+     Studio::close(&studio);
+@@ -471,6 +469,21 @@ async fn asked_to_stop() {
+         }
+         return;
+     }
++    // Its window was closed, or somebody signs out or switches the computer off.
++    #[cfg(windows)]
++    {
++        use tokio::signal::windows::{ctrl_break, ctrl_close, ctrl_logoff, ctrl_shutdown};
++        if let (Ok(mut asked), Ok(mut closed), Ok(mut leaves), Ok(mut off)) = (ctrl_break(), ctrl_close(), ctrl_logoff(), ctrl_shutdown()) {
++            tokio::select! {
++                _ = tokio::signal::ctrl_c() => {}
++                _ = asked.recv() => {}
++                _ = closed.recv() => {}
++                _ = leaves.recv() => {}
++                _ = off.recv() => {}
++            }
++            return;
++        }
++    }
+     let _ = tokio::signal::ctrl_c().await;
+ }
+ 
+diff --git a/recording-studio/tests/computer.py b/recording-studio/tests/computer.py
+new file mode 100644
+index 0000000..cb882f0
+--- /dev/null
++++ b/recording-studio/tests/computer.py
+@@ -0,0 +1,64 @@
++"""What the tests do to running programs, as a computer does it that stands still or loses its power. Standard library only."""
++
++import os
++import signal
++import subprocess
++import sys
++
++WINDOWS = sys.platform == "win32"
++# In a group of its own, so that all of it can be ended at once, and be asked to stop.
++ALONE = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WINDOWS else {"start_new_session": True}
++
++
++def children(program, word=None):
++    """The numbers of the programs that this one started; word: only those that were called with it."""
++    if not WINDOWS:
++        return [int(number) for number in subprocess.run(["pgrep", "-P", str(program), *(["-f", f" {word}$"] if word else [])], capture_output=True, text=True).stdout.split()]
++    asked = f"Get-CimInstance Win32_Process -Filter 'ParentProcessId={program}' | ForEach-Object {{ \"$($_.ProcessId) $($_.CommandLine)\" }}"
++    lines = subprocess.run(["powershell", "-NoProfile", "-Command", asked], capture_output=True, text=True).stdout.splitlines()
++    return [int(line.split()[0]) for line in lines if line.strip() and (word is None or line.rstrip().endswith(f" {word}"))]
++
++
++def _windows(program, act):
++    import ctypes
++    kernel, inner = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
++    kernel.OpenProcess.restype = ctypes.c_void_p
++    handle = ctypes.c_void_p(kernel.OpenProcess(0x1FFFFF, False, program))
++    assert handle, f"there is no program {program}"
++    {"hold": inner.NtSuspendProcess, "go on": inner.NtResumeProcess, "fall": lambda handle: kernel.TerminateProcess(handle, 9)}[act](handle)
++    kernel.CloseHandle(handle)
++
++
++def hold(program):
++    """It stands still."""
++    _windows(program, "hold") if WINDOWS else os.kill(program, signal.SIGSTOP)
++
++
++def go_on(program):
++    _windows(program, "go on") if WINDOWS else os.kill(program, signal.SIGCONT)
++
++
++def fall(program):
++    """It is gone, without a word."""
++    _windows(program, "fall") if WINDOWS else os.kill(program, signal.SIGKILL)
++
++
++def everything(process):
++    """The program and all that it started, its engine too."""
++    return [process.pid, *children(process.pid)]
++
++
++def pull_the_plug(process):
++    """Everything that runs is gone at once."""
++    if WINDOWS:
++        for program in everything(process):
++            fall(program)
++    else:
++        os.killpg(process.pid, signal.SIGKILL)
++    process.wait()
++
++
++def stop(process):
++    """Asks it to stop, as the system does."""
++    process.send_signal(signal.CTRL_BREAK_EVENT) if WINDOWS else process.terminate()
++    return process.wait(20)
+diff --git a/recording-studio/tests/test_whole.py b/recording-studio/tests/test_whole.py
+index f21cc97..c3601d1 100644
+--- a/recording-studio/tests/test_whole.py
++++ b/recording-studio/tests/test_whole.py
+@@ -14,7 +14,6 @@ import math
+ import os
+ import re
+ import shutil
+-import signal
+ import socket
+ import ssl
+ import subprocess
+@@ -28,10 +27,11 @@ from pathlib import Path
+ from unittest import mock
+ 
+ sys.path.insert(0, str(Path(__file__).parent))
++import computer
+ from client import Client, Live, Refused, one_time_code
+ 
+ HERE = Path(__file__).resolve().parent.parent
+-BUILT = [HERE / "target" / kind / "geeknet-recording" for kind in ("release", "debug")]
++BUILT = [HERE / "target" / kind / f"geeknet-recording{'.exe' if computer.WINDOWS else ''}" for kind in ("release", "debug")]
+ PROGRAM = os.environ.get("PROGRAM") or str(max((path for path in BUILT if path.exists()), key=lambda path: path.stat().st_mtime, default=BUILT[0]))
+ PASSWORD = "a password for tests"
+ RATE = 48000
+@@ -61,7 +61,7 @@ class Studio:
+     def start(self):
+         self.output = open(self.folder / "output.txt", "ab+")       # noqa: SIM115, it lives as long as the program
+         begin = self.output.seek(0, os.SEEK_END)
+-        self.process = subprocess.Popen([PROGRAM, "run"], env=self.settings, stdout=self.output, stderr=subprocess.STDOUT, start_new_session=True)
++        self.process = subprocess.Popen([PROGRAM, "run"], env=self.settings, stdout=self.output, stderr=subprocess.STDOUT, **computer.ALONE)
+         atexit.register(lambda process=self.process: process.poll() is None and process.kill())     # when somebody stops the tests
+         self.client = Client(f"{'https' if self.network else 'http'}://127.0.0.1:{self.port}")
+         end = time.monotonic() + 20
+@@ -94,12 +94,10 @@ class Studio:
+ 
+     def pull_the_plug(self):
+         """Everything that runs is gone at once, the engine too."""
+-        os.killpg(self.process.pid, signal.SIGKILL)
+-        self.process.wait()
++        computer.pull_the_plug(self.process)
+ 
+     def stop(self):
+-        self.process.terminate()
+-        return self.process.wait(20)
++        return computer.stop(self.process)
+ 
+     def end(self):
+         if self.process.poll() is None:
+@@ -408,9 +406,12 @@ class Song(unittest.TestCase):
+         self.client.do("desk", desk={**self.client.whole()["desk"], "looped": False, "punch": False, "count_in": 0})
+ 
+         def stand_still():
+-            os.killpg(self.studio.process.pid, signal.SIGSTOP)
++            programs = computer.everything(self.studio.process)
++            for program in programs:
++                computer.hold(program)
+             time.sleep(0.6)
+-            os.killpg(self.studio.process.pid, signal.SIGCONT)
++            for program in programs:
++                computer.go_on(program)
+ 
+         clip, = self.sing(0, RATE, "pause", stand_still)
+         at = self.client.whole()["current"]["paused"]
+@@ -648,8 +649,7 @@ class Trouble(unittest.TestCase):
+         self.client.until(lambda state: state["now"].get("recording") and state["now"]["position"] >= seconds * RATE, 20, "recording")
+ 
+     def engine(self):
+-        children = subprocess.run(["pgrep", "-P", str(self.studio.process.pid), "-f", " engine$"], capture_output=True, text=True).stdout.split()
+-        return int(children[0]) if children else None
++        return next(iter(computer.children(self.studio.process.pid, "engine")), None)
+ 
+     def whole(self, take):
+         """The recording has every sample: the second input of the test card counts them. What was heard in the last moment before
+@@ -686,7 +686,7 @@ class Trouble(unittest.TestCase):
+ 
+     def test_the_engine_falls(self):
+         self.begin(3)
+-        os.kill(self.engine(), signal.SIGKILL)
++        computer.fall(self.engine())
+         self.client.until(lambda state: "recovered" in [note["code"] for note in state["whole"]["notes"]], 10, "the recording")
+         self.assertEqual(codes(self.client), ["engine_fell", "recovered"])
+         self.assertGreater(self.whole(self.client.project()["tracks"][0]["takes"][0]), 2.5)
+@@ -696,7 +696,7 @@ class Trouble(unittest.TestCase):
+ 
+     def test_an_engine_that_stands_still_holds_nobody_up(self):
+         """On a Mac it waits like this until somebody has answered whether the studio may hear the microphones."""
+-        os.kill(self.engine(), signal.SIGSTOP)
++        computer.hold(self.engine())
+         time.sleep(1.5)
+         began = time.monotonic()
+         self.assertEqual(self.studio.stop(), 0)
+@@ -739,12 +739,12 @@ class Trouble(unittest.TestCase):
+     def test_a_recording_ends_although_the_engine_stands_still(self):
+         self.begin(1)
+         engine = self.engine()
+-        os.kill(engine, signal.SIGSTOP)
++        computer.hold(engine)
+         time.sleep(2.5)
+-        os.kill(engine, signal.SIGCONT)                                 # the whole computer was held up, and goes on
++        computer.go_on(engine)                                          # the whole computer was held up, and goes on
+         self.client.until(lambda state: state["now"].get("position", 0) > 4 * RATE, 10, "the music after it")
+         self.assertEqual((self.client.state()["recording"], codes(self.client)), (True, []))
+-        os.kill(engine, signal.SIGSTOP)
++        computer.hold(engine)
+         time.sleep(10.5)
+         self.client.do("stop")
+         self.client.until(lambda state: not state["recording"], 10, "the end")
