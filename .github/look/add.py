@@ -1,0 +1,61 @@
+"""The recording studio comes onto a computer that the disc of 24 December has installed. Only for a while.
+python3 add.py OLD.iso FOLDER [--bios]"""
+import importlib
+import shutil
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "iso"))
+trial = importlib.import_module("try")
+old, folder = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+bios = "--bios" in sys.argv
+before, after = folder / "before", folder / "after"
+FILE = "https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/download/disc-all-2026.12.25-81/geeknet-recording-linux.tar.gz"
+
+sys.argv = ["try.py", str(old), str(before), *(["--bios"] if bios else [])]
+try:
+    trial.main()
+except SystemExit as reason:        # what is wrong with it is known
+    print("the earlier disc:", str(reason)[-300:], flush=True)
+time.sleep(3)
+after.mkdir()
+for one in ("disk.qcow2", "vars.fd"):
+    shutil.move(before / one, after / one)
+ports = {trial.PORT: 8480, trial.OTHER_PORT: 9000, trial.SSH_PORT: 22, trial.RECORDING_PORT: 8490}
+computer = trial.Computer(after, "-nic", "user" + "".join(f",hostfwd=tcp:127.0.0.1:{port}-:{inside}" for port, inside in ports.items()), bios=bios)
+computer.wait_for(trial.OTHER_PORT, 300)
+time.sleep(20)
+root = f"echo '{trial.PASSWORD}' | sudo -S -p '' "
+
+
+def says(command):
+    done = trial.over_ssh(after, command)
+    print(f"$ {command[:150]}\n{done.stdout[-3500:]}{done.stderr[-1500:]}", flush=True)
+    return done
+
+
+started = "systemctl show geeknet-studio -p ActiveEnterTimestamp -p NRestarts"
+first = says(started).stdout
+says(root + "true; free -h; df -h /; " + root + "cat /dev/vcs1 | fold -w 80 | grep -v '^ *$'")
+says(f"curl -fsSLO {FILE} && tar -xzf geeknet-recording-linux.tar.gz && ls -la geeknet-recording")
+done = says(f"(echo '{trial.PASSWORD}'; sleep 1; echo y) > answers; sudo -S -p '' sh geeknet-recording/install.sh < answers")
+if done.returncode:
+    computer.give_up("the recording studio did not come onto it")
+computer.wait_for(trial.RECORDING_PORT, 60)
+if says(started).stdout != first:
+    computer.give_up("the live studio was started anew")
+says("systemctl is-active geeknet-studio geeknet-recording; geeknet-recording 2>&1 | head -20; ls -l /etc/issue.d; cat /run/geeknet-recording/console.issue /run/geeknet-studio/console.issue")
+says("systemctl --failed --no-legend --plain")
+computer.show("before-the-restart")
+computer.tell("system_reset")
+computer.wait_for(trial.RECORDING_PORT, 300)
+computer.wait_for(trial.OTHER_PORT, 60)
+time.sleep(20)
+says("systemctl is-active geeknet-studio geeknet-recording getty@tty1; " + root + "cat /dev/vcs1 | fold -w 80 | grep -v '^ *$'")
+computer.show("after-the-restart")
+computer.press("alt+f2")
+time.sleep(8)
+computer.show("after-alt-and-f2")
+says(root + "cat /dev/vcs2 | fold -w 80 | grep -v '^ *$'")
+computer.process.kill()
