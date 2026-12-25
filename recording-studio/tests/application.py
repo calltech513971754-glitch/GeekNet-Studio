@@ -304,7 +304,7 @@ def window(application):
 
 def awake():
     """What the application itself says to macOS against going to sleep. An open card does too, in the name of macOS."""
-    return [line for line in run("pmset", "-g", "assertions").stdout.splitlines() if "(geeknet-recording)" in line and "PreventUserIdleSystemSleep" in line]
+    return next((line.strip() for line in run("pmset", "-g", "assertions").stdout.splitlines() if "The studio is at work" in line and "Idle" in line), None)
 
 
 def recording(application):
@@ -321,7 +321,7 @@ def recording(application):
     assert not awake(), awake()
     client.do("record", **{"from": 0})
     client.until(lambda state: state["now"].get("recording") and state["now"]["position"] > RATE, 60, "a recording")
-    until(awake, "a Mac that stays awake", 10)
+    print(until(awake, "a Mac that stays awake", 10))
     question = lambda: [button for button in buttons() if button.title.startswith("Stop")]
     quit_it()
     until(question, "a question")
