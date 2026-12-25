@@ -19,8 +19,9 @@ autoinstall:
     install-server: true
     allow-pw: true
   late-commands:
-    # The recordings need the whole disk, also when the installer was left at its defaults.
-    - lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv || true
+    # The recordings need the whole disk, also when the installer was left at its defaults. The name of what it made there is
+    # another one when a second disk of the computer has an Ubuntu already.
+    - lvextend -r -l +100%FREE "$(findmnt -n -o SOURCE /target)" || true
     - mkdir -p /target/mnt/geeknet
     - mount --bind /cdrom/geeknet /target/mnt/geeknet
     - curtin in-target -- sh /mnt/geeknet/setup.sh

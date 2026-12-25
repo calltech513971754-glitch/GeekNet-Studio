@@ -107,6 +107,7 @@ def disc_with_answers(folder):
     secret = subprocess.run(["openssl", "passwd", "-6", PASSWORD], capture_output=True, text=True, check=True).stdout.strip()
     text = (Path(__file__).parent / "autoinstall.yaml").read_text(encoding="utf-8")
     text = re.sub(r"\n  interactive-sections: .*", "", text) + ANSWERS.lstrip("\n").replace("PASSWORD-HASH", secret) + "  shutdown: poweroff\n"
+    text = text.replace("sizing-policy: all", "sizing-policy: scaled")      # as on the installer's own page
     (seed / "user-data").write_text(text, encoding="utf-8")
     (seed / "meta-data").write_text("")
     subprocess.run(["xorriso", "-as", "mkisofs", "-quiet", "-V", "CIDATA", "-J", "-r", "-o", str(folder / "seed.iso"), str(seed)], check=True)
@@ -316,6 +317,9 @@ def main():
                               "loginctl show-user studio > /dev/null && echo login; systemctl is-active geeknet-studio systemd-logind fail2ban").stdout.split()
     if checks != ["log", "ok", "login", *["active"] * 3]:
         computer.give_up(f"what the person can reach is not right: {checks}")
+    size = over_ssh(folder, "df --output=size -BG / | tail -1").stdout.strip()
+    if int(size.rstrip("G") or 0) < 30:
+        computer.give_up(f"the recordings have only {size} of the disk")
     print(over_ssh(folder, "grep -E '^(Commandline|Upgrade|Downgrade|Error)' /var/log/apt/history.log | cut -c1-250").stdout, flush=True)
     if not bios and "enabled" not in over_ssh(folder, "mokutil --sb-state").stdout:
         computer.give_up("the computer did not start with Secure Boot")
