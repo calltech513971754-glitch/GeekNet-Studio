@@ -386,6 +386,9 @@ def asked(application):
     except AssertionError:
         print("    the question itself does not come onto this screen")
         quit_it()
+        application.gone()
+        # It goes on waiting for an answer, and macOS lets no program open a card before that, also the other tests'.
+        print(run("sudo", "-n", "killall", "-9", "tccd"))
     else:
         application.picture("microphones")
         press(question()[0])
@@ -396,6 +399,11 @@ def asked(application):
         quit_it()
     application.gone()
     answer(True)
+    application.open()
+    application.enter()
+    application.client.until(lambda state: state["now"].get("card"), 60, "an open card after a yes")
+    quit_it()
+    application.gone()
 
 
 def languages(application):
