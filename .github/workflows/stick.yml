@@ -1,0 +1,46 @@
+# Only for a while: the disc of version 0.6.2 as a USB stick, which is how people bring it to a computer.
+name: Stick
+on:
+  push:
+    branches: [claude/project-thread-98ux75]
+    paths: [".github/workflows/stick.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  stick:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso qemu-system-x86 qemu-utils ovmf python3-pil
+      - run: sudo mkdir -p /mnt/disc && sudo chown "$USER" /mnt/disc && df -h / /mnt
+      - name: The disc that people fetch
+        run: |
+          curl -fsSL --retry 3 -O https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/download/disc-all-2026.12.25-65/geeknet-all.iso
+          echo "19af8a5320ba7ee28f7b082e0472d3b2e0c6cd43567c454ac3e972380a670562  geeknet-all.iso" | sha256sum -c
+      - name: Keep the test studios away from the makers' servers
+        run: grep -oh "https://[a-z0-9.-]*workers\.dev" studio/*.py | sort -u | sed "s,https://,0.0.0.0 ," | sudo tee -a /etc/hosts
+      - name: Install from it on two empty computers, a new one and an old one
+        run: |
+          sudo chmod 666 /dev/kvm
+          python3 -u iso/try.py geeknet-all.iso /mnt/disc/try --recording > uefi.txt 2>&1 & new=$!
+          python3 -u iso/try.py geeknet-all.iso /mnt/disc/try-bios --recording --bios > bios.txt 2>&1 & old=$!
+          failed=0
+          wait $new || failed=1
+          wait $old || failed=1
+          grep -v "a PNG in base64" uefi.txt bios.txt
+          exit $failed
+      - name: Pictures
+        if: ${{ !cancelled() }}
+        run: |
+          ls /mnt/disc/try /mnt/disc/try-bios
+          grep -h "stuck, a PNG in base64" uefi.txt bios.txt | cut -c1-400000 || true
+          for one in try/install-000 try/install-001 try/install-002 try-bios/install-000 try-bios/install-001 try-bios/install-002; do
+            [ -f "/mnt/disc/$one.png" ] || continue
+            python3 -c "import sys; from PIL import Image; Image.open(sys.argv[1]).convert('RGB').save('/tmp/one.jpg', quality=50)" "/mnt/disc/$one.png"
+            echo "$(echo "$one" | tr / _).jpg, a JPEG in base64: $(base64 -w0 /tmp/one.jpg)"; sleep 1
+          done

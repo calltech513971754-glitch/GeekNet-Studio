@@ -1,8 +1,9 @@
 """Installs the disc on an empty virtual computer, starts it, and checks
 that the studio answers, also after a fixed address and another port are chosen on the first screen.
 
-    try.py DISC.iso FOLDER [--bios] [--recording]
+    try.py DISC.iso FOLDER [--bios] [--dvd] [--recording]
 
+--dvd: from a DVD, and not from a USB stick as most people do.
 --recording: the recording studio is on the disc too. It then records from the computer's sound card, and the
 power goes out in the middle of a recording.
 
@@ -202,7 +203,9 @@ def main():
     patience = 1 if os.access("/dev/kvm", os.W_OK) else 8
 
     # Without a network, so the disc has to hold everything.
-    computer = Computer(folder, "-cdrom", str(disc), "-drive", f"file={folder}/seed.iso,media=cdrom,index=3", "-nic", "none", "-boot", "d", bios=bios)
+    drive = "ide-cd" if "--dvd" in sys.argv else "usb-storage,removable=on"
+    computer = Computer(folder, "-device", "qemu-xhci", "-drive", f"if=none,id=disc,format=raw,snapshot=on,file={disc}", "-device", f"{drive},drive=disc,bootindex=0",
+                        "-drive", f"file={folder}/seed.iso,media=cdrom,index=3", "-nic", "none", bios=bios)
     started = time.monotonic()
     while computer.process.poll() is None:
         passed = time.monotonic() - started
