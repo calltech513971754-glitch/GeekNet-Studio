@@ -21,6 +21,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$work/icon.iconset" -o "$app/Contents/Resources/icon.icns"
 codesign --force --sign - --identifier studio.geeknet.recording "$app"
-codesign --verify --strict "$app"
+# Of both halves: by itself it looks only at the one for this Mac, and Apple silicon starts nothing with a wrong signature.
+codesign --verify --strict --all-architectures "$app"
 ditto -c -k --keepParent "$app" "$output"
 rm -rf "$work"

@@ -129,8 +129,8 @@ jobs:
         with:
           name: ${{ matrix.os }}
           path: recording-studio/GeekNet-Recording-Mac.zip
-      # Some tests listen by the clock, and these computers are busy: two at a time.
-      - run: cargo test --release --locked --target "$(rustc -vV | sed -n 's/^host. //p')" -- --test-threads=2
+      # Some tests listen by the clock, and these computers are busy: one after the other.
+      - run: cargo test --release --locked --target "$(rustc -vV | sed -n 's/^host. //p')" -- --test-threads=1
       - name: The whole program, as people and strangers use it
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests

@@ -663,8 +663,8 @@ pub mod tests {
         let mut card = Card::new("through", &["gain", "mono"]);
         let knobs = card.until("plug_knobs");
         let names: Vec<_> = knobs["knobs"].as_array().unwrap().iter().map(|knob| (knob["name"].as_str().unwrap(), knob["group"].as_str().unwrap(), knob["text"].as_str().unwrap(), knob["steps"].as_u64().unwrap())).collect();
-        assert_eq!(names, [("Gain", "Sound", "0.0 dB", 0), ("Delay", "Sound", "0 samples", 9600), ("Trouble", "Tests/More", "None", 4), ("Follow", "Tests/More", "Off", 1), ("Twice", "Tests/More", "0.0 dB", 0), ("Shape", "Tests/More", "Shape 0", 22)]);
-        assert_eq!(knobs["knobs"][2]["choices"], json!(["None", "Falls", "Hangs", "Nonsense", "Falls later"]));
+        assert_eq!(names, [("Gain", "Sound", "0.0 dB", 0), ("Delay", "Sound", "0 samples", 9600), ("Trouble", "Tests/More", "None", 5), ("Follow", "Tests/More", "Off", 1), ("Twice", "Tests/More", "0.0 dB", 0), ("Shape", "Tests/More", "Shape 0", 22)]);
+        assert_eq!(knobs["knobs"][2]["choices"], json!(["None", "Falls", "Hangs", "Nonsense", "Falls later", "Slow at first"]));
         assert_eq!((&knobs["knobs"][5]["choices"][13], knobs["knobs"][5]["choices"].as_array().unwrap().len()), (&json!("Shape 13"), 23));
         let ready = card.until("plug_ready");
         assert_eq!((&ready["delay"], &ready["plugs"][0]["mono"], &ready["plugs"][1]["mono"], &ready["plugs"][1]["error"]), (&json!(0), &json!(false), &json!(true), &Value::Null), "{ready}");
@@ -889,9 +889,9 @@ pub mod tests {
     #[test]
     fn an_export_waits_for_every_piece() {
         let shelf = Shelf::new("export");
-        // The second one has its delay only after it has worked for a moment.
-        for (delay, code) in [(0, "gain"), (1000, "gain"), (9600, "gain"), (1000, "late")] {
-            let second = Fitted { code: format!("geeknet.test.{code}"), ..shelf.set(2, &[(DELAY, delay as f64)]) };
+        // "late" has its delay only after it has worked for a moment, and takes its time until then when it is slow at first.
+        for (delay, code, trouble) in [(0, "gain", 0.0), (1000, "gain", 0.0), (9600, "gain", 0.0), (1000, "late", 0.0), (1000, "late", 5.0)] {
+            let second = Fitted { code: format!("geeknet.test.{code}"), ..shelf.set(2, &[(DELAY, delay as f64), (TROUBLE, trouble)]) };
             let mut patient = Patient::new(shelf.fit(vec![shelf.set(1, &[(DELAY, delay as f64)]), second, shelf.plug(3, "gain")])).unwrap();
             patient.begin().unwrap();
             let sound = |at: usize| (at as f32 * 0.01).sin();

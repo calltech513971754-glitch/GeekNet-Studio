@@ -173,11 +173,14 @@ impl Front {
 }
 
 /// Many know how late they are only after they have worked for a moment, and say so later still. So they all work on
-/// silence, until none of them has changed its delay for a while. An export cannot correct itself later: it waits longer.
+/// silence, until none of them has changed its delay for a while. That counts in time and in pieces of sound, because one
+/// that is slow at first, or a computer that is busy, does not come far in the time. An export cannot correct itself
+/// later: it waits longer.
 fn settle(fronts: &mut [Front], links: &mut [Link], fit: &Fit, works: impl Fn(usize)) {
-    let (quiet, most) = if fit.offline { (150, 2000) } else { (60, 500) };
-    let (began, mut since) = (Instant::now(), Instant::now());
-    while since.elapsed() < Duration::from_millis(quiet) && began.elapsed() < Duration::from_millis(most) {
+    let (quiet, few, most) = if fit.offline { (150, 15, 2000) } else { (60, 6, 500) };
+    let (began, mut since, mut pieces, mut calm) = (Instant::now(), Instant::now(), 0, 0);
+    while (since.elapsed() < Duration::from_millis(quiet) || calm < few) && (began.elapsed() < Duration::from_millis(most) || pieces < 4 * few) {
+        (pieces, calm) = (pieces + 1, calm + 1);
         run_loop();
         for (number, (front, link)) in fronts.iter_mut().zip(links.iter_mut()).enumerate() {
             works(number + 1); // so that it is known which one fell
@@ -187,7 +190,7 @@ fn settle(fronts: &mut [Front], links: &mut [Link], fit: &Fit, works: impl Fn(us
             }
             front.look_after(link);
             if front.delay() != before {
-                since = Instant::now();
+                (since, calm) = (Instant::now(), 0);
             }
         }
         std::thread::sleep(Duration::from_millis(10));

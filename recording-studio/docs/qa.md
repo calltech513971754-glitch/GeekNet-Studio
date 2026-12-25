@@ -1,6 +1,6 @@
 # QA report
 
-As of 25 December 2026, version 0.3.2.
+As of 25 December 2026, version 0.3.3.
 
 **No real sound card, microphone, KORG, tablet or QNAP has been tried yet, and no person has opened the application on a Mac.** Everything below ran on computers of GitHub and on a developer's computer without sound. The sound cards were these three:
 
@@ -101,6 +101,7 @@ As of 25 December 2026, version 0.3.2.
 - Between Hebrew and Arabic words "90 Hz" read "Hz 90", and so did the sample rates of a new project and the levels of an export.
 - In Firefox the sliders were nearly white on the dark pages.
 - With a finger the sliders lay too close to each other, and on an upright tablet those of the keys were as short as a fingertip.
+- An export could put a track in the wrong place when one of its plug-ins says only while it works how late it is, and the computer was busy at that moment or the plug-in slow at first. GitHub's busy Mac showed it.
 
 ## What only a real device can tell
 

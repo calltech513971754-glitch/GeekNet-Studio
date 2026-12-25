@@ -21,13 +21,13 @@ use std::ptr::{null, null_mut};
 
 /// Name, least, most and usual value. The ones with whole numbers have steps.
 const KNOBS: [(&str, f64, f64, f64, bool); 6] =
-    [("Gain", -60.0, 12.0, 0.0, false), ("Delay", 0.0, 9600.0, 0.0, true), ("Trouble", 0.0, 4.0, 0.0, true), ("Follow", 0.0, 1.0, 0.0, true), ("Twice", -60.0, 12.0, 0.0, false), ("Shape", 0.0, 1.0, 0.0, true)];
+    [("Gain", -60.0, 12.0, 0.0, false), ("Delay", 0.0, 9600.0, 0.0, true), ("Trouble", 0.0, 5.0, 0.0, true), ("Follow", 0.0, 1.0, 0.0, true), ("Twice", -60.0, 12.0, 0.0, false), ("Shape", 0.0, 1.0, 0.0, true)];
 /// So many shapes lie between 0 and 1, as in some real ones, although each should have a whole number.
 const SHAPES: f32 = 23.0;
 fn shape(value: f64) -> f32 {
     (value as f32 * (SHAPES - 1.0)).trunc()
 }
-const TROUBLES: [&str; 5] = ["None", "Falls", "Hangs", "Nonsense", "Falls later"];
+const TROUBLES: [&str; 6] = ["None", "Falls", "Hangs", "Nonsense", "Falls later", "Slow at first"];
 
 struct Gain {
     host: *const clap_host,
@@ -107,6 +107,7 @@ unsafe extern "C" fn process(plugin: *const clap_plugin, process: *const clap_pr
             2 => loop {
                 std::hint::spin_loop();
             },
+            5 if gain.worked < 1500 => std::thread::sleep(std::time::Duration::from_millis(200)),
             _ => {}
         }
         let amplitude = if gain.values[2] == 3.0 { f32::NAN } else { 10f32.powf(gain.values[0] as f32 / 20.0) };
@@ -174,7 +175,7 @@ unsafe extern "C" fn as_text(_: *const clap_plugin, id: u32, value: f64, out: *m
     let text = match id {
         0 | 4 => format!("{value:.1} dB"),
         1 => format!("{value:.0} samples"),
-        2 => TROUBLES[value as usize % 5].into(),
+        2 => TROUBLES[value as usize % TROUBLES.len()].into(),
         5 => format!("Shape {}", shape(value)),
         _ => if value >= 1.0 { "On" } else { "Off" }.into(),
     };
