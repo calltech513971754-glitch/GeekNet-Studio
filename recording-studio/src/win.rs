@@ -680,26 +680,31 @@ impl Host {
     fn fit(&self, place: Option<(i32, i32)>) {
         let Some(look) = self.dressed() else { return };
         let (window, wide, edge) = (self.window.get(), look.dots(WIDTH), look.dots(EDGE));
-        let mut top = look.dots(20);
         // SAFETY: all of it is about this window and its parts, and the places that are written to are there.
         unsafe {
-            for (part, room) in PARTS {
-                if GetWindowLongW(self.part(part), GWL_STYLE) as u32 & WS_VISIBLE == 0 {
-                    continue;
-                }
-                let (width, height) = self.size(part, &look);
-                top += look.dots(room);
-                SetWindowPos(self.part(part), null_mut(), edge + (wide - width) / 2, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
-                top += height;
-            }
-            let mut frame = RECT { left: 0, top: 0, right: wide + 2 * edge, bottom: top + look.dots(20) };
-            AdjustWindowRectExForDpi(&mut frame, STYLE, 0, GetWindowLongW(window, GWL_EXSTYLE) as u32, look.dpi);
-            let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
-            // Where it is, or in the middle at first, and always as a whole on the screen.
             let (mut now, mut screen) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
             GetWindowRect(window, &mut now);
             GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut screen);
             let work = screen.rcWork;
+            let mut frame = RECT { left: 0, top: 0, right: wide + 2 * edge, bottom: 2 * look.dots(20) };
+            AdjustWindowRectExForDpi(&mut frame, STYLE, 0, GetWindowLongW(window, GWL_EXSTYLE) as u32, look.dpi);
+            let seen = |part: Part| part == Icon || GetWindowLongW(self.part(part), GWL_STYLE) as u32 & WS_VISIBLE != 0;
+            let mut parts: Vec<_> = PARTS.into_iter().filter(|(part, _)| seen(*part)).map(|(part, room)| (part, look.dots(room), self.size(part, &look))).collect();
+            let high = |parts: &[(Part, i32, (i32, i32))]| frame.bottom - frame.top + parts.iter().map(|(_, room, (_, height))| room + height).sum::<i32>();
+            // On a small screen with large letters the picture is what can be missed, and not the last button.
+            let fits = high(&parts) <= work.bottom - work.top;
+            ShowWindow(self.part(Icon), if fits { SW_SHOWNA } else { SW_HIDE });
+            if !fits {
+                parts.remove(0);
+            }
+            let (width, height) = (frame.right - frame.left, high(&parts));
+            let mut top = look.dots(20);
+            for (part, room, (width, height)) in parts {
+                top += room;
+                SetWindowPos(self.part(part), null_mut(), edge + (wide - width) / 2, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+                top += height;
+            }
+            // Where it is, or in the middle at first, and always as a whole on the screen.
             let middle = || (work.left + (work.right - work.left - width) / 2, work.top + (work.bottom - work.top - height) / 2);
             let (left, top) = place.unwrap_or_else(|| if IsWindowVisible(window) != 0 { (now.left, now.top) } else { middle() });
             SetWindowPos(window, null_mut(), left.min(work.right - width).max(work.left), top.min(work.bottom - height).max(work.top), width, height, SWP_NOZORDER | SWP_NOACTIVATE);

@@ -2786,8 +2786,8 @@ mod tests {
     #[test]
     fn frames_that_the_card_lost_are_counted_by_its_clock() {
         // What is missing before each call of 480 frames, and when the card says that it lost something.
-        let count = |gives: bool, late: &[(usize, i64)], said: &[usize]| {
-            let (mut clock, mut place, mut missed) = (Clock::new(48000.0, gives), 48000, vec![]);
+        let count = |(gives, quiet), late: &[(usize, i64)], said: &[usize]| {
+            let (mut clock, mut place, mut missed) = (Clock { quiet, ..Clock::new(48000.0, gives) }, 48000, vec![]);
             for call in 0..40 {
                 place += late.iter().filter(|(when, _)| *when == call).map(|(_, frames)| frames).sum::<i64>();
                 missed.push(clock.missed(place as u64 * 1_000_000 / 48, 480, said.contains(&call)));
@@ -2797,23 +2797,32 @@ mod tests {
             assert_eq!(clock.index as i64, 40 * 480 + missed.iter().sum::<i64>());
             missed.iter().enumerate().filter(|(_, frames)| **frames != 0).map(|(call, frames)| (call, *frames)).collect::<Vec<_>>()
         };
-        for gives in [false, true] {
-            assert_eq!(count(gives, &[], &[5]), []); // it said so, but nothing is missing
-            assert_eq!(count(gives, &[(5, 300)], &[]), []); // late, but it did not say that anything is lost
-            assert_eq!(count(gives, &[(5, 1440)], &[5]), [(5, 1440)]);
-            assert_eq!(count(gives, &[(5, 1440)], &[3]), [(5, 1440)]);
-            assert_eq!(count(gives, &[(5, 1440)], &[9]), [(9, 1440)]);
-            assert_eq!(count(gives, &[(5, 1440), (7, 60)], &[5]), [(5, 1440), (12, 60)]); // it took a while to begin again
-            assert_eq!(count(gives, &[(5, 1440), (20, 960), (30, 500)], &[5, 20]), [(5, 1440), (20, 960), (30, 500)]);
-            assert_eq!(count(gives, &[(5, -300), (6, 300)], &[5]), []); // the clock only trembled
+        let (brings, gives, of_windows) = ((false, false), (true, false), (true, true));
+        for card in [brings, gives] {
+            assert_eq!(count(card, &[], &[5]), []); // it said so, but nothing is missing
+            assert_eq!(count(card, &[(5, 300)], &[]), []); // late, but it did not say that anything is lost
+            assert_eq!(count(card, &[(5, 1440)], &[5]), [(5, 1440)]);
+            assert_eq!(count(card, &[(5, 1440)], &[3]), [(5, 1440)]);
+            assert_eq!(count(card, &[(5, 1440)], &[9]), [(9, 1440)]);
+            assert_eq!(count(card, &[(5, 1440), (7, 60)], &[5]), [(5, 1440), (12, 60)]); // it took a while to begin again
+            assert_eq!(count(card, &[(5, 1440), (20, 960), (30, 500)], &[5, 20]), [(5, 1440), (20, 960), (30, 500)]);
+            assert_eq!(count(card, &[(5, -300), (6, 300)], &[5]), []); // the clock only trembled
         }
         // What was given is lost when the card runs empty before it has it. A microphone does not know such a thing.
-        assert_eq!(count(true, &[(5, -480)], &[5]), [(8, -480)]);
-        assert_eq!(count(true, &[(5, -400), (6, 60)], &[5]), [(8, -340)]);
-        assert_eq!(count(true, &[(5, 700), (6, -300)], &[5]), [(5, 700), (9, -300)]);
-        assert_eq!(count(true, &[(5, -100)], &[5]), []); // too little to know
-        assert_eq!(count(true, &[(5, -480)], &[]), []);
-        assert_eq!(count(false, &[(5, -480)], &[5]), []);
+        assert_eq!(count(gives, &[(5, -480)], &[5]), [(8, -480)]);
+        assert_eq!(count(gives, &[(5, -400), (6, 60)], &[5]), [(8, -340)]);
+        assert_eq!(count(gives, &[(5, 700), (6, -300)], &[5]), [(5, 700), (9, -300)]);
+        assert_eq!(count(gives, &[(5, -100)], &[5]), []); // too little to know
+        assert_eq!(count(gives, &[(5, -480)], &[]), []);
+        assert_eq!(count(brings, &[(5, -480)], &[5]), []);
+        // Windows never says that its loudspeaker lost something, so there its clock alone counts.
+        assert_eq!(count(of_windows, &[], &[]), []);
+        assert_eq!(count(of_windows, &[(5, 100)], &[]), []); // too little to know
+        assert_eq!(count(of_windows, &[(5, 300)], &[]), [(5, 300)]);
+        assert_eq!(count(of_windows, &[(5, 1440), (7, 60)], &[]), [(5, 1440), (12, 60)]);
+        assert_eq!(count(of_windows, &[(5, -300), (6, 300)], &[]), []);
+        assert_eq!(count(of_windows, &[(5, 700), (6, -300)], &[]), [(5, 700), (9, -300)]);
+        assert_eq!(count(of_windows, &[(5, -480)], &[]), [(8, -480)]);
     }
 
     #[test]

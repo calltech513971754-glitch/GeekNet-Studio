@@ -219,10 +219,15 @@ jobs:
           persist-credentials: false
       - run: rustup update stable --no-self-update
       - run: cargo test --release --locked
+      # When one of these finds something, the others still have something to tell.
       - run: cargo build --release --locked && ls -l target/release/geeknet-recording.exe
+        id: build
+        if: ${{ !cancelled() }}
       - name: The whole program, as people and strangers use it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: PROGRAM="$(cygpath -w "$PWD/target/release/geeknet-recording.exe")" python -B -m unittest discover -s tests
       - name: Every page in Chrome
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: PROGRAM="$(cygpath -w "$PWD/target/release/geeknet-recording.exe")" python -u -B tests/pages.py chrome "$(cygpath -w "$RUNNER_TEMP/chrome")"
 
   windows:
@@ -277,6 +282,19 @@ jobs:
       - name: With a sound card
         if: ${{ !cancelled() && steps.card.outcome == 'success' }}
         run: python -u -B tests/windows.py "$(cygpath -w "$PWD/target/release/geeknet-recording.exe")"
+      # Edge asks whoever opens it for the first time about itself, and here Windows lets no program hear a microphone.
+      - name: A computer that somebody has used before
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          New-Item HKLM:\SOFTWARE\Policies\Microsoft\Edge -Force | Out-Null
+          Set-ItemProperty HKLM:\SOFTWARE\Policies\Microsoft\Edge HideFirstRunExperience 1 -Type DWord
+          $microphone = "SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+          foreach ($place in "HKLM:\$microphone", "HKCU:\$microphone", "HKCU:\$microphone\NonPackaged") {
+            "$place was: $((Get-ItemProperty $place -ErrorAction SilentlyContinue).Value)"
+            if (!(Test-Path $place)) { New-Item $place -Force | Out-Null }
+            Set-ItemProperty $place Value Allow
+          }
       - name: Installed, used and removed, as a person does it
         if: ${{ !cancelled() }}
         run: python -u -B tests/desktop.py GeekNet-Recording-Windows.exe "$(cygpath -w "$RUNNER_TEMP/window")"
