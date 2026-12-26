@@ -256,10 +256,10 @@ def for_long(client, card, late, rate=RATE, minutes=30):
     began = time.time()
     client.record(0, 60 * minutes)
     now, tracks = client.state()["now"], client.project()["tracks"][1:]
-    said = f"{len(tracks)} tracks at once, {length(client) / 60:.2f} minutes, latency {now['latency']:.1f} ms, skipped {now['skipped']}"
+    said = f"{len(tracks)} tracks at once, {length(client) / 60:.2f} minutes, latency {now['latency']:.1f} ms"
     assert {take["length"] for track in tracks for take in track["takes"]} == {tracks[0]["takes"][0]["length"]} and length(client) > 60 * minutes - 5, said
-    lost = [(note["code"], round(note["time"] - began)) for note in client.whole()["notes"] if note["code"] in ("samples_lost", "card_gaps")]
-    assert not lost and not now["skipped"], f"{said}; after so many seconds: {lost}"
+    lost = [(note["code"], note["more"], round(note["time"] - began)) for note in client.whole()["notes"] if note["code"] in ("samples_lost", "card_gaps", "music_late")]
+    assert not lost, f"{said}; after so many seconds: {lost}"      # what was skipped before it began is not among these
     for track in tracks[2:]:        # what is played comes back on the first two
         client.do("remove_track", track=track["id"])
     around, end = rate // 100, min(int(length(client)), 60 * minutes) - 1
