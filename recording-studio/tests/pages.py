@@ -12,7 +12,6 @@ screen, such as the one of xvfb-run."""
 
 import base64
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -120,6 +119,17 @@ WATCH = """(levels) => {
 }"""
 
 
+class Stood(Exception):
+    """Safari gives its driver no answer, and the page only waits for work. That was so twice in some thousand pictures on
+    GitHub's Macs, for half a minute and for more than four, both times in the first minute after Safari began."""
+
+
+def busy():
+    """Whether a page of Safari keeps its process at work, as one does that goes round and round."""
+    said = subprocess.run(["ps", "-Ao", "%cpu,comm"], capture_output=True, text=True, check=True).stdout
+    return any(float(line.split()[0]) > 50 for line in said.splitlines() if line.endswith("WebKit.WebContent"))
+
+
 class Browser:
     def __init__(self, name, folder):
         command, port, options = DRIVERS[name]
@@ -140,6 +150,10 @@ class Browser:
                 return json.load(answer)["value"]
         except urllib.error.HTTPError as error:
             raise AssertionError(f"{path}: {error.read().decode()[:600]}") from None
+        except TimeoutError:
+            if self.name != "safari" or "/session/" not in self.place or busy():
+                raise
+            raise Stood(f"no answer to {method} {path}") from None
 
     def open(self, address):
         self.ask("POST", "/url", url=address)
@@ -203,8 +217,10 @@ class Browser:
     def end(self):
         try:
             self.ask("DELETE", "")
-        except (AssertionError, OSError) as error:
+        except (AssertionError, OSError, Stood) as error:
             print("the browser did not close:", error)
+            if self.name == "safari":
+                subprocess.run(["pkill", "-9", "-x", "Safari"], check=False)
         self.driver.terminate()
         self.output.close()
 
@@ -218,8 +234,8 @@ class ByHand(Hands, Browser):
 class Person:
     """Goes through the pages and writes down what is wrong."""
 
-    def __init__(self, browser, studio, secret):
-        self.browser, self.studio, self.secret, self.wrong = browser, studio, secret, []
+    def __init__(self, browser, studio, secret, wrong):
+        self.browser, self.studio, self.secret, self.wrong = browser, studio, secret, wrong
 
     def look(self, name):
         time.sleep(0.4)
@@ -652,14 +668,14 @@ def prepare(studio):
     return secret
 
 
-def main(name, folder):
+def goes_through(name, folder, wrong):
     folder.mkdir(parents=True, exist_ok=True)
     studio = Studio(DRIVERS[name][1] + 10, faster=1)
     browser = None
     try:
         secret = prepare(studio)
         browser = (ByHand if name == "by-hand" else Browser)(name, folder)
-        person = Person(browser, studio, secret)
+        person = Person(browser, studio, secret, wrong)
         steps = [("comes in", person.comes_in)]
         for size in SIZES:
             steps.append((f"every page, {size[0]}, {size[1]} wide", lambda size=size: person.every_page(*size)))
@@ -682,6 +698,15 @@ def main(name, folder):
         if browser:
             browser.end()
         studio.end()
+
+
+def main(name, folder):
+    wrong = []
+    try:
+        return goes_through(name, folder, wrong)
+    except Stood as error:
+        print(f"Safari stood still, {error}. Everything once more, with a new one", flush=True)
+        return goes_through(name, folder, wrong)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-# Only for a while: what lies in front of Safari when it gives its driver no picture.
+# Only for a while: whether the test of the pages tells a Safari that stands still from a page that goes round and round.
 name: Again
 on:
   push:
@@ -10,9 +10,8 @@ jobs:
   mac:
     strategy:
       fail-fast: false
-      max-parallel: 5
       matrix:
-        number: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        how: [stops, round]
     runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
@@ -21,4 +20,4 @@ jobs:
           persist-credentials: false
       - run: sudo mdutil -a -i off || true
       - run: curl -fsSLO https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/download/mac-2026.12.26-106/GeekNet-Recording-Mac.zip && shasum -a 256 GeekNet-Recording-Mac.zip
-      - run: sudo safaridriver --enable && python3 -u -B .github/look/still.py GeekNet-Recording-Mac.zip "$RUNNER_TEMP/again" 4
+      - run: sudo safaridriver --enable && python3 -u -B .github/look/still.py GeekNet-Recording-Mac.zip "$RUNNER_TEMP/again" ${{ matrix.how }}
