@@ -1,0 +1,33 @@
+# For a while, and by itself, so that the answer comes soon: where a recording lies on a Mac.
+name: Looped
+on:
+  push:
+    branches: [claude/project-thread-98ux75]
+    paths: ["recording-studio/tests/looped.py", "recording-studio/tests/cable_mac.c", "recording-studio/src/card.rs", ".github/workflows/looped.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    defaults:
+      run:
+        working-directory: recording-studio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo mdutil -a -i off || true
+      - run: rustup update stable --no-self-update
+      - run: cargo build --release --locked
+      - run: python3 -u -B tests/looped.py target/release/geeknet-recording
+      - if: ${{ !cancelled() && contains(github.event.head_commit.message, '[long]') }}
+        run: python3 -u -B tests/looped.py target/release/geeknet-recording half_an_hour

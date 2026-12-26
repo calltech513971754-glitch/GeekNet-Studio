@@ -1,19 +1,26 @@
-"""The program with the sound system of a real Windows, and with a sound card that is only software. What goes to its
-loudspeaker is heard again, because Windows lets a program listen there: a cable without a cable. It shows whether a
-recording lies where it was sung. A card of software cannot be pulled out while it plays, so the sound service of Windows
-is stopped, which takes every card away from every program.
+"""The program with the sound system of a real Windows or of a real Mac, and with a sound card that is only software. What
+it plays is heard again, a cable without a cable, so the tests know to the frame where a recording has to lie.
 
-    python -B tests/windows.py PROGRAM [CHECK ...]
+On Windows the card is there already, and what goes to its loudspeaker is heard because Windows lets a program listen
+there. Such a card cannot be pulled out while it plays, so the sound service of Windows is stopped, which takes every card
+away from every program. On a Mac the card is cable_mac.c: this program builds it, gives it to macOS for as long as the
+tests run, and has to be allowed to use sudo for that.
+
+    python3 -B tests/looped.py PROGRAM [CHECK ...]
 
 half_an_hour is done only when it is named, because it takes that long."""
 
+import contextlib
 import ctypes
 import json
 import os
+import plistlib
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
+from pathlib import Path
 
 os.environ["PROGRAM"] = sys.argv[1]
 import computer
@@ -21,6 +28,32 @@ from client import Refused
 import soundcard
 from soundcard import choose, length, near, places, song
 from test_whole import PASSWORD, RATE, Studio, codes
+
+MAC = sys.platform == "darwin"
+CABLE = "coreaudio:geeknet.test.cable"      # as cable_mac.c calls itself
+DRIVER = "/Library/Audio/Plug-Ins/HAL/GeekNetTestCable.driver"
+
+
+@contextlib.contextmanager
+def cable():
+    """The card for a Mac. macOS looks for its drivers only when its sound service begins."""
+    run = lambda *command: subprocess.run([str(word) for word in command], check=True, timeout=120)
+    with tempfile.TemporaryDirectory() as folder:
+        made, factory = Path(folder) / Path(DRIVER).name, str(uuid.uuid4()).upper()
+        (made / "Contents/MacOS").mkdir(parents=True)
+        (made / "Contents/Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleIdentifier": "geeknet.test.cable", "CFBundleName": "Test cable", "CFBundleExecutable": "cable", "CFBundlePackageType": "BNDL", "CFBundleVersion": "1", "CFBundleInfoDictionaryVersion": "6.0",
+            "CFPlugInFactories": {factory: "make"}, "CFPlugInTypes": {"443ABAB8-E7B3-491A-B985-BEB9187030DB": [factory]}}))
+        run("clang", "-O2", "-Wall", "-bundle", "-framework", "CoreAudio", "-framework", "CoreFoundation", "-o", made / "Contents/MacOS/cable", Path(__file__).with_name("cable_mac.c"))
+        run("codesign", "--force", "--sign", "-", made)
+        try:
+            run("sudo", "cp", "-R", made, DRIVER)
+            run("sudo", "chown", "-R", "root:wheel", DRIVER)
+            run("sudo", "killall", "-9", "coreaudiod")
+            yield
+        finally:
+            run("sudo", "rm", "-rf", DRIVER)
+            run("sudo", "killall", "-9", "coreaudiod")
 
 
 def windows(command):
@@ -36,7 +69,8 @@ def measured(client):
 
 
 def records_in_place(client, card, rate):
-    """After it was measured once, a recording lies where the music was heard, with a long and with a short buffer."""
+    """A recording lies where the music was heard, with a long and with a short buffer. What the card says of itself has to
+    be enough for that, because few people measure it: the measurement finds nothing to correct."""
     said = []
     for buffer in (1024, 256):
         choose(client, card, card, buffer)
@@ -45,6 +79,7 @@ def records_in_place(client, card, rate):
         client.record(0, 4)
         lost = [code for code in codes(client) if code in ("samples_lost", "card_gaps")]
         said.append(f"buffer {buffer} at {rate}: measured {found}, {near(places(client, rate), 48, 7)}, latency {client.state()['now']['latency']:.1f} ms, {lost or 'nothing lost'}")
+        assert abs(found["extra"]) <= 48, said
     return "\n  ".join(said)
 
 
@@ -151,21 +186,22 @@ def half_an_hour(client, card, rate):
     return soundcard.half_an_hour(client, None, card, card, rate)
 
 
+CHECKS = [records_in_place, stumbles] if MAC else [records_in_place, stumbles, is_pulled_out, levels_agree]
+
+
 def main():
-    studio, wrong = Studio(18595, faster=0, GEEKNET_TEST_LOOP="1"), 0
+    studio, wrong = Studio(18595, faster=0, **({} if MAC else {"GEEKNET_TEST_LOOP": "1"})), 0
     client = studio.client
     client.studio = studio
     try:
         client.set_up(studio.code, "admin", PASSWORD)
-        client.until(lambda state: state["whole"]["cards"], 30, "sound cards")
+        client.until(lambda state: [card for card in state["whole"]["cards"] if not MAC or card["id"] == CABLE], 30, "sound cards")
         for card in client.whole()["cards"]:
             print("card:", json.dumps(card))
         print("MIDI:", json.dumps({name: value for name, value in client.whole().items() if "midi" in name}), flush=True)
-        card = next(card for card in client.whole()["cards"] if card["outputs"])
+        card = next(card for card in client.whole()["cards"] if (card["id"] == CABLE if MAC else card["outputs"]))
         rate = RATE if RATE in card["rates"] else card["rates"][0]
-        for check in (records_in_place, stumbles, is_pulled_out, levels_agree, half_an_hour):
-            if check.__name__ not in sys.argv[2:] if sys.argv[2:] else check is half_an_hour:
-                continue
+        for check in [check for check in [*CHECKS, half_an_hour] if check.__name__ in sys.argv[2:]] or CHECKS:
             began = time.monotonic()
             try:
                 print(f"{check.__name__}: {check(client, card['id'], rate)} ({time.monotonic() - began:.0f} seconds)", flush=True)
@@ -180,4 +216,5 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    with cable() if MAC else contextlib.nullcontext():
+        sys.exit(main())
