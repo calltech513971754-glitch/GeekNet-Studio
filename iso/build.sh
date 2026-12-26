@@ -40,8 +40,10 @@ options=(-o Dir::State="$work/apt/state" -o Dir::State::status="$work/system/var
     -o Dir::Etc::sourcelist="$work/apt/sources.list" -o Dir::Etc::sourceparts=/dev/null
     -o APT::Architecture=amd64 -o APT::Sandbox::User=root)
 apt-get "${options[@]}" -qq update
+# The installer itself puts on the server of SSH, from Ubuntu's disc. A server goes with one version of the client only, so
+# this disc brings both, or a newer client would push the server off a computer that has no internet.
 # shellcheck disable=SC2046
-apt-get "${options[@]}" -qq install -y --download-only --no-install-recommends $(cat "$here/../system/packages.txt")
+apt-get "${options[@]}" -qq install -y --download-only --no-install-recommends openssh-server $(cat "$here/../system/packages.txt")
 
 mkdir -p disc/geeknet/debs disc/geeknet/geeknet-studio
 cp -r "$here/../install.sh" "$here/../studio" "$here/../system" disc/geeknet/geeknet-studio/
