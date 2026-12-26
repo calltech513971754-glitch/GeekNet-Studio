@@ -262,7 +262,11 @@ class Person:
         self.back()
 
     def back(self):
-        self.browser.until(lambda: self.browser.run("() => !!document.querySelector('.studio .transport .record:not(:disabled)') && !document.querySelector('.notice.bad')"), "the studio")
+        try:
+            self.browser.until(lambda: self.browser.run("() => !!document.querySelector('.studio .transport .record:not(:disabled)') && !document.querySelector('.notice.bad')"), "the studio")
+        except AssertionError as error:
+            says = self.browser.run("() => [...document.querySelectorAll('.notice, .error')].map((one) => one.textContent)")
+            raise AssertionError(f"{error}; it says {says}") from None
         self.browser.run(WATCH, LEVELS)
 
     def every_page(self, language, width, height):

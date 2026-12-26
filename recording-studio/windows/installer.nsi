@@ -86,6 +86,10 @@ Var text
 !insertmacro MUI_LANGUAGE "English" ; for whoever has none of the three
 !insertmacro MUI_LANGUAGE "Hebrew"
 !insertmacro MUI_LANGUAGE "Arabic"
+; As in the other windows of Windows 10 and 11. It has the letters of all three, so no line is higher than its place.
+SetFont /LANG=${LANG_ENGLISH} "Segoe UI" 9
+SetFont /LANG=${LANG_HEBREW} "Segoe UI" 9
+SetFont /LANG=${LANG_ARABIC} "Segoe UI" 9
 
 !macro said name english hebrew arabic
     LangString ${name} ${LANG_ENGLISH} "${english}"
@@ -123,13 +127,16 @@ Var text
 
 ; What the installer and the removal have in common.
 !macro both un
-    ; The program's own picture on the stripe, as sharp as this screen can show it.
+    ; The program's own picture in the middle of the stripe, as sharp as this screen can show it. How wide the stripe is
+    ; depends on the letters: 109 of the units in which a window is measured.
     Function ${un}picture
-        System::Call 'user32::GetDpiForWindow(p $HWNDPARENT) i .r0'
-        IntOp $1 $0 * 96
-        IntOp $1 $1 / 96
-        IntOp $2 $0 * 34
-        IntOp $2 $2 / 96
+        System::Call 'user32::GetDpiForWindow(p $HWNDPARENT) i .r1'
+        System::Call '*(i 0, i 0, i 109, i 0) p .r5'
+        System::Call 'user32::MapDialogRect(p $HWNDPARENT, p r5)'
+        System::Call '*$5(i, i, i .r2, i)'
+        System::Free $5
+        IntOp $2 $2 - $1
+        IntOp $2 $2 / 2
         nsDialogs::CreateControl STATIC ${__NSD_Icon_STYLE} ${__NSD_Icon_EXSTYLE} $2 $2 $1 $1 ""
         Pop $3
         System::Call 'kernel32::GetModuleHandle(p 0) p .r4'

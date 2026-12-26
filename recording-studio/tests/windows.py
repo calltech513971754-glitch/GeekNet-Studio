@@ -25,8 +25,8 @@ def windows(command):
 def measured(client):
     before = codes(client).count("measured")
     client.do("measure", input=0)
-    found = client.until(lambda state: codes(client).count("measured") > before and [note["more"] for note in state["whole"]["notes"] if note["code"] == "measured"][-1], 15, "the measurement")
-    return found
+    client.until(lambda _: codes(client).count("measured") > before, 15, "the measurement")
+    return [note["more"] for note in client.whole()["notes"] if note["code"] == "measured"][-1]
 
 
 def records_in_place(client, card, rate):
