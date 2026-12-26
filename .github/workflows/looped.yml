@@ -1,0 +1,33 @@
+# Only for a while: half an hour of recording on a Mac of GitHub had holes. Does the studio make them, or that computer?
+name: Looped
+on:
+  push:
+    branches: [claude/project-thread-98ux75]
+    paths: [".github/workflows/looped.yml", ".github/looped/**"]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo mdutil -a -i off || true
+      - name: The application of 0.8.1, as another run has built it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 51881635799 -R "$GITHUB_REPOSITORY" -n macos-26-intel -D "$RUNNER_TEMP/built"
+          ditto -x -k "$RUNNER_TEMP/built/GeekNet-Recording-Mac.zip" "$RUNNER_TEMP/app"
+          cp "$RUNNER_TEMP/app/GeekNet Recording.app/Contents/MacOS/geeknet-recording" "$RUNNER_TEMP/geeknet-recording"
+      - run: python3 -u -B .github/looped/loses.py "$RUNNER_TEMP/geeknet-recording"
