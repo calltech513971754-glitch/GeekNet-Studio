@@ -638,10 +638,32 @@ pub mod tests {
 
         /// The last block that came is this much of what was given so many frames before.
         fn expect(&self, delay: usize, amplitude: f32) {
-            let last = self.came.len() - BLOCK;
-            for index in last..self.came.len() {
-                assert!((self.came[index] - self.given[index - delay] * amplitude).abs() < 1e-5, "{index}: {} {}", self.came[index], self.given[index - delay] * amplitude);
+            for index in self.came.len() - BLOCK..self.came.len() {
+                assert!(self.off(index, delay, amplitude) < 1e-5, "{index}: {} {}", self.came[index], self.given[index - delay] * amplitude);
             }
+        }
+
+        fn off(&self, index: usize, delay: usize, amplitude: f32) -> f32 {
+            (self.came[index] - self.given[index - delay] * amplitude).abs()
+        }
+
+        /// Runs until this can be heard. What was changed goes to the process by a way of its own, which takes a moment on
+        /// a busy computer.
+        fn until_heard(&mut self, so: impl Fn(&Self) -> bool) {
+            let end = Instant::now() + Duration::from_secs(10);
+            loop {
+                self.run(20, true, false);
+                if so(self) || Instant::now() > end {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// The same as expect, as soon as it is so.
+        fn until_expected(&mut self, delay: usize, amplitude: f32) {
+            self.until_heard(|card| (card.came.len() - BLOCK..card.came.len()).all(|index| card.off(index, delay, amplitude) < 1e-5));
+            self.expect(delay, amplitude);
         }
 
         /// Nothing jumps in what came: it would click.
@@ -670,20 +692,15 @@ pub mod tests {
         let mut plugs = card.racks.wanted[0].plugs.clone();
         plugs[1].wet = 0.0;
         card.racks.want(vec![card.shelf.fit(plugs)]);
-        std::thread::sleep(Duration::from_millis(100));
-        card.run(20, true, false);
-        card.expect(TIME, 1.0);
+        card.until_expected(TIME, 1.0);
         // A quarter of it: the two sides come nearer to each other, and nothing clicks on the way there.
         card.racks.wet(2, 0.25);
-        std::thread::sleep(Duration::from_millis(100));
-        card.run(20, true, false);
-        let quarter = |index: usize| ((index as f32 * 0.031).sin() * 0.875 + (index as f32 * 0.031).cos() * 0.125) * 0.25 - card.came[index + TIME];
-        let end = card.came.len() - TIME;
-        assert!((end - 500..end).all(|index| quarter(index).abs() < 1e-5), "{}", quarter(end - 1));
+        let quarter = |card: &Card, index: usize| ((index as f32 * 0.031).sin() * 0.875 + (index as f32 * 0.031).cos() * 0.125) * 0.25 - card.came[index + TIME];
+        let far = |card: &Card| (card.came.len() - TIME - 500..card.came.len() - TIME).map(|index| quarter(card, index).abs()).fold(0.0, f32::max);
+        card.until_heard(|card| far(card) < 1e-5);
+        assert!(far(&card) < 1e-5, "{}", far(&card));
         card.racks.wet(2, 0.0);
-        std::thread::sleep(Duration::from_millis(100));
-        card.run(20, true, false);
-        card.expect(TIME, 1.0);
+        card.until_expected(TIME, 1.0);
         card.smooth();
         // How they are at the beginning is kept, and a knob that is turned as well.
         let first = card.until("plug_state");

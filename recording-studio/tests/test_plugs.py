@@ -38,19 +38,6 @@ def install(folder, name="test"):
         shutil.copy(test_plug(), folder / f"{name}.clap")
 
 
-def remove(path):
-    """As an uninstaller does it. For a moment Windows itself still looks at a program that fell, and at whatever is new, and
-    nobody can remove it then."""
-    end = time.monotonic() + 10
-    while True:
-        try:
-            return shutil.rmtree(path) if path.is_dir() else path.unlink()
-        except PermissionError:
-            if time.monotonic() > end:
-                raise
-            time.sleep(0.2)
-
-
 class Songs(unittest.TestCase):
     """What every test with plug-ins needs: a song, a plug-in in it with its knobs, and how loud it goes out."""
 
@@ -132,12 +119,14 @@ class Plugs(Songs):
         self.assertTrue(plugs["geeknet.test.mono"]["mono"])
         # One that takes its process with it is known for it, and the ones after it were tried all the same.
         self.assertEqual((plugs["geeknet.test.falls"]["error"], [(os.path.basename(file["file"]), file["error"]) for file in found["files"]]), ("plug_falls", [("text.clap", "plug_not_loaded")]))
-        # A file that was not there before is found when somebody asks, and is there after a new start.
+        # A file that was not there before is found when somebody asks, and is there after a new start. It comes first, so an
+        # open song would use this one from now on, and Windows removes no file that is used.
+        self.client.do("shut")
         install(self.studio.plugs, "second")
         self.client.do("look_for_plugs")
         self.client.until(lambda state: state["looking"] is None and len(json.loads((self.studio.data / "plugs.json").read_text())["modules"]) == 3, 30, "the second file")
         self.assertEqual(len(self.client.get("plugs")["plugs"]), 5)      # the same ones once, and the bad one of each file
-        remove(self.studio.plugs / "second.clap")
+        shutil.rmtree(self.studio.plugs / "second.clap") if sys.platform == "darwin" else (self.studio.plugs / "second.clap").unlink()
         self.client.do("look_for_plugs")
         self.client.until(lambda state: state["looking"] is None and len(self.client.get("plugs")["plugs"]) == 4, 30, "that it is gone")
 
