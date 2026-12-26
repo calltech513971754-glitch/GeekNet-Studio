@@ -3,7 +3,7 @@
 set -eu
 disc=/mnt/geeknet
 export DEBIAN_FRONTEND=noninteractive
-packages=$(cat "$disc/geeknet-studio/system/packages.txt")
+packages="openssh-server $(cat "$disc/geeknet-studio/system/packages.txt")"
 
 # The packages lie next to this file, on the same disc, so the disc itself is what is trusted.
 list=$(mktemp -d)
@@ -16,9 +16,10 @@ offline() {
         -o Dir::State::lists="$list/lists" -o APT::Sandbox::User=root "$@"
 }
 mkdir -p "$list/lists/partial"
-# With internet, the installer may already have put newer packages here that do not fit those on the disc.
+# With internet, the installer may already have put newer packages here that do not fit those on the disc. The disc only
+# adds: what would take away a package of Ubuntu's stops here, and the log says which.
 # shellcheck disable=SC2086
-if ! { offline update && offline install -y --no-install-recommends $packages; }; then
+if ! { offline update && offline install -y --no-install-recommends --no-remove $packages; }; then
     apt-get update
     # shellcheck disable=SC2086
     apt-get install -y --no-install-recommends $packages
