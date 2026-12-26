@@ -630,6 +630,9 @@ const WORDS = {
 const LANGUAGES = { he: "עברית", ar: "العربية", en: "English" };
 // Newest first. Each change: [Hebrew, Arabic, English]
 const NEWS = [
+  { version: "0.15.3", date: "2026-12-26", changes: [
+    ["האולפן שוב מתעדכן לבד, ורק מגרסאות שחתומות על ידי GeekNet", "عاد الاستوديو إلى التحديث التلقائي، وفقط من إصدارات موقّعة من GeekNet", "The studio updates itself again, and only with versions that GeekNet signed"],
+  ] },
   { version: "0.15.2", date: "2026-12-25", changes: [
     ["האולפן מתקין רק גרסאות שחתומות על ידי GeekNet. גרסה בלי חתימה תקינה לא מותקנת, והאולפן אומר את זה", "يثبّت الاستوديو فقط الإصدارات الموقّعة من GeekNet. الإصدار بلا توقيع صحيح لا يُثبّت، والاستوديو يخبركم بذلك", "The studio installs only versions that GeekNet signed. One without a valid signature is not installed, and the studio says so"],
     ["בגרסה הזאת העדכון האוטומטי כבוי. את הגרסה הבאה מתקינים ידנית, פעם אחת", "التحديث التلقائي متوقف في هذا الإصدار. يُثبَّت الإصدار التالي يدويًا، مرة واحدة", "Automatic updates are off in this version. The next one is installed by hand, once"],
