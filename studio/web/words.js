@@ -59,6 +59,7 @@ const WORDS = {
   update_failed: ["גרסה {} לא עבדה במחשב הזה, והקודמת חזרה.", "الإصدار {} لم يعمل على هذا الحاسوب، وعاد السابق.", "Version {} did not work on this computer, and the previous one is back."],
   update_refused: ["הגרסה שהוצעה לא חתומה על ידי GeekNet, ולכן לא הותקנה. האולפן ממשיך לעבוד כרגיל.", "الإصدار المعروض غير موقّع من GeekNet، لذلك لم يُثبّت. يواصل الاستوديو العمل كالمعتاد.", "The version that was offered is not signed by GeekNet, so it was not installed. The studio keeps working as usual."],
   update_by_hand: ["האולפן לא הותקן כשירות, ולכן מעדכנים אותו ידנית.", "لم يُثبّت الاستوديو كخدمة، لذلك يُحدّث يدويًا.", "The studio is not installed as a service, so it is updated by hand."],
+  update_no_keys: ["בגרסה הזאת אין עדכון אוטומטי. את הגרסה הבאה מתקינים ידנית, וממנה והלאה העדכונים מגיעים לבד.", "لا يوجد تحديث تلقائي في هذا الإصدار. يُثبَّت الإصدار التالي يدويًا، ومنه فصاعدًا تصل التحديثات وحدها.", "This version has no automatic updates. The next version is installed by hand, and from then on updates arrive by themselves."],
   no_update: ["אין כרגע עדכון.", "لا يوجد تحديث حاليًا.", "There is no update now."],
   update_on_air: ["יש עכשיו שידור או הקלטה.", "هناك بث أو تسجيل الآن.", "A broadcast or recording is on."],
   update_automatic: ["להתקין עדכונים לבד, בין 3 ל-5 בלילה", "تثبيت التحديثات تلقائيًا بين 3 و5 ليلًا", "Install updates by itself, between 3 and 5 at night"],
@@ -631,6 +632,7 @@ const LANGUAGES = { he: "עברית", ar: "العربية", en: "English" };
 const NEWS = [
   { version: "0.15.2", date: "2026-12-25", changes: [
     ["האולפן מתקין רק גרסאות שחתומות על ידי GeekNet. גרסה בלי חתימה תקינה לא מותקנת, והאולפן אומר את זה", "يثبّت الاستوديو فقط الإصدارات الموقّعة من GeekNet. الإصدار بلا توقيع صحيح لا يُثبّت، والاستوديو يخبركم بذلك", "The studio installs only versions that GeekNet signed. One without a valid signature is not installed, and the studio says so"],
+    ["בגרסה הזאת העדכון האוטומטי כבוי. את הגרסה הבאה מתקינים ידנית, פעם אחת", "التحديث التلقائي متوقف في هذا الإصدار. يُثبَّت الإصدار التالي يدويًا، مرة واحدة", "Automatic updates are off in this version. The next one is installed by hand, once"],
   ] },
   { version: "0.15.1", date: "2026-12-25", changes: [
     ["תוקן: העלאה של לוגו או רקע גדולים כבר לא עוצרת את התמונה בשידור", "تم الإصلاح: رفع شعار أو خلفية كبيرة لم يعد يوقف صورة البث", "Fixed: uploading a large logo or background no longer holds up the picture on air"],

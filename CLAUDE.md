@@ -25,6 +25,8 @@ Studios install only what is signed with a key in `system/signers`. The private 
 
 Several versions can wait; only the last one has to be signed. To go back to earlier code, release it with a higher version: studios never install a lower one.
 
+**Without keys.** 0.15.2 went out before there were keys, for installing by hand: `release.sh FOLDER by-hand`, as a pre-release that is never made the latest. Its studios say that they have no automatic updates. The first version with keys is installed on them by hand, once.
+
 **Replacing a key.** Never both in one version. A version with the new line in `system/signers` is signed with a key that the studios know already, so with the spare when the first one is lost or stolen, and that key's line is taken out. A studio that was off for longer still knows only the old keys, so a version that is signed with the spare reaches every studio. A studio that knows neither key gets a new version by hand, with `install.sh`.
 
 ## Fixes made without a person

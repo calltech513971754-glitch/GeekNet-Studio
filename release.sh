@@ -1,10 +1,11 @@
 #!/bin/sh
-# Makes the files of a release, which installed studios download: release.sh FOLDER
+# Makes the files of a release, which installed studios download: release.sh FOLDER [by-hand]
+# With by-hand: a version without keys, which is only installed by hand and never becomes the latest release.
 # The same program gives the same files on every computer, so their check code can be compared.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1
-grep -q '^geeknet ' "$here/system/signers" || { echo "system/signers has no key: studios with this version could not be updated" >&2; exit 1; }
+[ "${2:-}" = by-hand ] || grep -q '^geeknet ' "$here/system/signers" || { echo "system/signers has no key: studios with this version could not be updated" >&2; exit 1; }
 mkdir -p "$out"
 version=$(sed -n 's/^VERSION = "\([0-9.]*\)".*/\1/p' "$here/studio/__init__.py")
 tar -C "$here" --exclude=__pycache__ --transform 's,^,geeknet-studio/,' --sort=name --owner=0 --group=0 --numeric-owner \

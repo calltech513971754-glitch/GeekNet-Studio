@@ -1064,7 +1064,7 @@ function aboutPage() {
         event.target.disabled = true;
         await act("update", { action: "check" });
       }, "", { symbol: "refresh" }), support.available && support.service && button(t("update_now"), install, "main", { symbol: "download", disabled: support.installing })),
-      h("p", {}, support.installing ? t("update_started") : !support.service ? t("update_by_hand") : support.available ? [t("update_ready", support.available), support.waiting && support.automatic_updates && ` ${t("update_waiting")}`]
+      h("p", {}, support.installing ? t("update_started") : !support.service ? t(support.keys ? "update_by_hand" : "update_no_keys") : support.available ? [t("update_ready", support.available), support.waiting && support.automatic_updates && ` ${t("update_waiting")}`]
         : support.error ? t(support.error) : support.checked ? t("update_none") : t("update_soon")),
       support.failed && h("p", { className: "error" }, t("update_failed", support.failed), " ", button(t("report_fault"), () => { fault.words ||= t("update_failed", support.failed); show("faults"); }, "quiet")),
       support.refused && h("p", { className: "error" }, t("update_refused"), " ", button(t("report_fault"), () => { fault.words ||= t("update_refused"); show("faults"); }, "quiet")),

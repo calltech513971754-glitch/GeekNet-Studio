@@ -28,6 +28,7 @@ REPORT_URL = "https://ct-report.calltech513971754.workers.dev/report"
 UPDATE_URL = "https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/latest/download/latest.json"
 APP, BRAND = "GeekNet Studio", "geeknet"
 UPDATE_STATUS = Path("/var/lib/geeknet-studio-update/status.json")     # written by the root updater
+SIGNERS = Path(__file__).resolve().parent.parent / "system" / "signers"        # the keys that may sign a new version
 MAX_SHOT = 4 * 1024 * 1024
 REPORTS_PER_HOUR = 5            # the relay's own limit
 AUTOMATIC_PER_DAY = 3
@@ -343,9 +344,17 @@ class Support:
         with self.studio.lock:
             return any(channel.busy() for channel in self.studio.channels.values())
 
+    @staticmethod
+    def has_keys():
+        """A version without keys can check no signature, so it is only updated by hand."""
+        try:
+            return re.search(r"^geeknet ", SIGNERS.read_text(encoding="utf-8"), re.M) is not None
+        except (OSError, ValueError):
+            return False
+
     def can_install(self):
         """Only a studio that was installed as a service has the updater that does the work."""
-        return UPDATE_STATUS.parent.is_dir()
+        return UPDATE_STATUS.parent.is_dir() and self.has_keys()
 
     def may_install(self):
         return bool(self.available and self.state["automatic_updates"] and self.can_install() and not self.installing and not self.waiting() and not self.refused()
@@ -382,7 +391,7 @@ class Support:
         if admin:
             result.update({key: self.state[key] for key in SETTINGS}, waiting=self.waiting(),
                           available=self.available, checked=self.checked, error=self.update_error, failed=self.failed(), refused=bool(self.available and self.refused()),
-                          installing=bool(self.installing), service=self.can_install(),
+                          installing=bool(self.installing), service=self.can_install(), keys=self.has_keys(),
                           office_seen=self.studio.office.answered, approved=self.studio.office.approved)
         return result
 
