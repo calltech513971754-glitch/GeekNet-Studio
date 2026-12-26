@@ -1,6 +1,6 @@
 set -euxo pipefail
-here=$PWD; w=$(mktemp -d); chmod 755 "$w"
-healthy() { for _ in $(seq 90); do curl -sk --max-time 5 https://127.0.0.1:8480/api/health | grep -F "$1" && return; sleep 1; done; journalctl --no-pager -u geeknet-studio | tail -40; exit 1; }
+here=$PWD; w=/srv/try; mkdir -p $w  # not in /tmp: the updater has a /tmp of its own
+healthy() { for _ in $(seq 90); do curl -sk --max-time 5 https://127.0.0.1:8480/api/health | grep -F "$1" && return; sleep 1; done; journalctl --no-pager -u geeknet-studio-update -u geeknet-studio | tail -40; exit 1; }
 sh release.sh "$w/one" by-hand
 (cd "$w/one" && tar -xzf geeknet-studio.tar.gz && sh geeknet-studio/install.sh --image)
 systemctl disable geeknet-studio-first.service
