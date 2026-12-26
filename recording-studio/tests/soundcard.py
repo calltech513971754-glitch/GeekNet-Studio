@@ -9,6 +9,7 @@ half_an_hour is done only when it is named, because it takes that long. It needs
 qemu-system-x86_64, busybox-static, cpio, kmod and zstd. FOLDER keeps the kernel for the next time."""
 
 import array
+import contextlib
 import io
 import json
 import os
@@ -244,19 +245,21 @@ def records_in_place(client, computer):
     return said
 
 
-def half_an_hour(client, _, input=BACK, output=CABLE, rate=RATE, minutes=30):
+def for_long(client, card, late, rate=RATE, minutes=30):
     """In real time and without a stop, every input of the card on a track of its own, eight at most. Nothing is lost, and
-    the last click lies where it was played, as the first one does."""
-    inputs = min(choose(client, input, output, 1024)["inputs"], 8)
+    the last click lies where it was played, or as late as the first one, which may be so many frames."""
+    inputs = min(choose(client, card, card, 1024)["inputs"], 8)
     song(client, "half an hour", rate, 60 * minutes)
     for number in range(1, inputs):
         client.do("add_track", name="more")
         client.do("track", track=client.project()["tracks"][-1]["id"], name=f"input {number + 1}", inputs=[number], armed=True, monitor=False)
+    began = time.time()
     client.record(0, 60 * minutes)
     now, tracks = client.state()["now"], client.project()["tracks"][1:]
     said = f"{len(tracks)} tracks at once, {length(client) / 60:.2f} minutes, latency {now['latency']:.1f} ms, skipped {now['skipped']}"
     assert {take["length"] for track in tracks for take in track["takes"]} == {tracks[0]["takes"][0]["length"]} and length(client) > 60 * minutes - 5, said
-    assert not {"samples_lost", "card_gaps"} & set(codes(client)) and not now["skipped"], f"{said}, {codes(client)}"
+    lost = [(note["code"], round(note["time"] - began)) for note in client.whole()["notes"] if note["code"] in ("samples_lost", "card_gaps")]
+    assert not lost and not now["skipped"], f"{said}; after so many seconds: {lost}"
     for track in tracks[2:]:        # what is played comes back on the first two
         client.do("remove_track", track=track["id"])
     around, end = rate // 100, min(int(length(client)), 60 * minutes) - 1
@@ -265,12 +268,13 @@ def half_an_hour(client, _, input=BACK, output=CABLE, rate=RATE, minutes=30):
         with wave.open(io.BytesIO(client.ask("GET", file))) as heard:
             for place in range(rate // 2, end * rate, rate // 2):
                 heard.setpos(place - around)
-                frames, step = heard.readframes(2 * around), 3 * heard.getnchannels()
+                frames, step = heard.readframes(2 * around + late), 3 * heard.getnchannels()
                 loud = [abs(int.from_bytes(frames[at:at + 3], "little", signed=True)) for at in range(0, len(frames), step)]
                 away.append(loud.index(max(loud)) - around if max(loud) > 0.3 * (1 << 23) else None)
-        missing = [number for number, found in enumerate(away) if found is None or abs(found) > 48]
-        assert not missing, f"{said}; {len(missing)} of {len(away)} clicks are not in their place, the first after {missing[0] / 2 + 0.5} seconds: {[away[number] for number in missing[:20]]}"
-        said += f"; {len(away)} clicks, the first {away[0]} frames away, the last {away[-1]}, none more than {max(map(abs, away))}"
+        first = away[0] if late and away[0] is not None else 0
+        wrong = [number for number, found in enumerate(away) if found is None or abs(found - first) > 48]
+        assert not wrong, f"{said}; {len(wrong)} of {len(away)} clicks are not in their place, the first after {wrong[0] / 2 + 0.5} seconds: {[away[number] for number in wrong[:20]]}"
+        said += f"; {len(away)} clicks, {min(away)} to {max(away)} frames away"
     return said
 
 
@@ -330,26 +334,40 @@ def sets_levels(client, _):
     return f"{len(before)} controls; {one['name']}: {one['volume']} {one['on']}, then {after['volume']} {after['on']}"
 
 
+@contextlib.contextmanager
+def far_end(client, computer, form, channels):
+    """A program holds the far end of the cable in this form and sends everything back, a little later. The card at our end
+    is then one that knows nothing else."""
+    choose(client, None, BUILT_IN, 1024)    # the first who opens the cable decides on its form
+    computer.shell(f"cable hw:CARD=Loopback,DEV=1 {form} {channels} {RATE} > /tmp/cable.txt 2>&1 & true")
+    computer.until_shell("cat /tmp/cable.txt", f"cable: {form}, {channels} channels")
+    yield
+    choose(client, None, BUILT_IN, 1024)
+    computer.shell("killall cable")
+
+
+def half_an_hour(client, computer):
+    """With eight inputs and three bytes for each sample, as with many USB cards."""
+    with far_end(client, computer, "S24_3LE", 8):
+        return for_long(client, CABLE, 6000)
+
+
 def knows_odd_cards(client, computer):
     """Cards with three bytes for each sample, as many USB cards have, with 24 bits in four bytes, and with 18 inputs of 16
-    bits. A program holds the far end of the cable in that form and sends everything back, a little later."""
+    bits."""
     said = []
     for form, channels in (("S24_3LE", 2), ("S24_LE", 2), ("S16_LE", 18)):
-        choose(client, None, BUILT_IN, 1024)    # the first who opens the cable decides on its form
-        computer.shell(f"cable hw:CARD=Loopback,DEV=1 {form} {channels} {RATE} > /tmp/cable.txt 2>&1 & true")
-        computer.until_shell("cat /tmp/cable.txt", f"cable: {form}, {channels} channels")
-        card = choose(client, CABLE, CABLE, 512)
-        assert (card["inputs"], card["outputs"]) == (channels, channels), card
-        song(client, form)
-        client.do("record", **{"from": 0})
-        client.until(lambda state: state["now"]["recording"] and state["now"].get("position", 0) > RATE * 4, 40, "four seconds")
-        assert f"format: {form}" in computer.shell("cat /proc/asound/Loopback/pcm0c/sub0/hw_params"), form
-        client.do("stop")
-        client.until(lambda state: not state["now"]["recording"] and client.project()["tracks"][1]["takes"], 20, "the take")
-        found = places(client)
-        assert 6 <= len(found) <= 9 and 0 < min(found) and max(found) < 6000, f"a click for every half second, and nothing else: {form} {found}"
-        choose(client, None, BUILT_IN, 1024)
-        computer.shell("killall cable")
+        with far_end(client, computer, form, channels):
+            card = choose(client, CABLE, CABLE, 512)
+            assert (card["inputs"], card["outputs"]) == (channels, channels), card
+            song(client, form)
+            client.do("record", **{"from": 0})
+            client.until(lambda state: state["now"]["recording"] and state["now"].get("position", 0) > RATE * 4, 40, "four seconds")
+            assert f"format: {form}" in computer.shell("cat /proc/asound/Loopback/pcm0c/sub0/hw_params"), form
+            client.do("stop")
+            client.until(lambda state: not state["now"]["recording"] and client.project()["tracks"][1]["takes"], 20, "the take")
+            found = places(client)
+            assert 6 <= len(found) <= 9 and 0 < min(found) and max(found) < 6000, f"a click for every half second, and nothing else: {form} {found}"
         said.append(f"{form} with {channels}: {len(found)} clicks")
     return ", ".join(said)
 

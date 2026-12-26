@@ -25,8 +25,7 @@ from pathlib import Path
 os.environ["PROGRAM"] = sys.argv[1]
 import computer
 from client import Refused
-import soundcard
-from soundcard import choose, length, near, places, song
+from soundcard import choose, for_long, length, near, places, song
 from test_whole import PASSWORD, RATE, Studio, codes
 
 MAC = sys.platform == "darwin"
@@ -180,10 +179,7 @@ def levels_agree(client, card, rate):
 
 
 def half_an_hour(client, card, rate):
-    choose(client, card, card, 1024)
-    song(client, "how late the card is", rate)
-    measured(client)
-    return soundcard.half_an_hour(client, None, card, card, rate)
+    return for_long(client, card, 0, rate)
 
 
 CHECKS = [records_in_place, stumbles] if MAC else [records_in_place, stumbles, is_pulled_out, levels_agree]

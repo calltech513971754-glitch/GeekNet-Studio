@@ -4,6 +4,7 @@
        cable CARD FORMAT CHANNELS RATE */
 
 #include <alsa/asoundlib.h>
+#include <sched.h>
 
 static snd_pcm_t *begin(const char *card, snd_pcm_stream_t way, snd_pcm_format_t format, int channels, int rate) {
     snd_pcm_t *pcm;
@@ -23,6 +24,7 @@ int main(int count, char **words) {
     int channels = atoi(words[3]), rate = atoi(words[4]);
     snd_pcm_t *out = begin(words[1], SND_PCM_STREAM_PLAYBACK, format, channels, rate);
     snd_pcm_t *in = begin(words[1], SND_PCM_STREAM_CAPTURE, format, channels, rate);
+    sched_setscheduler(0, SCHED_FIFO, &(struct sched_param){50});      /* a real card is never late; the studio's threads have 70 */
     char *silence = calloc(1024, snd_pcm_frames_to_bytes(in, 1)), *sound = calloc(128, snd_pcm_frames_to_bytes(in, 1));
     printf("cable: %s, %d channels\n", snd_pcm_format_name(format), channels);
     fflush(stdout);
