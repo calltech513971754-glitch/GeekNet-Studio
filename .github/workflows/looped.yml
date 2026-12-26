@@ -1,4 +1,4 @@
-# For a while, and by itself, so that the answer comes soon: where a recording lies on a Mac.
+# For a while, and by itself, so that the answer comes soon: where a recording lies on a Mac, and half an hour without a stop.
 name: Looped
 on:
   push:
@@ -9,7 +9,23 @@ permissions:
   contents: read
 
 jobs:
+  linux:
+    if: contains(github.event.head_commit.message, 'half an hour on Linux')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: recording-studio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 busybox-static cpio kmod zstd libasound2-dev pkg-config && sudo chmod 666 /dev/kvm
+      - run: cargo build --release --locked && strip -o geeknet-recording target/release/geeknet-recording
+      - run: python3 -u -B tests/soundcard.py geeknet-recording "$RUNNER_TEMP/computer" half_an_hour
+
   mac:
+    if: ${{ !contains(github.event.head_commit.message, 'half an hour on Linux') }}
     strategy:
       fail-fast: false
       matrix:

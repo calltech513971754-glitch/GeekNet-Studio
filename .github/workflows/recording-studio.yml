@@ -91,12 +91,13 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 busybox-static cpio kmod zstd libasound2-dev samba samba-vfs-modules && sudo chmod 666 /dev/kvm
       - name: With the sound cards of a real Linux
         run: python3 -u -B tests/soundcard.py linux/geeknet-recording "$RUNNER_TEMP/computer"
-      - name: As a service, with updates that work and one that does not
-        if: ${{ !cancelled() }}
-        run: sudo python3 -u -B tests/installation.py linux/geeknet-recording newer/geeknet-recording
       - name: Half an hour without a stop
         if: ${{ !cancelled() && contains(github.event.head_commit.message, '[long]') }}
         run: python3 -u -B tests/soundcard.py linux/geeknet-recording "$RUNNER_TEMP/computer" half_an_hour
+      # It takes libraries away that the small computer above needs, so it comes last.
+      - name: As a service, with updates that work and one that does not
+        if: ${{ !cancelled() }}
+        run: sudo python3 -u -B tests/installation.py linux/geeknet-recording newer/geeknet-recording
 
   # For a computer that has Ubuntu: it updates the recording studio that is there, or adds it, also beside GeekNet Studio.
   alone:
