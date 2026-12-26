@@ -72,7 +72,7 @@ function copiesPlan() {
   const { plan } = copies, folder = copies.offers[0] === "folder", old = plan?.place ?? {};
   const text = (name, value, more = {}) => h("input", { name, className: "ltr", required: true, value: value ?? "", autocomplete: "off", spellcheck: false, ...more });
   const known = plan?.on && !folder, state = h("p", { className: "muted", role: "status" });
-  const place = folder ? field(t("copies_path"), text("path", old.path, { maxLength: 1000 }), t("copies_path_help")) : [
+  const place = folder ? field(t("copies_path"), text("path", old.path, { maxLength: 1000 }), t(copies.windows ? "copies_path_windows_help" : "copies_path_help")) : [
     h("div", { className: "columns" }, field(t("copies_host"), text("host", old.host, { maxLength: 253, inputMode: "url" }), t("copies_host_help")),
       field(t("copies_share"), text("share", old.share, { maxLength: 80 }), t("copies_share_help")),
       field(t("copies_folder"), text("folder", old.folder ?? "GeekNet", { required: false, maxLength: 200 }), t("copies_folder_help"))),

@@ -15,6 +15,8 @@ mod clap;
 mod copies;
 mod disk;
 mod dsp;
+#[cfg(windows)]
+mod endpoints;
 mod engine;
 mod files;
 #[cfg(unix)]
@@ -51,6 +53,10 @@ mod users;
 #[cfg(unix)]
 mod vst3;
 mod wav;
+#[cfg(windows)]
+mod win;
+#[cfg(any(target_os = "macos", windows))]
+mod window;
 #[cfg(unix)]
 mod wire;
 
@@ -129,6 +135,11 @@ fn main() {
         // Opened with a double click.
         #[cfg(target_os = "macos")]
         [] if mac::is_application() => mac::application(folder),
+        #[cfg(windows)]
+        [] if win::is_application() => win::application(folder),
+        // Before another version is installed in its place, or it is removed.
+        #[cfg(windows)]
+        ["quit"] => win::quit(&folder),
         [] | ["run", "--open"] => run(&folder, true, &Default::default()),
         ["user", name] => user(&folder, name),
         ["remove-user", name] => Users::load(&folder).map_err(Into::into).and_then(|users| users.remove(name).map_err(explain)),
@@ -271,6 +282,7 @@ impl Door {
 struct Front {
     door: Mutex<Option<Door>>,
     again: tokio::sync::Notify, // the network was switched on or off
+    leave: tokio::sync::Notify, // it is to end. Elsewhere the system says that
     refused: Mutex<Option<String>>, // why that could not be done
     studio: std::sync::OnceLock<studio::Shared>,
 }
@@ -316,6 +328,8 @@ fn listen(net: &Net) -> std::io::Result<std::net::TcpListener> {
 }
 
 fn run(folder: &Path, open: bool, front: &Arc<Front>) -> Result<(), Box<dyn Error>> {
+    #[cfg(windows)]
+    win::full_speed();
     disk::private_folder(folder)?;
     let _alone = alone(folder)?;
     let net = known(folder)?;
@@ -351,6 +365,8 @@ fn run(folder: &Path, open: bool, front: &Arc<Front>) -> Result<(), Box<dyn Erro
         names,
     });
     server::furnish(&app);
+    #[cfg(windows)]
+    lock(&studio).hears(win::hears()); // before a card is opened
     run_engine(&studio, std::env::current_exe()?);
     run_shelf(&studio, std::env::current_exe()?);
     run_copies(&studio);
@@ -388,6 +404,7 @@ async fn answer(app: Arc<App>, mut listener: std::net::TcpListener, folder: &Pat
         let again = tokio::select! {
             done = &mut serving => return done,
             _ = &mut stop => false,
+            _ = front.leave.notified() => false,
             _ = front.again.notified() => true,
         };
         handle.graceful_shutdown(Some(Duration::from_secs(1)));
@@ -500,7 +517,13 @@ fn look_after(studio: &studio::Shared, folder: &Path) {
     let (studio, folder) = (studio.clone(), folder.canonicalize().unwrap_or(folder.to_path_buf()));
     std::thread::spawn(move || {
         let (mut system, mut disks) = (sysinfo::System::new(), sysinfo::Disks::new_with_refreshed_list());
+        #[cfg(windows)]
+        let mut heard = win::hears();
         loop {
+            #[cfg(windows)]
+            if win::hears() != heard && lock(&studio).hears(!heard) {
+                heard = !heard;
+            }
             system.refresh_cpu_usage();
             system.refresh_memory();
             disks.refresh(true);

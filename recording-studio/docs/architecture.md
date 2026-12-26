@@ -34,6 +34,8 @@ The studio process keeps the projects and answers the browser. The engine proces
 
 **On a Mac** the studio process is an application as well. Opened with a double click it has no terminal, so what has to be said and done at that computer is in a small window: the address, the setup code, the switch that opens the studio to the network, and why nothing is heard when macOS blocks the microphones. Everything else stays in the browser, as elsewhere. The window looks at the studio four times a second and never holds it up. Quitting ends the studio in the same way as a service is ended, after asking when something is being recorded. While music plays and while something is recorded, exported or copied, the application tells macOS not to go to sleep, because everybody may be at a tablet. The switch does not disturb whoever works in the browser of the same Mac: there the studio stays at `http://localhost:8490`, and it hears by the first byte of every connection whether somebody speaks encrypted, which everybody else has to.
 
+**On Windows** there is the same window, made of the system's own parts, and an icon beside the clock. Closing the window hides it, and its button ends the studio, after asking when something is being recorded. There are two files: `GeekNet Recording.exe` is opened with a double click and has no terminal, and `geeknet-recording.exe` is the same program for the engine and for whoever types commands. When somebody signs out of Windows, or it restarts, the studio asks for the moment that it needs to put the recording away. The installer and the removal ask the studio to end in the same way, and when whoever records there chooses to go on, nothing is changed.
+
 ## Inside the engine
 
 The sound card calls two functions in threads of its own: one brings what the microphones heard, one asks for what the headphones play. They never wait, allocate memory or touch a disk. Rings without locks connect them with the rest:
@@ -61,7 +63,7 @@ A disk that stands still for up to half a minute costs nothing. With very many i
 
 **On a Mac** the program listens to Core Audio and Core MIDI, which tell when a card or an instrument comes and goes. Any other program there may change the rate of a card at any time. Then the studio keeps what was recorded until that moment, sets the rate back and opens the card again. When no one has chosen a card, the same kind comes first as on Linux. Without one the studio takes what macOS itself uses, but never a microphone in the air, such as that of earphones or of an iPhone, unless somebody chooses it.
 
-**On Windows** the program works, and it is not offered yet: there is no installer, there are no plug-ins, and no real card was tried. It shares the card with other programs, which takes longer. An input works only at the rate that is set in Windows. Windows never says that sound was lost at the loudspeaker, so the studio sees it by the clock of the card.
+**On Windows** the program shares the card with other programs, which takes longer. Windows changes the rate of what is heard to any card's, but an input works only at the rate that is set in Windows. When that is another one than the song's, the song is heard without the microphone, and the studio says which rate to choose. It also says when Windows itself keeps programs away from the microphones. Windows tells when a card comes, goes or is set to another rate, and then the studio looks at it again. When no one has chosen a card, the same kind comes first as on Linux, and never a microphone in the air. Windows never says that sound was lost at the loudspeaker, so the studio sees it by the clock of the card.
 
 ### Which way to the card
 
@@ -71,7 +73,7 @@ A disk that stands still for up to half a minute costs nothing. With very many i
 | Linux: PipeWire | Not used | Good for a desktop on which several programs share a card. On Ubuntu it runs for a person who has signed in, and the studio's computer has no desktop and nobody signed in |
 | Linux: JACK | Not used | Connects programs with each other. It would be another service that has to be set up and that holds the card, and the studio runs its plug-ins by itself |
 | Mac: Core Audio | Used | The only way to a card there |
-| Windows: WASAPI | Tried, not offered yet | In every Windows, without a driver. The card is shared, so the rate of an input is the one that is chosen in Windows |
+| Windows: WASAPI | Used | In every Windows, without a driver. The card is shared, so the rate of an input is the one that is chosen in Windows |
 | Windows: ASIO | Not built | Shorter latency and all the inputs of larger cards. Its licence is an agreement with Steinberg or, [since October 2025](https://rekkerd.org/new-asio-open-source-license-paves-way-for-obs-partnership/), GPL 3 for the whole program. That is for the owner to decide |
 
 ## The mixer

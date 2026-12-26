@@ -18,12 +18,26 @@ pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
         file.write_all(data)?;
         file.sync_all()
     });
-    if let Err(error) = result.and_then(|_| fs::rename(&beside, path)) {
+    if let Err(error) = result.and_then(|_| rename(&beside, path)) {
         let _ = fs::remove_file(&beside);
         return Err(error);
     }
     settle_name(path);
     Ok(())
+}
+
+/// Gives a file or a folder another name, or the place of an old one. On Windows a virus scanner opens whatever is new,
+/// and as long as it reads, nobody can do that.
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    for _ in 0..40 {
+        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION};
+        match fs::rename(from, to) {
+            Err(error) if [ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION].map(|code| Some(code as i32)).contains(&error.raw_os_error()) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            result => return result,
+        }
+    }
+    fs::rename(from, to)
 }
 
 /// Waits until a file that came into its place is on the disk. Whatever says that it is there is written after that, by

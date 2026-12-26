@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from client import Refused
+from computer import WINDOWS
 from test_whole import PASSWORD, RATE, Studio, codes, left_side, sound
 
 SECRET = "סוד geheim 1%\"'"
@@ -183,12 +184,14 @@ class Copies(unittest.TestCase):
 
 
 class Folder(Copies):
-    """On a Mac the disk of the other computer is a folder like any other."""
+    """On a Mac and on Windows the disk of the other computer is a folder like any other."""
 
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
         cls.disk = cls.studio.folder / "disk"
+        if cls is Network:
+            cls.disk = over_the_network(cls.disk)
 
     def setUp(self):
         self.disk.mkdir()
@@ -209,7 +212,7 @@ class Folder(Copies):
         self.assertFalse(self.client.whole()["copies"]["on"])
 
         self.refused("share_missing", lambda: self.save({"kind": "folder", "path": str(self.disk / "nothing" / "Copies")}))
-        self.refused("share_path", lambda: self.save({"kind": "folder", "path": "Copies"}))
+        self.refused("share_path_windows" if WINDOWS else "share_path", lambda: self.save({"kind": "folder", "path": "Copies"}))
         self.refused("short_pack_password", lambda: self.save(self.place, "too short"))
         self.refused("bad_request", lambda: self.save(self.place, keep=0))
         self.assertFalse(self.client.whole()["copies"]["on"])
@@ -302,8 +305,8 @@ class Folder(Copies):
         half = self.studio.data / "projects" / broken / "recording.json"
         half.write_text("{}")
         self.save(self.place)
-        found = self.until(lambda found: found["fault"] and not found["at_work"] and found, "the fault of one project")
-        self.assertEqual((found["fault"], len(self.files())), ({"code": "unfinished", "song": "שני"}, 2))
+        found = self.until(lambda found: found["fault"] and not found["at_work"] and len(self.files()) == 2 and found, "the fault of one project, and the copies of the others")
+        self.assertEqual(found["fault"], {"code": "unfinished", "song": "שני"})
         self.assertEqual([project["waits"] for project in found["projects"] if project["id"] == broken], [True])
         half.unlink()
         self.client.post("copies", {"do": "now"})
@@ -341,6 +344,18 @@ class Folder(Copies):
         type(self).client = self.studio.client = self.client.sign_in("admin", PASSWORD)
         self.until(lambda found: len(self.files()) == 2 and not found["at_work"], "a copy without anybody asking")
         self.assertEqual(self.look()["plan"]["place"], self.place)
+
+
+def over_the_network(path):
+    """The way to a folder of this computer that goes through its network. An administrator of Windows has one to each disk."""
+    return Path(rf"\\localhost\{path.drive[0]}$", *path.parts[1:])
+
+
+@unittest.skipUnless(WINDOWS and os.path.exists(over_the_network(Path(tempfile.gettempdir()).resolve())), "only an administrator of Windows has a way through the network")
+class Network(Folder):
+    """The same as with a QNAP on Windows: it speaks SMB, and the studio sees a folder."""
+
+    PORT = 18531
 
 
 @unittest.skipUnless(Files.here(), "Samba is not installed")

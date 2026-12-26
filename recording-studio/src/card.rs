@@ -111,6 +111,8 @@ pub fn list(test: bool) -> Vec<Found> {
     let mut found = real();
     #[cfg(target_os = "macos")]
     prefer(&mut found, crate::apple::joined);
+    #[cfg(windows)]
+    prefer(&mut found, crate::endpoints::joined);
     if test {
         found.push(Found { id: TEST_CARD.into(), name: "Test card (no sound)".into(), inputs: 8, outputs: 4, rates: RATES.to_vec(), least: 32, most: 2048, first_input: found.is_empty(), first_output: found.is_empty() });
     }
@@ -118,7 +120,7 @@ pub fn list(test: bool) -> Vec<Found> {
 }
 
 /// How a card came to the computer: from what is the least to what is the best for a microphone.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Joined {
     Air,
@@ -130,7 +132,7 @@ pub enum Joined {
 /// The card that a singer would choose, when nobody has chosen one yet: one that was plugged in and both hears and is
 /// heard, because it has one clock for both. Without such a card it is what the computer uses for itself, but no
 /// microphone in the air: it is late, earphones that speak too sound like a telephone, and an iPhone is somebody's own.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn prefer(found: &mut [Found], joined: impl Fn(&str) -> Joined) {
     let ways: Vec<Joined> = found.iter().map(|card| joined(&card.id)).collect();
     let best = |able: &dyn Fn(usize) -> bool| (0..ways.len()).filter(|at| able(*at)).max_by_key(|at| (ways[*at], found[*at].inputs + found[*at].outputs));
@@ -149,7 +151,7 @@ pub fn there() -> String {
     #[cfg(target_os = "macos")]
     return crate::apple::changes().to_string();
     #[cfg(windows)]
-    String::new()
+    return crate::endpoints::changes().to_string();
 }
 
 #[cfg(target_os = "linux")]

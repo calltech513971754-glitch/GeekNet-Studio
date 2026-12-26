@@ -555,10 +555,11 @@ const pageHead = (title, ...more) => h("header", { className: "page-head" }, h("
 // ---------------------------------------------------------------- what the studio has to say
 
 let dismissed = 0;
-const BAD_NOTES = ["card_lost", "card_changed", "refused", "samples_lost", "card_gaps", "music_late", "recording_stopped", "disk", "damaged", "card_rate", "engine_failed", "engine_fell", "disk_full", "sounds_missing", "plug_fell", "plug_out", "copy_failed"];
+const BAD_NOTES = ["card_lost", "card_changed", "refused", "samples_lost", "card_gaps", "music_late", "recording_stopped", "disk", "damaged", "card_rate", "windows_lost", "windows_rate", "windows_blocks", "engine_failed", "engine_fell", "disk_full", "sounds_missing", "plug_fell", "plug_out", "copy_failed"];
 function noteText({ code, more }) {
   if (code === "refused" || code === "recording_stopped") return t(`note_${code}`, problem(more));
   if (code === "copy_failed") return t("note_copy_failed", copyFault(more));
+  if (code === "windows_rate") return t("note_windows_rate", `${more} Hz`);
   if (code === "measured") return t("note_measured", `${more.latency?.toFixed?.(1) ?? "?"} ms`);
   return t(`note_${code}`, more ?? "");
 }

@@ -1,6 +1,6 @@
 # Security
 
-As of 25 December 2026, version 0.6.5. What was tried here was tried by programs and by the author, not by somebody independent.
+As of 26 December 2026, version 0.7.0. What was tried here was tried by programs and by the author, not by somebody independent.
 
 ## Who could want what
 
@@ -10,7 +10,7 @@ A studio's computer stands in a network with other people's computers and phones
 
 | | |
 | --- | --- |
-| First administrator | Needs a code that only the computer's own screen shows. On a Mac that is the window of the application, which also gives it to the browser there, after a #, the part of an address that no browser sends |
+| First administrator | Needs a code that only the computer's own screen shows. On a Mac and on Windows that is the window of the application, which also gives it to the browser there, after a #, the part of an address that no browser sends |
 | Password | At least 10 characters, kept with scrypt (N 32768, r 8, p 1) and a salt of its own |
 | Second step | A code from an authenticator app, for everybody. A code works once. Eight recovery codes |
 | The clock for these codes | Without the internet the studio's can be wrong. Where the app is set up, with its secret on the screen anyway, and after a recovery code, the browser is believed what time it is. The studio keeps the difference. A code then has to fit the studio's clock with or without that difference, half a minute to both sides, whatever a browser says |
@@ -24,7 +24,7 @@ A studio's computer stands in a network with other people's computers and phones
 
 | | |
 | --- | --- |
-| In the network | HTTPS with a certificate that the computer made itself, so the browser of a tablet or another computer warns the first time. Whoever comes from there without encryption is only told the encrypted address, before the studio looks at anything else. It can be closed to the network, on a Mac also while it runs: whoever is connected from another computer is out at once |
+| In the network | HTTPS with a certificate that the computer made itself, so the browser of a tablet or another computer warns the first time. Whoever comes from there without encryption is only told the encrypted address, before the studio looks at anything else. It can be closed to the network, on a Mac and on Windows also while it runs: whoever is connected from another computer is out at once |
 | On the studio's own computer | Its browser comes without encryption, because nobody is on the way. Whether somebody is on this computer is taken from the connection, and not from what the request says |
 | Pages of other sites | The Origin has to be the studio's own, also for the WebSocket. A page that a browser refuses the socket speaks with requests, and only the session that opened its line can send them. Only JSON and raw files are accepted, which a form cannot send |
 | Names that lead here (DNS rebinding) | Only the computer's own addresses and names are answered |
@@ -70,11 +70,14 @@ They are off until an administrator turns them on. Then the same encrypted files
 - **The password of the copies** lies there as well. Administrators can see it, and nobody else.
 - The names of the computer, of the shared folder and of the user are checked before they get to `smbclient`, so that none of them can be a command.
 - A copy counts after it was read back from there with the same SHA-256. Only then the oldest one of the same project goes. It is emptied first, because a QNAP can keep what is removed over the network for as long as half a year. No other file in the folder is ever touched. When recordings of a project are missing from the studio's disk, a new copy says so in its name, and the copies that still have them stay.
+- On a Mac and on Windows no `smbclient` is used. The person who is signed in opens the shared folder with the system's own means, which also keeps the password, and the studio writes into it with that person's rights.
 - Whoever controls the studio's computer can remove the copies too. Snapshots on the QNAP protect from that, and its recycle bin does not.
 
 ## On the computer
 
 The service runs as a user of its own without any rights, with systemd's protections: the system is read-only for it, it sees no home folders, and of all devices it gets only sound and MIDI. It may put its two sound threads before other work. Its folder is readable by it alone. `systemd-analyze security` rates it 3.4 of 10, "OK"; what remains is mostly that it answers the network.
+
+On a Mac and on Windows it is an application of the person who is signed in, with that person's rights and without these protections. On Windows it is installed for this person alone, asks for no administrator, adds no service and nothing that starts by itself, and its folder lies in the person's own, which nobody else can open but an administrator of that computer. Whether the network may reach it is asked by the firewall of Windows, and only an administrator can allow it. Removing it leaves the recordings where they are.
 
 ## What leaves the computer
 
@@ -82,7 +85,7 @@ Nothing, until an administrator turns on the copies: then the encrypted files of
 
 ## The public repository
 
-It holds no recordings, no sounds or styles of KORG, no names of clients and no keys. The licences of all libraries inside the program are in `web/licenses.txt`, and a test compares the list with what is built in. The disc is built by GitHub from this repository. **Whoever controls the GitHub account controls what the next disc contains**, so two-step verification there matters most.
+It holds no recordings, no sounds or styles of KORG, no names of clients and no keys. The licences of all libraries inside the program are in `web/licenses.txt`, and a test compares the list with what is built in. The disc and the files for a Mac, for Windows and for Ubuntu are built by GitHub from this repository. NSIS, the tool that makes the file for Windows, is taken from its makers, and used only when its SHA-256 is the known one. **Whoever controls the GitHub account controls what the next of them contains**, so two-step verification there matters most.
 
 ## What was tried
 
@@ -93,6 +96,6 @@ More than 80 tests run against the whole program, among them: every address with
 - The recordings are not encrypted on the disk. Whoever takes the disk has them. The installation can encrypt the whole disk instead.
 - The certificate is self-made. On a tablet or another computer the first warning of the browser has to be accepted once, and it should only be accepted in the studio's own network. Every two years there is a new one, and the warning comes once more, because Apple's devices want none that counts for more than 825 days.
 - The copies on another computer hold the projects. The library, the instruments, the backups of a KORG, the settings and the users stay on this computer only.
-- The application for the Mac is not signed with an Apple account.
+- The application for the Mac is not signed with an Apple account, and the installation file for Windows not with a certificate. So both systems warn, and Windows with Smart App Control refuses it. The SHA-256 beside each file tells whether a download is the file that GitHub built, and not who built it.
 - A plug-in runs with the studio's own rights, as said above.
 - Nobody independent has examined the program.

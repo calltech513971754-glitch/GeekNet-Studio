@@ -1,8 +1,9 @@
 //! A folder on another computer of the network, for copies of the projects: on a QNAP, or on whatever else shares one the
 //! way Windows does. Ubuntu's `smbclient` speaks with it, in a process of its own and with no more rights than the studio.
-//! On a Mac a person opens the folder in the Finder, and the studio writes into it as into any other.
+//! On a Mac and on Windows a person opens the folder as any other, in the Finder or in the Explorer, and the studio writes
+//! into it with that person's rights.
 
-use crate::disk::{private_folder, write};
+use crate::disk::{self, private_folder, write};
 use crate::studio::Answer;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -77,7 +78,7 @@ impl Place {
                 if user.is_empty() || !line(user) || user.contains('%') { Err("share_sign_in") } else { Ok(()) }
             }
             Place::Folder { path } => {
-                if Path::new(path).is_absolute() && path.len() <= 1000 { Ok(()) } else { Err("share_path") }
+                if Path::new(path).is_absolute() && path.len() <= 1000 { Ok(()) } else { Err(if cfg!(windows) { "share_path_windows" } else { "share_path" }) }
             }
         }
     }
@@ -139,6 +140,57 @@ fn past_memory(file: File) -> File {
         unsafe { libc::fcntl(file.as_raw_fd(), libc::F_NOCACHE, 1) };
     }
     file
+}
+
+/// Opens a file of the other computer to read what is really there.
+#[cfg(not(windows))]
+fn there(path: &Path) -> std::io::Result<impl Read> {
+    File::open(path).map(past_memory)
+}
+
+/// Windows would read out of its own memory as well. When it is told not to, it reads whole pages only, and only to where
+/// a page of the memory begins.
+#[cfg(windows)]
+fn there(path: &Path) -> std::io::Result<impl Read> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_NO_BUFFERING).open(path)?;
+    let (left, memory) = (file.metadata()?.len(), vec![0; Pages::MOST + Pages::ONE]);
+    Ok(Pages { file, left, first: memory.as_ptr().align_offset(Pages::ONE), memory, given: 0, filled: 0 })
+}
+
+#[cfg(windows)]
+struct Pages {
+    file: File,
+    left: u64, // what the file still has, of the size that it had in the beginning
+    memory: Vec<u8>,
+    first: usize, // where a page begins in it
+    given: usize,
+    filled: usize,
+}
+
+#[cfg(windows)]
+impl Pages {
+    const ONE: usize = 4096;
+    const MOST: usize = 1 << 20;
+}
+
+#[cfg(windows)]
+impl Read for Pages {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if self.given == self.filled && self.left > 0 {
+            let count = self.file.read(&mut self.memory[self.first..self.first + Self::MOST])?;
+            if count == 0 {
+                return Err(ErrorKind::UnexpectedEof.into());
+            }
+            self.left = self.left.saturating_sub(count as u64);
+            (self.given, self.filled) = (0, count);
+        }
+        let count = into.len().min(self.filled - self.given);
+        into[..count].copy_from_slice(&self.memory[self.first + self.given..][..count]);
+        self.given += count;
+        Ok(count)
+    }
 }
 
 /// Called with the number of bytes that went by since the last time. An error ends the work.
@@ -330,7 +382,7 @@ impl Door {
     fn take(&self, name: &str, to: &mut dyn Write, moved: Moved) -> Answer<()> {
         match &self.place {
             Place::Share { .. } if plain(name) => self.talk(true, &format!("get \"{name}\" -"), Load::Comes(to), moved).map(drop),
-            _ => flow(&mut past_memory(File::open(self.path(name)?).map_err(|_| "share_missing")?), to, ["share_failed", "disk"], moved),
+            _ => flow(&mut there(&self.path(name)?).map_err(|_| "share_missing")?, to, ["share_failed", "disk"], moved),
         }
     }
 
@@ -371,7 +423,7 @@ impl Door {
     fn rename(&self, from: &str, to: &str) -> Answer<()> {
         match &self.place {
             Place::Share { .. } if plain(from) && plain(to) => self.order(true, &format!("rename \"{from}\" \"{to}\"")),
-            _ => std::fs::rename(self.path(from)?, self.path(to)?).map_err(|_| "share_rights"),
+            _ => disk::rename(&self.path(from)?, &self.path(to)?).map_err(|_| "share_rights"),
         }
     }
 
@@ -462,7 +514,7 @@ mod tests {
         for user in ["", "a%b", "a\nb", " a"] {
             assert_eq!(share("nas", "Backup", "", user), Err("share_sign_in"), "{user}");
         }
-        assert_eq!(Place::Folder { path: "Backup".into() }.check(), Err("share_path"));
+        assert_eq!(Place::Folder { path: "Backup".into() }.check(), Err(if cfg!(windows) { "share_path_windows" } else { "share_path" }));
     }
 
     #[test]

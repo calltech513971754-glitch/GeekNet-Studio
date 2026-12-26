@@ -2342,6 +2342,11 @@ fn carve(pieces: Vec<Piece>, from: i64, to: i64) -> Vec<Piece> {
 pub fn main() {
     #[cfg(target_os = "linux")]
     crate::linux::stay_in_memory();
+    #[cfg(windows)]
+    {
+        crate::win::ends_last();
+        crate::win::full_speed();
+    }
     let faster = std::env::var("GEEKNET_TEST_CARD").ok().and_then(|value| value.parse().ok()).unwrap_or(0.0);
     let (sender, orders) = mpsc::channel();
     let (heard, notes) = mpsc::channel();

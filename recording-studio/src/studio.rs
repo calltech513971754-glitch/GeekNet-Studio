@@ -349,6 +349,8 @@ pub struct Studio {
     roused: bool,   // it was ended on purpose, so nobody has to hear that it fell
     cards: Vec<Found>,
     card: Value,
+    #[cfg(windows)]
+    deaf: bool, // it blocks the microphones
     now: Value,
     journal: Option<Journal>,
     pausing: bool, // the recording that ends now goes on later
@@ -541,6 +543,8 @@ impl Studio {
             roused: false,
             cards: vec![],
             card: Value::Null,
+            #[cfg(windows)]
+            deaf: false,
             now: json!({"card": false}),
             journal: None,
             pausing: false,
@@ -887,11 +891,14 @@ impl Studio {
             return; // it is opened when it is plugged in
         }
         let (rate, extra) = (self.rate(), self.settings.extra.get(&self.extra_key()).copied().unwrap_or(0));
-        let open = self.card.get("output").is_some_and(|now| *now == json!(output)) && self.card["input"] == json!(self.settings.input) && self.card["rate"] == rate && self.card["buffer"] == self.settings.buffer;
+        let input = self.settings.input.clone();
+        #[cfg(windows)]
+        let input = self.given(input, rate);
+        let open = self.card.get("output").is_some_and(|now| *now == json!(output)) && self.card["input"] == json!(input) && self.card["rate"] == rate && self.card["buffer"] == self.settings.buffer;
         self.tell(&Ask::Phones(self.settings.phones));
         if !open {
             self.card = Value::Null;
-            self.tell(&Ask::Open { input: self.settings.input.clone(), output, outputs: self.settings.phones.outputs(), rate, buffer: self.settings.buffer, extra });
+            self.tell(&Ask::Open { input, output, outputs: self.settings.phones.outputs(), rate, buffer: self.settings.buffer, extra });
         }
         self.tell(&Ask::Click { on: self.desk.click, volume: self.desk.click_volume });
         self.song();
@@ -914,6 +921,41 @@ impl Studio {
         }
     }
 
+    /// What Windows gives of the input. It has a microphone at one rate only, which is chosen in its own settings, and may
+    /// block all of them. The card is opened without its input then, because the rest of it works.
+    #[cfg(windows)]
+    fn given(&mut self, input: Option<String>, rate: u32) -> Option<String> {
+        let another = self.cards.iter().any(|card| Some(&card.id) == input.as_ref() && !card.rates.contains(&rate));
+        let told = self.notes.iter().any(|note| note["code"] == "windows_rate" && note["more"] == rate);
+        if told != (another && self.current.is_some()) {
+            self.notes.retain(|note| note["code"] != "windows_rate");
+            self.version += 1;
+            if !told {
+                self.note("windows_rate", json!(rate));
+            }
+        }
+        input.filter(|_| !another && !self.deaf)
+    }
+
+    /// Whether Windows lets the studio hear the microphones. Gives back false as long as music is in the way.
+    #[cfg(windows)]
+    pub fn hears(&mut self, may: bool) -> bool {
+        if self.deaf == may {
+            self.deaf = !may;
+            self.notes.retain(|note| note["code"] != "windows_blocks");
+            self.version += 1;
+            if self.deaf {
+                self.note("windows_blocks", Value::Null);
+            }
+        }
+        if self.busy() || self.now["playing"] == true {
+            return false;
+        }
+        (self.card, self.hangs) = (Value::Null, 0);
+        self.open_card();
+        true
+    }
+
     /// What the engine said.
     fn heard(&mut self, said: Value) {
         self.spoke = Instant::now();
@@ -926,7 +968,8 @@ impl Studio {
                 }
                 self.cards = cards;
                 self.version += 1;
-                if (self.card.is_null() || !self.settings.chosen) && !self.busy() && self.now["playing"] != true {
+                // On Windows a card may be open without its input, until that has the rate of the song.
+                if (self.card.is_null() || !self.settings.chosen || cfg!(windows)) && !self.busy() && self.now["playing"] != true {
                     self.open_card();
                 }
             }
@@ -949,7 +992,8 @@ impl Studio {
                     self.version += 1;
                     return; // the loudspeaker of a screen goes whenever the screen sleeps, and nobody misses it
                 }
-                self.note(if said["changed"] == true { "card_changed" } else { "card_lost" }, Value::Null);
+                // Windows does not tell why.
+                self.note(if cfg!(windows) { "windows_lost" } else if said["changed"] == true { "card_changed" } else { "card_lost" }, Value::Null);
             }
             "refused" => {
                 let error = said["error"].as_str().unwrap_or("internal").to_string();
@@ -1254,7 +1298,7 @@ impl Studio {
                 }
                 // Moved aside, not deleted: recordings cannot be made again.
                 let target = self.folder.join("removed").join(format!("{id}-{}", now()));
-                std::fs::rename(self.folder.join("projects").join(id), target).map_err(|_| "not_found")?;
+                disk::rename(&self.folder.join("projects").join(id), &target).map_err(|_| "not_found")?;
                 self.version += 1;
             }
             Act::Keep { name } => {
@@ -1715,7 +1759,7 @@ impl Studio {
         self.recover();
         self.current.iter_mut().for_each(Current::look_for_notes);
         let known = |id: &Option<String>| id.as_ref().and_then(|id| self.cards.iter().find(|card| card.id == *id)).is_none_or(|card| card.rates.contains(&rate));
-        if !known(&self.settings.output) || !known(&self.settings.input) {
+        if !cfg!(windows) && (!known(&self.settings.output) || !known(&self.settings.input)) {
             self.note("card_rate", json!(rate));
         }
         self.open_card();
@@ -1796,7 +1840,7 @@ impl Studio {
     }
 
     /// Whether something would break off if the computer went to sleep now.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub fn stays_awake(&self) -> bool {
         self.works() || self.copies.works()
     }
@@ -2424,7 +2468,7 @@ pub fn unpack(studio: &Shared, ticket: &str, password: &str, alive: &Alive) -> A
         }
         write_json(&coming.join("project.json"), &project).map_err(|_| "disk")?;
         let id = random(6);
-        std::fs::rename(&coming, projects.join(&id)).map_err(|_| "disk")?;
+        disk::rename(&coming, &projects.join(&id)).map_err(|_| "disk")?;
         settle_name(&projects.join(&id));
         Ok(json!({"id": id, "name": project.name}))
     });
@@ -2493,7 +2537,7 @@ pub fn export(studio: &Shared, stems: bool, format: String, peak: Option<f32>) -
                 };
                 let beside = folder.join("exports").join(format!(".{}.{format}", random(6)));
                 files::write(&sides, project.rate, &format, &project.name, &project.album, &beside).inspect_err(|_| drop(std::fs::remove_file(&beside))).map_err(|error| (error, None))?;
-                std::fs::rename(&beside, folder.join("exports").join(&name)).map_err(|_| ("disk", None))?;
+                disk::rename(&beside, &folder.join("exports").join(&name)).map_err(|_| ("disk", None))?;
                 settle_name(&folder.join("exports").join(&name));
                 made.push(name);
                 done.fetch_add(1, Relaxed);

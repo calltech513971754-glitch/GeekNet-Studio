@@ -161,7 +161,7 @@ impl Copies {
         Ok(Copies { folder, plan, book, asked: false, at_work: None, turn: Arc::new(()), wake: None })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub fn works(&self) -> bool {
         self.at_work.is_some()
     }
@@ -224,7 +224,7 @@ pub fn look(studio: &Shared, administrator: bool) -> Value {
         }
         shown
     });
-    json!({"offers": offers(), "plan": plan, "at_work": copies.at_work, "asked": copies.asked, "fault": copies.book.fault, "tried": copies.book.tried, "checked": copies.book.checked, "projects": rows})
+    json!({"offers": offers(), "windows": cfg!(windows), "plan": plan, "at_work": copies.at_work, "asked": copies.asked, "fault": copies.book.fault, "tried": copies.book.tried, "checked": copies.book.checked, "projects": rows})
 }
 
 #[derive(Deserialize)]

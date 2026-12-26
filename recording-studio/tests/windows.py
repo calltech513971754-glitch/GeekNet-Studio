@@ -68,7 +68,7 @@ def is_pulled_out(client, card, rate):
     client.do("record", **{"from": 0})
     place = client.until(lambda state: state["now"]["recording"] and state["now"].get("position", 0) > rate * 2 and state["now"]["position"], 20, "two seconds")
     windows("Stop-Service Audiosrv -Force -ErrorAction Stop")
-    client.until(lambda state: not state["whole"]["card"] and "card_lost" in codes(client), 20, "the loss of the card")
+    client.until(lambda state: not state["whole"]["card"] and "windows_lost" in codes(client), 20, "the loss of the card")
     client.until(lambda state: client.project()["tracks"][1]["takes"], 20, "the take")
     kept, song_at = length(client), place / rate
     assert kept > song_at - 0.2, f"{kept:.2f} seconds were kept of {song_at:.2f}"

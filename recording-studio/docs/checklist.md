@@ -1,6 +1,6 @@
 # Master checklist
 
-What the specification asks for, and how it stands on 25 December 2026, version 0.6.5.
+What the specification asks for, and how it stands on 26 December 2026, version 0.7.0.
 
 - **Works**: built, and a test did it from end to end. Where the test ran is in [qa.md](qa.md).
 - **Needs a device**: built, and tested as far as a computer without that device can. It is not called finished before it was tried on the real one.
@@ -99,7 +99,7 @@ What the specification asks for, and how it stands on 25 December 2026, version 
 | Gaps, buffers, latency | Works | |
 | A folder for each project | Works | |
 | Encrypted backup of a whole project, and bringing it back | Works | One file. The mix of the project that came back was the same, sample by sample |
-| Copying it to a QNAP | Needs a device | Off until an administrator turns it on. Then every project that changed goes there once a day, when nobody works, and is read back and compared. Tried with a file server of Linux (Samba), not with a QNAP yet. On a Mac it is any folder that is open in the Finder |
+| Copying it to a QNAP | Needs a device | Off until an administrator turns it on. Then every project that changed goes there once a day, when nobody works, and is read back and compared. Tried with a file server of Linux (Samba), not with a QNAP yet. On a Mac and on Windows it is any folder that the person who is signed in can open |
 | Bringing a whole project back from there | Works | Also on a new studio. The project and its mix were the same, sample by sample |
 | Updates apart from GeekNet Studio, not while recording, back to the version before | Works | Started by a person, never by itself. A song from 0.2.0 opens in 0.1.0 with every recording; if it is changed there, its plug-ins are forgotten |
 | Roland, Pioneer and other mixers | Not built | Later, as the specification says |

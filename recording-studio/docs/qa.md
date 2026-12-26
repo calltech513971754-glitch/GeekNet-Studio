@@ -1,8 +1,8 @@
 # QA report
 
-As of 25 December 2026, version 0.6.5.
+As of 26 December 2026, version 0.7.0.
 
-**No real sound card, microphone, KORG, tablet or QNAP has been tried yet, and no person has opened the application on a Mac.** Everything below ran on computers of GitHub and on a developer's computer without sound. The sound cards were these three:
+**No real sound card, microphone, KORG, tablet or QNAP has been tried yet, and no person has opened the application on a Mac or on Windows.** Everything below ran on computers of GitHub and on a developer's computer without sound. The sound cards were these three:
 
 - **The test card**, a part of the program that only tests turn on. Its input hears its output, as with a cable, and another input counts every sample, so that a single missing one is noticed.
 - **The cable of the Linux kernel** (snd-aloop) in a small virtual computer. It goes through ALSA like a real card, also like one that gives 24 bits in three bytes or in four, and like one with 18 inputs.
@@ -157,6 +157,10 @@ As of 25 December 2026, version 0.6.5.
 - In Hebrew and Arabic the program's name stood behind its version, a file with a Hebrew name behind its ending, and a prefix could be on another line than the English word it belongs to.
 - Under the clock the word for a bar stood behind its number in Hebrew and Arabic, and a take of a track with a Hebrew name was "1 Take" in English. The test of the pages now looks at every number behind a word.
 - The question about a file of the library and the list of what was done still showed a Hebrew file name behind its ending. The test of the pages saw it only when that file happened to be the newest, once on a Mac of GitHub. Now it always is.
+- On Windows a copy of a project on another computer was compared with what Windows still had in its own memory, and not with what had arrived there.
+- On Windows a file that somebody else has open cannot take the place of another one, and a virus scanner opens whatever is new. A song that was saved at that moment would have been reported as a fault of the disk. A trial in Wine, which is stricter there than Windows, showed it. Now the studio tries again for two seconds.
+- On Windows, after the program was removed, its empty folder stayed as long as a browser was open that the studio had opened.
+- With the live studio 0.15.2 on the disc, a new computer without the internet could not be installed. The studio asks for a newer part of SSH than Ubuntu's disc has, and Ubuntu took the rest of SSH away for it. Now the disc brings all of it. GitHub's empty computer showed it before a disc went out.
 
 ## What only a real device can tell
 
@@ -166,7 +170,8 @@ In this order, because each depends on the one before:
 2. **A singer** with headphones: is the delay comfortable, and does the voice sit on the beat?
 3. **The Pa4X.** Save everything to a SET first. Then: does the studio find its model over USB? Does Import SMF take a rhythm, with SHIFT and Execute? Does a style that leaves by Export SMF open here in its parts, and does it come back without Initialize with its settings as they were? Does a new set with one user bank load, and is everything else still there?
 4. **A Mac mini M4**: opening the application, which macOS stops at first because nobody has signed it, the same as 1, and the plug-ins that are installed there. The question about the microphone was answered by the test on a Mac with macOS 15, and the card opened at once. On macOS 26 it never came onto the screen of GitHub's Macs.
-5. **The QNAP**: turning on the copies in the settings, and bringing one project back from there.
-6. **A tablet** as a second screen, with fingers.
+5. **A computer with Windows**: opening the installation file, which Windows stops at first because nobody has signed it, the question of its firewall when tablets are let in, and the same as 1.
+6. **The QNAP**: turning on the copies in the settings, and bringing one project back from there.
+7. **A tablet** as a second screen, with fingers.
 
 Until then the studio itself says "not tested" for every KORG model.

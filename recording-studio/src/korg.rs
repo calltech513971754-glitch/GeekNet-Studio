@@ -5,7 +5,7 @@
 //! KORG's files is not read and not changed: what is known here is only what KORG's manuals say about folders and
 //! names. Factory banks are never copied into a new set.
 
-use crate::disk::{hex, now, private_folder, random, read_json, settle, settle_name, write_json};
+use crate::disk::{hex, now, private_folder, random, read_json, rename, settle, settle_name, write_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -291,7 +291,7 @@ impl Korg {
             let about = About { id: id.into(), name: name.into(), model: model.into(), kind: kind.into(), created: now(), note: String::new(), files, from, checked: None };
             write_json(&folder.join("about.json"), &about).map_err(|_| "disk")?;
             let place = self.place(id)?;
-            std::fs::rename(&folder, &place).map_err(|_| "disk")?;
+            rename(&folder, &place).map_err(|_| "disk")?;
             settle_name(&place);
             Ok(about)
         })();
@@ -432,7 +432,7 @@ impl Korg {
 
     /// Moved aside, not deleted.
     pub fn remove(&self, id: &str) -> Answer<()> {
-        std::fs::rename(self.place(id)?, self.folder.join("removed").join(format!("{id}-{}", now()))).map_err(|_| "not_found")
+        rename(&self.place(id)?, &self.folder.join("removed").join(format!("{id}-{}", now()))).map_err(|_| "not_found")
     }
 
     /// Whether every file is still what it was. Gives back the ones that are not.

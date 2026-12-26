@@ -3,6 +3,7 @@
 //! it, and a menu to end it.
 
 use crate::studio::lock;
+use crate::window::{ARABIC, ENGLISH, HEBREW, Words, address, page};
 use crate::{ALREADY, Door, Front};
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -12,130 +13,31 @@ use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::error::Error;
-use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-struct Words {
-    begins: &'static str,
-    runs: &'static str,
-    here: &'static str,
-    code: &'static str,
-    open: &'static str,
-    others: &'static str,
-    there: &'static str,
-    stays: &'static str,
-    deaf: &'static str,
-    allow: &'static str,
-    records: &'static str,
-    records_more: &'static str,
-    go_on: &'static str,
-    stop: &'static str,
-    failed: &'static str,
-    stopped: &'static str,
-    already: &'static str,
-    unchanged: &'static str,
+/// What only the menu of a Mac says.
+struct Menu {
     hide: &'static str,
-    quit: &'static str,
     edit: &'static str,
     copy: &'static str,
     window: &'static str,
-    show: &'static str,
     close: &'static str,
 }
 
-const HEBREW: Words = Words {
-    begins: "האולפן עולה…",
-    runs: "האולפן פועל",
-    here: "עובדים בו בדפדפן, בכתובת הזאת:",
-    code: "קוד ההגדרה, ליצירת המנהל הראשון:",
-    open: "פתיחת האולפן",
-    others: "לפתוח אותו גם למחשבים ולטאבלטים אחרים ברשת",
-    there: "מטאבלט או ממחשב אחר:",
-    stays: "סגירת החלון לא עוצרת את האולפן. עוצרים אותו ביציאה מהיישום.",
-    deaf: "macOS חוסם את המיקרופונים, ולכן האולפן מקליט שקט. מפעילים את GeekNet Recording ברשימה שבהגדרות של macOS, יוצאים מהיישום ופותחים אותו שוב.",
-    allow: "פתיחת ההגדרות",
-    records: "האולפן מקליט עכשיו",
-    records_more: "יציאה עוצרת את ההקלטה. מה שהוקלט עד עכשיו נשמר.",
-    go_on: "להמשיך להקליט",
-    stop: "לעצור ולצאת",
-    failed: "האולפן לא עלה",
-    stopped: "האולפן נעצר",
-    already: "האולפן כבר פועל במחשב הזה.",
-    unchanged: "לא היה אפשר לשנות את זה",
-    hide: "הסתרה",
-    quit: "יציאה",
-    edit: "עריכה",
-    copy: "העתקה",
-    window: "חלון",
-    show: "חלון האולפן",
-    close: "סגירת החלון",
-};
-
-const ARABIC: Words = Words {
-    begins: "الاستوديو يبدأ…",
-    runs: "الاستوديو يعمل",
-    here: "تعملون فيه في المتصفح، على هذا العنوان:",
-    code: "رمز الإعداد، لإنشاء المدير الأول:",
-    open: "فتح الاستوديو",
-    others: "فتحه أيضًا للحواسيب والأجهزة اللوحية الأخرى في الشبكة",
-    there: "من جهاز لوحي أو حاسوب آخر:",
-    stays: "إغلاق النافذة لا يوقف الاستوديو. يتوقف عند إنهاء التطبيق.",
-    deaf: "يحجب macOS الميكروفونات، ولذلك يسجل الاستوديو صمتًا. فعّلوا GeekNet Recording في القائمة التي في إعدادات macOS، ثم أنهوا التطبيق وافتحوه من جديد.",
-    allow: "فتح الإعدادات",
-    records: "الاستوديو يسجل الآن",
-    records_more: "الخروج يوقف التسجيل. ما سُجل حتى الآن محفوظ.",
-    go_on: "متابعة التسجيل",
-    stop: "إيقاف وخروج",
-    failed: "لم يبدأ الاستوديو",
-    stopped: "توقف الاستوديو",
-    already: "الاستوديو يعمل بالفعل على هذا الحاسوب.",
-    unchanged: "تعذر تغيير هذا",
-    hide: "إخفاء",
-    quit: "إنهاء",
-    edit: "تحرير",
-    copy: "نسخ",
-    window: "نافذة",
-    show: "نافذة الاستوديو",
-    close: "إغلاق النافذة",
-};
-
-const ENGLISH: Words = Words {
-    begins: "The studio is starting…",
-    runs: "The studio is running",
-    here: "You work in it in a browser, at this address:",
-    code: "Setup code, for the first administrator:",
-    open: "Open the studio",
-    others: "Let other computers and tablets on this network open it",
-    there: "From a tablet or another computer:",
-    stays: "Closing this window does not stop the studio. Quitting the application does.",
-    deaf: "macOS blocks the microphones, so the studio records silence. Turn on GeekNet Recording in the list in the settings of macOS, then quit it and open it again.",
-    allow: "Open settings",
-    records: "The studio is recording",
-    records_more: "Quitting stops the recording. What was recorded until now is kept.",
-    go_on: "Go on recording",
-    stop: "Stop and quit",
-    failed: "The studio did not start",
-    stopped: "The studio stopped",
-    already: "The studio is running on this computer already.",
-    unchanged: "This could not be changed",
-    hide: "Hide",
-    quit: "Quit",
-    edit: "Edit",
-    copy: "Copy",
-    window: "Window",
-    show: "Studio window",
-    close: "Close window",
-};
+const HEBREW_MENU: Menu = Menu { hide: "הסתרה", edit: "עריכה", copy: "העתקה", window: "חלון", close: "סגירת החלון" };
+const ARABIC_MENU: Menu = Menu { hide: "إخفاء", edit: "تحرير", copy: "نسخ", window: "نافذة", close: "إغلاق النافذة" };
+const ENGLISH_MENU: Menu = Menu { hide: "Hide", edit: "Edit", copy: "Copy", window: "Window", close: "Close window" };
 
 /// The language that macOS chose for this application, out of those that Info.plist names.
-fn words() -> (&'static Words, bool) {
+fn words() -> (&'static Words, &'static Menu, bool) {
     let chosen = NSBundle::mainBundle().preferredLocalizations().firstObject().map(|name| name.to_string()).unwrap_or_default();
     match chosen.get(..2) {
-        Some("he" | "iw") => (&HEBREW, true),
-        Some("ar") => (&ARABIC, true),
-        _ => (&ENGLISH, false),
+        Some("he" | "iw") => (&HEBREW, &HEBREW_MENU, true),
+        Some("ar") => (&ARABIC, &ARABIC_MENU, true),
+        _ => (&ENGLISH, &ENGLISH_MENU, false),
     }
 }
 
@@ -144,25 +46,9 @@ pub fn is_application() -> bool {
     std::env::current_exe().is_ok_and(|program| program.parent().is_some_and(|folder| folder.ends_with("Contents/MacOS")))
 }
 
-/// Where others on the network find this Mac. To look for the way to an address, nothing has to be sent.
-fn address() -> Option<IpAddr> {
-    let out = || {
-        let way = UdpSocket::bind("0.0.0.0:0").ok()?;
-        way.connect("192.0.2.1:9").ok()?;
-        way.local_addr().ok().map(|address| address.ip()).filter(|address| !address.is_loopback() && !address.is_unspecified())
-    };
-    pick(out(), &in_the_room())
-}
-
-/// The way out, but not through a tunnel (VPN), which a tablet in the same room cannot go. Without any way out there may
-/// still be a network.
-fn pick(out: Option<IpAddr>, room: &[IpAddr]) -> Option<IpAddr> {
-    out.filter(|address| room.contains(address)).or(room.first().copied()).or(out)
-}
-
 /// The addresses of the cards that reach everybody in the room, by cable or Wi-Fi. One that the Mac gave itself, because
 /// nobody else did, comes last.
-fn in_the_room() -> Vec<IpAddr> {
+pub fn in_the_room() -> Vec<IpAddr> {
     const READY: i32 = libc::IFF_UP | libc::IFF_RUNNING | libc::IFF_BROADCAST;
     let (mut found, mut list): (Vec<Ipv4Addr>, _) = (vec![], std::ptr::null_mut());
     // SAFETY: macOS makes the list, and nothing of it is kept when it is given back. The family says what an address is.
@@ -225,6 +111,7 @@ struct Inside {
     folder: PathBuf,
     ended: Arc<Mutex<Option<Result<(), String>>>>,
     words: &'static Words,
+    menu: &'static Menu,
     rtl: bool,
     face: OnceCell<Face>,
     shown: RefCell<Option<(Door, Option<String>)>>,
@@ -266,7 +153,7 @@ define_class!(
         #[unsafe(method(openStudio:))]
         fn open_studio(&self, _: Option<&AnyObject>) {
             if let Some(door) = self.ivars().front.door() {
-                open(&door);
+                visit(&page(&door));
             }
         }
 
@@ -331,15 +218,6 @@ fn lock_plain<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 fn set_switch(face: &Face, door: &Door) {
     face.others.setState(if door.network { NSControlStateValueOn } else { NSControlStateValueOff });
     face.others.setEnabled(true);
-}
-
-/// The browser gets the setup code too, after a #, which is a part of the address that no browser sends anywhere.
-fn open(door: &Door) {
-    let page = match door.code() {
-        Some(code) => format!("{}/#setup={code}", door.here()),
-        None => door.here(),
-    };
-    visit(&page);
 }
 
 fn visit(address: &str) {
@@ -451,7 +329,7 @@ impl Host {
         face.open.setEnabled(true);
         self.fit(face);
         if before.is_none() {
-            open(&door);
+            visit(&page(&door));
         }
     }
 
@@ -555,7 +433,7 @@ impl Host {
     }
 
     fn menu(&self) -> Retained<NSMenu> {
-        let (mtm, words) = (self.mtm(), self.ivars().words);
+        let (mtm, words, menu) = (self.mtm(), self.ivars().words, self.ivars().menu);
         let bar = NSMenu::new(mtm);
         let part = |title: &str, items: &[Option<(&str, Sel, &str, bool)>]| {
             let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
@@ -579,12 +457,12 @@ impl Host {
         part("GeekNet Recording", &[
             Some((words.open, sel!(openStudio:), "o", true)),
             None,
-            Some((words.hide, sel!(hide:), "h", false)),
+            Some((menu.hide, sel!(hide:), "h", false)),
             None,
             Some((words.quit, sel!(terminate:), "q", false)),
         ]);
-        part(words.edit, &[Some((words.copy, sel!(copy:), "c", false))]);
-        part(words.window, &[Some((words.show, sel!(showWindow:), "0", true)), Some((words.close, sel!(performClose:), "w", false))]);
+        part(menu.edit, &[Some((menu.copy, sel!(copy:), "c", false))]);
+        part(menu.window, &[Some((words.show, sel!(showWindow:), "0", true)), Some((menu.close, sel!(performClose:), "w", false))]);
         bar
     }
 }
@@ -605,7 +483,7 @@ pub fn application(folder: PathBuf) -> Result<(), Box<dyn Error>> {
         // SAFETY: the name is a part of every macOS that this runs on.
         icon.setName(Some(unsafe { NSImageNameApplicationIcon }));
     }
-    let (words, rtl) = words();
+    let (words, menu, rtl) = words();
     let may = hears();
     if may.is_none() {
         ask_to_hear();
@@ -616,6 +494,7 @@ pub fn application(folder: PathBuf) -> Result<(), Box<dyn Error>> {
         folder: folder.clone(),
         ended: ended.clone(),
         words,
+        menu,
         rtl,
         face: OnceCell::new(),
         shown: RefCell::new(None),
@@ -642,20 +521,4 @@ pub fn application(folder: PathBuf) -> Result<(), Box<dyn Error>> {
 
 fn work(folder: &Path, front: &Arc<Front>) -> Result<(), String> {
     crate::run(folder, false, front).map_err(|error| error.to_string())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_tablet_is_sent_to_the_card_in_the_room() {
-        let [card, other, tunnel] = ["192.168.1.20", "10.0.0.7", "100.64.0.9"].map(|address| address.parse().ok());
-        let room: Vec<IpAddr> = [card, other].into_iter().flatten().collect();
-        assert_eq!((pick(other, &room), pick(tunnel, &room), pick(None, &room)), (other, card, card));
-        assert_eq!((pick(tunnel, &[]), pick(None, &[])), (tunnel, None));
-        let here = in_the_room();
-        println!("{here:?} {:?}", address());
-        assert!(here.iter().all(|address| !address.is_loopback()) && (here.is_empty() || address().is_some_and(|address| here.contains(&address))));
-    }
 }
