@@ -38,6 +38,19 @@ def install(folder, name="test"):
         shutil.copy(test_plug(), folder / f"{name}.clap")
 
 
+def remove(path):
+    """As an uninstaller does it. For a moment Windows itself still looks at a program that fell, and at whatever is new, and
+    nobody can remove it then."""
+    end = time.monotonic() + 10
+    while True:
+        try:
+            return shutil.rmtree(path) if path.is_dir() else path.unlink()
+        except PermissionError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.2)
+
+
 class Songs(unittest.TestCase):
     """What every test with plug-ins needs: a song, a plug-in in it with its knobs, and how loud it goes out."""
 
@@ -124,7 +137,7 @@ class Plugs(Songs):
         self.client.do("look_for_plugs")
         self.client.until(lambda state: state["looking"] is None and len(json.loads((self.studio.data / "plugs.json").read_text())["modules"]) == 3, 30, "the second file")
         self.assertEqual(len(self.client.get("plugs")["plugs"]), 5)      # the same ones once, and the bad one of each file
-        shutil.rmtree(self.studio.plugs / "second.clap") if sys.platform == "darwin" else (self.studio.plugs / "second.clap").unlink()
+        remove(self.studio.plugs / "second.clap")
         self.client.do("look_for_plugs")
         self.client.until(lambda state: state["looking"] is None and len(self.client.get("plugs")["plugs"]) == 4, 30, "that it is gone")
 

@@ -672,7 +672,7 @@ impl Speak {
         let missed = missed.max(0) as usize;
         self.shared.skipped.fetch_add(missed as u64, Relaxed);
         if missed > 0 && self.clock.quiet {
-            self.faults.gaps.fetch_add(1, Relaxed);
+            self.faults.gaps[1].fetch_add(1, Relaxed);
         }
         if missed > 0 && self.scene.playing {
             self.elapsed += missed as i64;
@@ -1347,7 +1347,7 @@ struct Recording {
     count: usize,
     began: Arc<AtomicU64>,
     told: bool,
-    gaps: u32,
+    gaps: [u32; 2],
     late: u32,
     asked: Instant,
 }
@@ -2034,7 +2034,7 @@ impl Engine {
             }
         }
         let _ = device.tell.push(Tell::Scene(Box::new(scene)));
-        let (gaps, late) = (device.faults.gaps.load(Relaxed), device.shared.late.load(Relaxed));
+        let (gaps, late) = (device.faults.count(), device.shared.late.load(Relaxed));
         self.recording = Some(Recording { rolls, count: reels.len(), began, told: false, gaps, late, asked: Instant::now() });
         Ok(())
     }
@@ -2065,7 +2065,7 @@ impl Engine {
             }
             let _ = device.ask.push(None);
             let _ = device.tell.push(Tell::Catch(None));
-            (gaps, late) = (device.faults.gaps.load(Relaxed) - recording.gaps, device.shared.late.load(Relaxed) - recording.late);
+            (gaps, late) = (device.faults.since(recording.gaps), device.shared.late.load(Relaxed) - recording.late);
             let deadline = Instant::now() + Duration::from_millis(500);
             let mut open = recording.rolls.len();
             while open > 0 && Instant::now() < deadline {
@@ -2272,7 +2272,7 @@ impl Engine {
             "reduction": round(drop_to_zero(&shared.reduction)),
             "load": round(drop_to_zero(&shared.load)),
             "late": shared.late.load(Relaxed),
-            "gaps": device.faults.gaps.load(Relaxed),
+            "gaps": device.faults.since([0; 2]),
             "skipped": shared.skipped.load(Relaxed),
             "latency": latency,
             "plugs": self.racks.now(),

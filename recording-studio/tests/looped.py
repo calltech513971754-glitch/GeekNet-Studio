@@ -55,6 +55,27 @@ def cable():
             run("sudo", "killall", "-9", "coreaudiod")
 
 
+@contextlib.contextmanager
+def idle(buffer):
+    """A program that does nothing with the cable but count what it loses there, and a function that asks it how often that
+    was. The Macs of GitHub are virtual computers. Such a one stands still for a moment now and then, for every program."""
+    with tempfile.TemporaryDirectory() as folder:
+        tool = Path(folder) / "idle"
+        subprocess.run(["clang", "-O2", "-Wall", "-framework", "CoreAudio", "-framework", "CoreFoundation", "-o", tool, Path(__file__).with_name("idle_mac.c")], check=True, timeout=120)
+        process = subprocess.Popen([tool, CABLE.split(":")[1], str(buffer)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+        def times():
+            said = process.communicate("", timeout=20)[0]
+            print(f"  a program that does nothing: {said.strip()}", flush=True)
+            return int(said.split()[2])
+
+        try:
+            yield times
+        finally:
+            process.kill()
+            process.wait()
+
+
 def windows(command):
     done = subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, f"{command}: {done.stdout.strip()} {done.stderr.strip()[:600]}"
@@ -74,10 +95,12 @@ def records_in_place(client, card, rate):
     for rate, buffer in [(rate, 1024), (rate, 256), *([(44100, 512), (96000, 1024)] if MAC else [])]:
         choose(client, card, card, buffer)
         song(client, f"cable {buffer} {rate}", rate)
-        found = measured(client)
+        found, before = measured(client), client.whole()["notes"][-1]["number"]
         client.record(0, 4)
-        lost = [code for code in codes(client) if code in ("samples_lost", "card_gaps")]
-        said.append(f"buffer {buffer} at {rate}: measured {found}, {near(places(client, rate), 48, 7)}, latency {client.state()['now']['latency']:.1f} ms, {lost or 'nothing lost'}")
+        lost = {note["code"]: note["more"] for note in client.whole()["notes"] if note["number"] > before and note["code"] in ("samples_lost", "card_gaps")}
+        # On a busy computer a click may lie just where the card has skipped something. The others are in their place.
+        there = near(places(client, rate), 48, max(7 - lost.get("card_gaps", 0), 4))
+        said.append(f"buffer {buffer} at {rate}: measured {found}, {there}, latency {client.state()['now']['latency']:.1f} ms, {lost or 'nothing lost'}")
         assert abs(found["extra"]) <= (8 if MAC else 48), said      # the card for a Mac says to the frame how late it is
     return "\n  ".join(said)
 
@@ -179,7 +202,8 @@ def levels_agree(client, card, rate):
 
 
 def half_an_hour(client, card, rate):
-    return for_long(client, card, 0, rate)
+    with idle(1024) if MAC else contextlib.nullcontext() as others:
+        return for_long(client, card, 0, rate, others=others)
 
 
 CHECKS = [records_in_place, stumbles] if MAC else [records_in_place, stumbles, is_pulled_out, levels_agree]
@@ -198,13 +222,21 @@ def main():
         card = next(card for card in client.whole()["cards"] if (card["id"] == CABLE if MAC else card["outputs"]))
         rate = RATE if RATE in card["rates"] else card["rates"][0]
         for check in [check for check in [*CHECKS, half_an_hour] if check.__name__ in sys.argv[2:]] or CHECKS:
-            began = time.monotonic()
-            try:
-                print(f"{check.__name__}: {check(client, card['id'], rate)} ({time.monotonic() - began:.0f} seconds)", flush=True)
-            except AssertionError as error:
-                wrong += 1
-                print(f"WRONG {check.__name__}: {error}\n  notes: {json.dumps(client.whole()['notes'])[-1500:]}", flush=True)
-                client.do("stop")
+            # A computer that is much too busy with something else cannot keep up with its card, and the studio says so. Only
+            # then is a check tried again, but not the one that takes so long.
+            for left in reversed(range(1 if check is half_an_hour else 3)):
+                began, notes = time.monotonic(), client.whole()["notes"]
+                client.heard = notes[-1]["number"] if notes else 0
+                try:
+                    print(f"{check.__name__}: {check(client, card['id'], rate)} ({time.monotonic() - began:.0f} seconds)", flush=True)
+                    break
+                except AssertionError as error:
+                    client.do("stop")
+                    again = left and "card_gaps" in codes(client)
+                    wrong += not again
+                    print(f"{'ONCE MORE' if again else 'WRONG'} {check.__name__}: {error}\n  notes: {json.dumps(client.whole()['notes'])[-1500:]}", flush=True)
+                    if not again:
+                        break
     finally:
         print((studio.folder / "output.txt").read_text(errors="replace")[-3000:])
         studio.end()

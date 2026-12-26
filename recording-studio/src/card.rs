@@ -81,11 +81,25 @@ pub struct Faults {
     pub lost: AtomicBool,
     pub changed: AtomicBool,    // and that because another program gave it another rate
     pub stopped: AtomicBool,    // it was stopped, although nothing is wrong
-    pub gaps: AtomicU32,        // times the card said that it could not keep up
-    pub new_gap: [AtomicBool; 2], // of the input and of the output, until it is dealt with
+    pub gaps: [AtomicU32; 2],   // times that the input and the output could not keep up
+    pub new_gap: [AtomicBool; 2], // the same, until it is dealt with
     pub alive: AtomicU64,       // counts the calls of both sides
     #[cfg(test)]
     pub throws: AtomicBool,     // the test card throws away the next buffer that it is given
+}
+
+impl Faults {
+    /// How often each side could not keep up until now.
+    pub fn count(&self) -> [u32; 2] {
+        [0, 1].map(|side| self.gaps[side].load(Relaxed))
+    }
+
+    /// How often the card could not since then. What holds one side up mostly holds the other one up as well, and both say
+    /// so: that is one time and not two.
+    pub fn since(&self, before: [u32; 2]) -> u32 {
+        let now = self.count();
+        (now[0] - before[0]).max(now[1] - before[1])
+    }
 }
 
 /// Which channels of a card are opened: as many inputs as there are, up to so many; or the fewest outputs that are
@@ -368,7 +382,7 @@ fn watch(faults: Arc<Faults>, side: usize, card: &cpal::Device, rate: u32) -> im
     let card = card.id().map(|id| id.to_string()).unwrap_or_default();
     move |error| match error.kind() {
         ErrorKind::Xrun => {
-            faults.gaps.fetch_add(1, Relaxed);
+            faults.gaps[side].fetch_add(1, Relaxed);
             faults.new_gap[side].store(true, Relaxed);
         }
         ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied => {}
@@ -520,6 +534,18 @@ fn open_test(wish: &Wish, faults: Arc<Faults>, faster: f64, make: impl FnOnce(u1
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_computer_that_holds_both_sides_up_does_it_once() {
+        let faults = Faults::default();
+        faults.gaps[0].store(5, Relaxed);
+        let before = faults.count();
+        assert_eq!((faults.since([0; 2]), faults.since(before)), (5, 0));
+        for side in [0, 1, 1, 0, 1] {
+            faults.gaps[side].fetch_add(1, Relaxed);
+        }
+        assert_eq!(faults.since(before), 3);
+    }
 
     #[test]
     fn a_card_that_was_plugged_in_and_has_both_sides_comes_first() {

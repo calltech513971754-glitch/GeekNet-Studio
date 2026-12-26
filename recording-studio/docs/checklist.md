@@ -22,7 +22,7 @@ What the specification asks for, and how it stands on 26 December 2026, version 
 | | State | Note |
 | --- | --- | --- |
 | A project for each song, with singer or client, album, date, notes, stage and versions | Works | The list can show one album, and the search finds songs by name, singer and album |
-| Several tracks at once | Needs a device | Eight inputs for 30 minutes on a card made for tests. Up to 64 inputs and 48 tracks |
+| Several tracks at once | Needs a device | Eight inputs for 30 minutes in real time through the cable of the Linux kernel: nothing was lost. Up to 64 inputs and 48 tracks |
 | Each track in its own file, the original always kept | Works | |
 | Pause and go on | Works | One button. It goes on exactly where the music stopped, also in the middle of a part that is sung again, and meanwhile everything can be heard and edited. During the count it goes back to where the recording would have begun. In a loop it only stops |
 | Solo, mute, arm, count-in, metronome | Works | |
