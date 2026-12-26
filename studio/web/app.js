@@ -359,7 +359,7 @@ function rail() {
     railItem("guide", t("guide"), () => show("guide"), { "aria-current": page === "guide" ? "page" : null }),
     newsButton(),
     part("div", "on-air numbers", airTime, onAir),
-    h("span", { className: "version" }, `v${state.version}`));
+    h("span", { className: "version" }, `v${state.version}`, state.trial && h("div", {}, t("trial_version"))));
 }
 
 const railItem = (symbol, label, onclick, more) =>
@@ -903,7 +903,7 @@ function newsButton() {
     const box = h("dialog", { onclose: () => box.remove() }, h("form", { method: "dialog" }, h("h1", {}, t("whats_new")),
       h("div", { className: "news", tabIndex: 0 }, NEWS.map((entry) => h("section", {},
         h("h2", {}, t("version", entry.version), h("span", { className: "muted numbers ltr" }, entry.date.split("-").reverse().join("."))),
-        h("ul", {}, entry.changes.map((change) => h("li", {}, change[Object.keys(LANGUAGES).indexOf(language)])))))),
+        h("ul", {}, (state.trial && entry === NEWS[0] ? [WORDS.trial_news] : entry.changes).map((change) => h("li", {}, change[Object.keys(LANGUAGES).indexOf(language)])))))),
       h("div", { className: "actions" }, h("button", { type: "submit", className: "main", autofocus: true }, t("close")),
         button(t("report_fault"), () => { box.close(); show("faults"); }, "", { symbol: "fault" }))));
     app.append(box);
@@ -1057,7 +1057,7 @@ function aboutPage() {
     const support = state.support;
     return [
       h("ul", { className: "list" },
-        h("li", {}, avatar("news"), h("div", { className: "what" }, "GeekNet Studio", h("div", { className: "muted" }, t("version", state.version)))),
+        h("li", {}, avatar("news"), h("div", { className: "what" }, "GeekNet Studio", h("div", { className: "muted" }, t("version", state.version), state.trial && ` · ${t("trial_version")}`))),
         h("li", {}, avatar("password"), h("div", { className: "what" }, h("bdi", { className: "ltr numbers" }, support.number), h("div", { className: "muted" }, t("studio_number"))),
           button(t("copy"), async () => { try { await navigator.clipboard.writeText(support.number); toast(t("copied")); } catch { toast(support.number); } }))),
       admin && [heading(t("updates"), !support.available && support.service && button(t("update_check"), async (event) => {

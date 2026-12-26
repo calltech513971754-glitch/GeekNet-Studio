@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
-from . import VERSION, backup
+from . import TRIAL, VERSION, backup
 from .activity import GROUPS
 from .picture import qr_code
 from .store import KEEP, Refused, User, allowed
@@ -608,7 +608,7 @@ class Handler(BaseHTTPRequestHandler):
                 if time.monotonic() - last_state > 0.2:
                     last_state = time.monotonic()
                     message.append(("state", json.dumps({
-                        **studio.snapshot(user.role, user.channels, channel and channel.id), "version": VERSION,
+                        **studio.snapshot(user.role, user.channels, channel and channel.id), "version": VERSION, "trial": TRIAL,
                         "support": studio.support.snapshot(user.name, user.role == "admin"),
                         "me": {"name": user.name, "role": user.role}}).encode()))
                 if channel:
