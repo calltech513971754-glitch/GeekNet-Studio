@@ -3,7 +3,9 @@ loudspeaker is heard again, because Windows lets a program listen there: a cable
 recording lies where it was sung. A card of software cannot be pulled out while it plays, so the sound service of Windows
 is stopped, which takes every card away from every program.
 
-    python -B tests/windows.py PROGRAM"""
+    python -B tests/windows.py PROGRAM [CHECK ...]
+
+half_an_hour is done only when it is named, because it takes that long."""
 
 import ctypes
 import json
@@ -16,6 +18,7 @@ import uuid
 os.environ["PROGRAM"] = sys.argv[1]
 import computer
 from client import Refused
+import soundcard
 from soundcard import choose, length, near, places, song
 from test_whole import PASSWORD, RATE, Studio, codes
 
@@ -141,6 +144,13 @@ def levels_agree(client, card, rate):
     return ", ".join(said)
 
 
+def half_an_hour(client, card, rate):
+    choose(client, card, card, 1024)
+    song(client, "how late the card is", rate)
+    measured(client)
+    return soundcard.half_an_hour(client, None, card, card, rate)
+
+
 def main():
     studio, wrong = Studio(18595, faster=0, GEEKNET_TEST_LOOP="1"), 0
     client = studio.client
@@ -153,7 +163,9 @@ def main():
         print("MIDI:", json.dumps({name: value for name, value in client.whole().items() if "midi" in name}), flush=True)
         card = next(card for card in client.whole()["cards"] if card["outputs"])
         rate = RATE if RATE in card["rates"] else card["rates"][0]
-        for check in (records_in_place, stumbles, is_pulled_out, levels_agree):
+        for check in (records_in_place, stumbles, is_pulled_out, levels_agree, half_an_hour):
+            if check.__name__ not in sys.argv[2:] if sys.argv[2:] else check is half_an_hour:
+                continue
             began = time.monotonic()
             try:
                 print(f"{check.__name__}: {check(client, card['id'], rate)} ({time.monotonic() - began:.0f} seconds)", flush=True)

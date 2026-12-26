@@ -1,7 +1,7 @@
 # GeekNet Recording Studio, on its own branch: tests on Linux, on Windows and on Macs. When a commit asks for it, it releases
 # the application for the Mac with [mac], the installation file for Windows with [windows], the recording studio alone for
 # Linux with [linux], and with [disc] it builds one installation disc with both studios, which goes out when the studio on
-# it can be updated.
+# it can be updated. With [long] it also records for half an hour, in real time.
 # Nothing here updates a studio: the release is a preview, and never the latest.
 name: Recording studio
 on:
@@ -73,7 +73,7 @@ jobs:
   computer:
     needs: linux
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 60
     permissions:
       actions: read
       contents: read
@@ -94,6 +94,9 @@ jobs:
       - name: As a service, with updates that work and one that does not
         if: ${{ !cancelled() }}
         run: sudo python3 -u -B tests/installation.py linux/geeknet-recording newer/geeknet-recording
+      - name: Half an hour without a stop
+        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[long]') }}
+        run: python3 -u -B tests/soundcard.py linux/geeknet-recording "$RUNNER_TEMP/computer" half_an_hour
 
   # For a computer that has Ubuntu: it updates the recording studio that is there, or adds it, also beside GeekNet Studio.
   alone:
@@ -234,7 +237,7 @@ jobs:
 
   windows:
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       PYTHONUTF8: "1"
     defaults:
@@ -296,6 +299,9 @@ jobs:
         with:
           name: window-windows
           path: ${{ runner.temp }}/window/*.png
+      - name: Half an hour without a stop
+        if: ${{ !cancelled() && steps.card.outcome == 'success' && contains(github.event.head_commit.message, '[long]') }}
+        run: python -u -B tests/windows.py "$(cygpath -w "$PWD/target/release/geeknet-recording.exe")" half_an_hour
 
   windows-release:
     if: contains(github.event.head_commit.message, '[windows]')

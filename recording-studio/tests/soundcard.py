@@ -5,8 +5,11 @@ to this program, which plays the keyboard and the KORG that stand there.
 
     python3 -B tests/soundcard.py PROGRAM FOLDER [CHECK ...]
 
-It needs apt, gcc, libasound2-dev, qemu-system-x86_64, busybox-static, cpio, kmod and zstd. FOLDER keeps the kernel for the next time."""
+half_an_hour is done only when it is named, because it takes that long. It needs apt, gcc, libasound2-dev,
+qemu-system-x86_64, busybox-static, cpio, kmod and zstd. FOLDER keeps the kernel for the next time."""
 
+import array
+import io
 import json
 import os
 import re
@@ -16,13 +19,14 @@ import subprocess
 import sys
 import threading
 import time
+import wave
 from pathlib import Path
 from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).parent))
 from client import Client, Refused
 from test_midi import Plug, speaks_midi
-from test_whole import PASSWORD, RATE, codes, left_side, sound
+from test_whole import PASSWORD, RATE, codes, left_side
 
 PORT = 18590
 KEYBOARD, KORG = 7000, 7001     # the plugs of the small computer; here they are 11600 higher
@@ -31,7 +35,7 @@ CABLE, BACK, BUILT_IN = "alsa:hw:CARD=Loopback,DEV=0", "alsa:hw:CARD=Loopback,DE
 BEGIN = """#!/bin/busybox sh
 /bin/busybox --install -s /bin
 export PATH=/bin HOME=/data GEEKNET_RECORDING_DATA=/data
-mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev; mount -t tmpfs tmpfs /data
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev; mount -t tmpfs -o size=80% tmpfs /data
 ip link set lo up; ip link set eth0 up; ip addr add 10.0.2.15/24 dev eth0
 echo /bin/modprobe > /proc/sys/kernel/modprobe
 for module in MODULES; do modprobe $module; done
@@ -91,7 +95,7 @@ class Computer:
     def __init__(self, folder, program):
         fast = ["-enable-kvm", "-cpu", "host"] if os.access("/dev/kvm", os.W_OK) else ["-accel", "tcg,thread=multi", "-cpu", "max"]
         self.process = subprocess.Popen(
-            ["qemu-system-x86_64", *fast, "-m", "1024", "-smp", "2", "-nographic", "-no-reboot", "-kernel", disk(folder, program), "-initrd", folder / "disk.gz",
+            ["qemu-system-x86_64", *fast, "-m", "8192" if "half_an_hour" in sys.argv else "1024", "-smp", "2", "-nographic", "-no-reboot", "-kernel", disk(folder, program), "-initrd", folder / "disk.gz",
              "-append", "console=ttyS0 quiet panic=-1", "-nic", "user,model=virtio-net-pci" + "".join(f",hostfwd=tcp:127.0.0.1:{here}-:{there}" for here, there in ((PORT, 8490), *((plug + 11600, plug) for plug in (KEYBOARD, KORG)))),
              "-audiodev", "none,id=sound", "-device", "intel-hda", "-device", "hda-duplex,audiodev=sound"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -173,10 +177,15 @@ class Cables:
         self.there = False
 
 
-def song(client, name, rate=RATE):
+def song(client, name, rate=RATE, seconds=20):
     """A song with clicks at every half second, and a track that hears them through the cable."""
     client.do("create", name=name, client="", rate=rate, tempo=120, beats=4)
-    client.upload("import", sound(20, at=range(rate // 2, 20 * rate, rate // 2), rate=rate), name="clicks.wav")
+    samples, clicks = array.array("h", bytes(2 * seconds * rate)), io.BytesIO()
+    samples[rate // 2::rate // 2] = array.array("h", [30000]) * (2 * seconds - 1)
+    with wave.open(clicks, "wb") as file:
+        file.setparams((1, 2, rate, 0, "NONE", None))
+        file.writeframes(samples.tobytes())
+    client.upload("import", clicks.getvalue(), name="clicks.wav")
     client.do("add_track", name="voice")
     voice = client.project()["tracks"][1]
     client.do("track", track=voice["id"], name="voice", inputs=[0], armed=True, monitor=False)
@@ -188,11 +197,16 @@ def length(client):
     return (take["at"] + take["length"]) / client.project()["rate"]
 
 
+def stems(client, seconds=60):
+    """Makes a file of every track, and gives back their addresses."""
+    client.do("export", stems=True, format="wav", peak=None)
+    done = client.until(lambda state: state["exports"] and state["exports"][-1]["state"] != "working" and state["exports"][-1], seconds, "the export")
+    return [f"/api/exports/{quote(file)}" for file in done["files"]]
+
+
 def stem(client, name):
     """What is heard of one track."""
-    client.do("export", stems=True, format="wav", peak=None)
-    done = client.until(lambda state: state["exports"] and state["exports"][-1]["state"] != "working" and state["exports"][-1], 60, "the export")
-    return left_side(client.ask("GET", f"/api/exports/{quote(next(file for file in done['files'] if name in file))}"))[0]
+    return left_side(client.ask("GET", next(file for file in stems(client) if name in file)))[0]
 
 
 def places(client, rate=RATE):
@@ -227,6 +241,36 @@ def records_in_place(client, computer):
         said.append(f"buffer {buffer} at {rate}: {near(places(client, rate), 24, 8)}, latency {client.state()['now']['latency']:.1f} ms")
     threads = computer.threads()
     assert len(threads) == 2 and all(thread[1:] == ("70", "1") for thread in threads), f"the sound comes before other work: {threads}"
+    return said
+
+
+def half_an_hour(client, _, input=BACK, output=CABLE, rate=RATE, minutes=30):
+    """In real time and without a stop, every input of the card on a track of its own, eight at most. Nothing is lost, and
+    the last click lies where it was played, as the first one does."""
+    inputs = min(choose(client, input, output, 1024)["inputs"], 8)
+    song(client, "half an hour", rate, 60 * minutes)
+    for number in range(1, inputs):
+        client.do("add_track", name="more")
+        client.do("track", track=client.project()["tracks"][-1]["id"], name=f"input {number + 1}", inputs=[number], armed=True, monitor=False)
+    client.record(0, 60 * minutes)
+    now, tracks = client.state()["now"], client.project()["tracks"][1:]
+    said = f"{len(tracks)} tracks at once, {length(client) / 60:.2f} minutes, latency {now['latency']:.1f} ms, skipped {now['skipped']}"
+    assert {take["length"] for track in tracks for take in track["takes"]} == {tracks[0]["takes"][0]["length"]} and length(client) > 60 * minutes - 5, said
+    assert not {"samples_lost", "card_gaps"} & set(codes(client)) and not now["skipped"], f"{said}, {codes(client)}"
+    for track in tracks[2:]:        # what is played comes back on the first two
+        client.do("remove_track", track=track["id"])
+    around, end = rate // 100, min(int(length(client)), 60 * minutes) - 1
+    for file in stems(client, 900)[1:]:
+        away = []
+        with wave.open(io.BytesIO(client.ask("GET", file))) as heard:
+            for place in range(rate // 2, end * rate, rate // 2):
+                heard.setpos(place - around)
+                frames, step = heard.readframes(2 * around), 3 * heard.getnchannels()
+                loud = [abs(int.from_bytes(frames[at:at + 3], "little", signed=True)) for at in range(0, len(frames), step)]
+                away.append(loud.index(max(loud)) - around if max(loud) > 0.3 * (1 << 23) else None)
+        missing = [number for number, found in enumerate(away) if found is None or abs(found) > 48]
+        assert not missing, f"{said}; {len(missing)} of {len(away)} clicks are not in their place, the first after {missing[0] / 2 + 0.5} seconds: {[away[number] for number in missing[:20]]}"
+        said += f"; {len(away)} clicks, the first {away[0]} frames away, the last {away[-1]}, none more than {max(map(abs, away))}"
     return said
 
 
@@ -357,8 +401,8 @@ def main():
         assert not any(word in card for card in cards for word in ("plug", "null", "default", "dmix", "surround")), "only cards that exist"
         assert (cards[BUILT_IN]["inputs"], cards[BUILT_IN]["outputs"]) == (2, 2), "as many channels as the card has"
 
-        for check in (records_in_place, measures, stumbles, sets_levels, knows_odd_cards, plays_with_devices, is_pulled_out):
-            for _ in range(sys.argv[3:].count(check.__name__) if sys.argv[3:] else 1):
+        for check in (records_in_place, measures, stumbles, sets_levels, knows_odd_cards, plays_with_devices, is_pulled_out, half_an_hour):
+            for _ in range(sys.argv[3:].count(check.__name__) if sys.argv[3:] else check is not half_an_hour):
                 began = time.monotonic()
                 print(f"{check.__name__}: {check(client, computer)} ({time.monotonic() - began:.0f} seconds)", flush=True)
     except Refused as error:
