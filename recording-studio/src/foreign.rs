@@ -182,38 +182,78 @@ pub fn with_unit(text: String, unit: &str) -> String {
 
 // ---------------------------------------------------------------- the file
 
+/// The system that a library was made for, and the number which that system has for the processor.
+#[cfg(not(target_os = "macos"))]
+fn made_for(file: &mut std::fs::File) -> Option<(&'static str, u16)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut read = |from: u64| {
+        let mut bytes = [0; 20];
+        file.seek(SeekFrom::Start(from)).and_then(|_| file.read_exact(&mut bytes)).ok().map(|_| bytes)
+    };
+    let number = |low: u8, high: u8| u16::from_le_bytes([low, high]);
+    match read(0)? {
+        [0x7F, b'E', b'L', b'F', .., low, high] => Some(("linux", number(low, high))),
+        // Those of a Mac begin with one of these two numbers.
+        [0xCF, 0xFA, 0xED, 0xFE, ..] | [0xCA, 0xFE, 0xBA, 0xBE, ..] => Some(("macos", 0)),
+        // At 60 stands where the second header begins, which says it.
+        [b'M', b'Z', ..] => match read(60).and_then(|[a, b, c, d, ..]| read(u32::from_le_bytes([a, b, c, d]).into()))? {
+            [b'P', b'E', 0, 0, low, high, ..] => Some(("windows", number(low, high))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The program part of a plug-in's file, which is never closed again.
 pub struct Module(*mut c_void);
 
 impl Module {
-    /// Linux: the library itself.
+    /// Linux and Windows: the library itself.
     #[cfg(not(target_os = "macos"))]
     pub fn open(path: &Path) -> Result<Self, Trouble> {
-        use std::io::Read;
+        let Ok(mut file) = std::fs::File::open(path) else { return trouble("plug_no_file") };
+        let ours = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("windows", "aarch64") => ("windows", 0xAA64),
+            ("windows", _) => ("windows", 0x8664),
+            (system, "aarch64") => (system, 183),
+            (system, _) => (system, 62),
+        };
+        match made_for(&mut file) {
+            None => trouble("plug_not_loaded"),
+            Some(computer) if computer != ours => trouble("plug_other_computer"),
+            Some(_) => Module::load(path),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn load(path: &Path) -> Result<Self, Trouble> {
         use std::os::unix::ffi::OsStrExt;
-        // Made for another kind of processor: bytes 18 and 19 of the file say which.
-        let (Ok(mut file), mut head) = (std::fs::File::open(path), [0; 20]) else { return trouble("plug_no_file") };
-        if file.read_exact(&mut head).is_err() || &head[..4] != b"\x7FELF" {
-            // The one for Windows begins with MZ, and the ones for a Mac with one of these numbers.
-            let other = &head[..2] == b"MZ" || [[0xCF, 0xFA, 0xED, 0xFE], [0xCA, 0xFE, 0xBA, 0xBE]].contains(&[head[0], head[1], head[2], head[3]]);
-            return trouble(if other { "plug_other_computer" } else { "plug_not_loaded" });
-        }
-        let ours = if cfg!(target_arch = "aarch64") { 183 } else { 62 };
-        if u16::from_le_bytes([head[18], head[19]]) != ours {
-            return trouble("plug_other_computer");
-        }
         let name = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| ("plug_no_file", String::new()))?;
         // SAFETY: loading runs the code of the plug-in. That is what this process is for.
         let handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-        if handle.is_null() {
-            return Err(("plug_not_loaded", unsafe { text_at(libc::dlerror()) }));
-        }
-        Ok(Module(handle))
+        if handle.is_null() { Err(("plug_not_loaded", unsafe { text_at(libc::dlerror()) })) } else { Ok(Module(handle)) }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     pub fn find(&self, name: &CStr) -> *mut c_void {
         unsafe { libc::dlsym(self.0, name.as_ptr()) }
+    }
+
+    #[cfg(windows)]
+    fn load(path: &Path) -> Result<Self, Trouble> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: loading runs the code of the plug-in. That is what this process is for. Other libraries that it needs are
+        // looked for beside it first, as its maker expects.
+        let handle = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+        if handle.is_null() { Err(("plug_not_loaded", words(&std::io::Error::last_os_error().to_string()))) } else { Ok(Module(handle)) }
+    }
+
+    #[cfg(windows)]
+    pub fn find(&self, name: &CStr) -> *mut c_void {
+        use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
+        unsafe { GetProcAddress(self.0, name.as_ptr().cast()) }.map_or(std::ptr::null_mut(), |place| place as *mut c_void)
     }
 
     /// A Mac: a bundle, a folder that the system itself looks through.
@@ -282,5 +322,7 @@ pub fn come_first(rate: u32) {
     crate::linux::come_first(60);
     #[cfg(target_os = "macos")]
     let _ = audio_thread_priority::promote_current_thread_to_real_time(MOST as u32, rate);
+    #[cfg(windows)]
+    crate::win::come_first();
     let _ = rate;
 }

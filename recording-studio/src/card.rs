@@ -56,14 +56,16 @@ pub struct Setting {
     pub choice: Option<u32>,
 }
 
-/// The card's own volumes. On Windows the system has a place for them.
+/// The card's own volumes.
 #[cfg(target_os = "macos")]
 pub use crate::apple::{levels, set};
+#[cfg(windows)]
+pub use crate::endpoints::{levels, set};
 #[cfg(target_os = "linux")]
 pub use crate::linux::{levels, set};
 
-/// macOS keeps them itself. A keyboard changes them there too, and the studio does not turn them back.
-pub const KEPT: bool = cfg!(target_os = "macos");
+/// macOS and Windows keep them themselves. A keyboard changes them there too, and the studio does not turn them back.
+pub const KEPT: bool = !cfg!(target_os = "linux");
 
 /// Whether macOS still waits for somebody to say if the studio may hear the microphones. A card opens only after that.
 pub fn asks() -> bool {
@@ -71,16 +73,6 @@ pub fn asks() -> bool {
     return crate::mac::hears().is_none();
     #[cfg(not(target_os = "macos"))]
     false
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn levels(_: &str) -> Result<Vec<Level>, &'static str> {
-    Ok(vec![])
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn set(_: &str, _: &Setting) -> Result<(), &'static str> {
-    Err("bad_request")
 }
 
 /// What went wrong while a card was in use.

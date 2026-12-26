@@ -375,25 +375,43 @@ pub struct Library {
     factory: ComPtr<IPluginFactory>,
 }
 
-/// On Linux the program lies in a folder of the bundle that is named after the processor. A Mac finds it by itself.
+/// On Linux and on Windows the program lies in a folder of the bundle that is named after both, the processor and the
+/// system. On Windows it is often a file without a bundle. A Mac finds it by itself.
 fn program(path: &Path) -> Result<PathBuf, Trouble> {
     if cfg!(target_os = "macos") || path.is_file() {
         return Ok(path.into());
     }
     let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("");
-    let inside = path.join("Contents").join(format!("{}-linux", std::env::consts::ARCH)).join(format!("{stem}.so"));
+    let (folder, ending) = match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "aarch64") => ("arm64-win".into(), "vst3"),
+        ("windows", processor) => (format!("{processor}-win"), "vst3"),
+        (_, processor) => (format!("{processor}-linux"), "so"),
+    };
+    let inside = path.join("Contents").join(folder).join(format!("{stem}.{ending}"));
     if inside.is_file() {
         return Ok(inside);
     }
     trouble(if path.join("Contents").is_dir() { "plug_other_computer" } else { "plug_no_file" })
 }
 
+/// The number of a plug-in in the order in which its maker writes it, and back. Windows keeps the first half of it in
+/// another one, and a song has to find its plug-ins on every computer.
+fn as_written(mut number: [u8; 16]) -> [u8; 16] {
+    if cfg!(windows) {
+        number[..4].reverse();
+        number[4..6].reverse();
+        number[6..8].reverse();
+    }
+    number
+}
+
 impl Library {
     pub fn open(path: &Path) -> Result<Self, Trouble> {
         let module = Module::open(&program(path)?)?;
-        let enter = module.find(if cfg!(target_os = "macos") { c"bundleEntry" } else { c"ModuleEntry" });
+        let enter = module.find(if cfg!(windows) { c"InitDll" } else if cfg!(target_os = "macos") { c"bundleEntry" } else { c"ModuleEntry" });
         if !enter.is_null() {
-            // SAFETY: this is how these functions are declared, and they get what they ask for.
+            // SAFETY: this is how these functions are declared, and they get what they ask for. The one of Windows asks for
+            // nothing, and never sees that there is something.
             let enter: unsafe extern "C" fn(*mut c_void) -> bool = unsafe { std::mem::transmute(enter) };
             if !unsafe { enter(module.handle()) } {
                 return trouble("plug_not_loaded");
@@ -424,7 +442,7 @@ impl Library {
                     if !fine(self.factory.getClassInfo(index, &mut info)) || text_in(&info.category) != "Audio Module Class" {
                         return None;
                     }
-                    let mut about = About { code: hex(&info.cid.map(|byte| byte as u8)), name: text_in(&info.name), maker: maker.clone(), ..About::default() };
+                    let mut about = About { code: hex(&as_written(info.cid.map(|byte| byte as u8))), name: text_in(&info.name), maker: maker.clone(), ..About::default() };
                     let mut more: PClassInfo2 = std::mem::zeroed();
                     if let Some(second) = &second && fine(second.getClassInfo2(index, &mut more)) {
                         about.version = text_in(&more.version);
@@ -450,7 +468,7 @@ impl Library {
 
     pub fn make(&self, code: &str, rate: u32, offline: bool) -> Result<Made, Trouble> {
         let bytes: Vec<u8> = (0..code.len() / 2).filter_map(|at| u8::from_str_radix(code.get(at * 2..at * 2 + 2)?, 16).ok()).collect();
-        let Ok(code) = <[u8; 16]>::try_from(bytes) else { return trouble("plug_not_there") };
+        let Ok(code) = <[u8; 16]>::try_from(bytes).map(as_written) else { return trouble("plug_not_there") };
         let host = ComWrapper::new(Host);
         let context = host.to_com_ptr::<IHostApplication>().and_then(|host| host.cast::<FUnknown>()).ok_or(("plug_not_started", String::new()))?;
         let Some(component) = self.create::<IComponent>(&code.map(|byte| byte as std::ffi::c_char)) else { return trouble("plug_not_there") };

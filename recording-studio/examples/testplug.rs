@@ -2,7 +2,6 @@
 //! one changes its delay, falls, hangs or gives back nonsense when a knob is turned, one falls as soon as it is made, and
 //! one has its delay only after it has worked for a moment, and tells nobody.
 //! Nothing of this is a part of the studio.
-#![cfg(unix)]
 
 use clap_sys::events::{CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, clap_event_param_value, clap_input_events};
 use clap_sys::ext::audio_ports::{CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, clap_audio_port_info, clap_plugin_audio_ports};
@@ -69,9 +68,19 @@ impl Gain {
     }
 }
 
+unsafe extern "C" {
+    fn puts(text: *const c_char) -> i32;
+    fn perror(text: *const c_char);
+    fn fflush(file: *mut c_void) -> i32;
+}
+
+/// It prints as real ones do, which are written in C.
 unsafe extern "C" fn init(_: *const clap_plugin) -> bool {
-    println!("a plug-in that talks to a screen nobody sees");
-    eprintln!("and complains there too");
+    unsafe {
+        puts(c"a plug-in that talks to a screen nobody sees".as_ptr());
+        perror(c"and complains there too".as_ptr());
+        fflush(null_mut());
+    }
     true
 }
 

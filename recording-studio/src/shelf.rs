@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -88,21 +88,24 @@ impl Shelf {
 /// Where plug-ins are installed, first what belongs to the person. The kinds say so in their own rules. Audio Units are
 /// found by macOS itself, which has some in a place of its own.
 pub fn folders() -> Vec<(Kind, PathBuf)> {
-    if !cfg!(unix) {
-        return vec![];
-    }
     let split = |name: &str| std::env::var_os(name).map(|folders| std::env::split_paths(&folders).filter(|folder| folder.is_absolute()).collect::<Vec<_>>());
     if let Some(only) = split(ONLY) {
         let kinds = |folder: &PathBuf| if folder.ends_with("Components") { vec![Kind::Au] } else { vec![Kind::Clap, Kind::Vst3] };
         return only.iter().flat_map(|folder| kinds(folder).into_iter().map(|kind| (kind, folder.clone()))).collect();
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
+    let known = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|folder| folder.is_absolute());
+    let home = known("HOME");
     let mut list: Vec<(Kind, PathBuf)> = split("CLAP_PATH").unwrap_or_default().into_iter().map(|folder| (Kind::Clap, folder)).collect();
     if cfg!(target_os = "macos") {
         for (kind, name) in [(Kind::Clap, "CLAP"), (Kind::Vst3, "VST3"), (Kind::Au, "Components")] {
             let folder = Path::new("Library/Audio/Plug-Ins").join(name);
             list.extend(home.iter().map(|home| (kind, home.join(&folder))));
             list.push((kind, Path::new("/").join(&folder)));
+        }
+    } else if cfg!(windows) {
+        let (own, all) = (known("LOCALAPPDATA").map(|own| own.join(r"Programs\Common")), known("CommonProgramFiles"));
+        for (kind, name) in [(Kind::Clap, "CLAP"), (Kind::Vst3, "VST3")] {
+            list.extend(own.iter().chain(&all).map(|folder| (kind, folder.join(name))));
         }
     } else {
         for (kind, name) in [(Kind::Clap, "clap"), (Kind::Vst3, "vst3")] {
@@ -236,7 +239,6 @@ impl Scout<'_> {
     fn ask(&self, kind: Kind, path: &Path, items: &mut Vec<Item>, works: &mut Option<About>) -> End {
         let mut command = Command::new(self.program);
         command.arg("try-plugs").arg(json!(kind).as_str().unwrap_or_default()).arg(path).arg(items.len().to_string());
-        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -248,11 +250,11 @@ impl Scout<'_> {
                 })
             };
         }
-        let Ok(mut child) = command.spawn() else { return End::Refused("internal".into(), String::new()) };
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, crate::win::NO_WINDOW | crate::win::LESS);
+        let Ok((mut child, out)) = crate::wire::listen(&mut command) else { return End::Refused("internal".into(), String::new()) };
         let (sender, lines) = mpsc::channel();
-        if let Some(out) = child.stdout.take() {
-            std::thread::spawn(move || BufReader::new(out).lines().map_while(Result::ok).filter_map(|line| serde_json::from_str::<Value>(&line).ok()).all(|line| sender.send(line).is_ok()));
-        }
+        std::thread::spawn(move || BufReader::new(out).lines().map_while(Result::ok).filter_map(|line| serde_json::from_str::<Value>(&line).ok()).all(|line| sender.send(line).is_ok()));
         let mut since = Instant::now();
         let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
         let end = loop {

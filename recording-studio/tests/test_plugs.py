@@ -9,8 +9,8 @@ import subprocess
 import sys
 import time
 import unittest
+from pathlib import Path
 
-import computer
 from client import Refused
 from test_whole import FASTER, HERE, RATE, Studio, codes, left_side, sound
 
@@ -19,9 +19,9 @@ CODE = "geeknet.test.gain"
 
 
 def test_plug():
-    """The file that cargo built last."""
-    ending = "dylib" if sys.platform == "darwin" else "so"
-    found = [path for path in (HERE / "target").glob(f"**/examples/libtestplug.{ending}")]
+    """The file that cargo built last, or the one that TEST_PLUG names."""
+    name = {"darwin": "libtestplug.dylib", "win32": "testplug.dll"}.get(sys.platform, "libtestplug.so")
+    found = [Path(os.environ["TEST_PLUG"])] if "TEST_PLUG" in os.environ else list((HERE / "target").glob(f"**/examples/{name}"))
     if not found:
         raise AssertionError("cargo build --example testplug has to run first")
     return max(found, key=lambda path: path.stat().st_mtime)
@@ -100,7 +100,6 @@ class Songs(unittest.TestCase):
         self.client.do("open", id=self.id)
 
 
-@unittest.skipIf(computer.WINDOWS, "there are no plug-ins on Windows")
 class Plugs(Songs):
     @classmethod
     def setUpClass(cls):
@@ -119,7 +118,7 @@ class Plugs(Songs):
         self.assertEqual((gain["kind"], gain["maker"], gain["mono"], gain["delay"], gain["keeps"], gain["error"]), ("clap", "GeekNet tests", False, 0, True, None))
         self.assertTrue(plugs["geeknet.test.mono"]["mono"])
         # One that takes its process with it is known for it, and the ones after it were tried all the same.
-        self.assertEqual((plugs["geeknet.test.falls"]["error"], [(file["file"].rsplit("/", 1)[1], file["error"]) for file in found["files"]]), ("plug_falls", [("text.clap", "plug_not_loaded")]))
+        self.assertEqual((plugs["geeknet.test.falls"]["error"], [(os.path.basename(file["file"]), file["error"]) for file in found["files"]]), ("plug_falls", [("text.clap", "plug_not_loaded")]))
         # A file that was not there before is found when somebody asks, and is there after a new start.
         install(self.studio.plugs, "second")
         self.client.do("look_for_plugs")

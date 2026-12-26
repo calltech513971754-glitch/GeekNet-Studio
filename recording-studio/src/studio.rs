@@ -629,7 +629,7 @@ impl Studio {
             (state["whole"]["plugs"], state["whole"]["plug_presets"]) = (plugs.into(), json!(self.settings.plug_presets));
             state["whole"]["copies"] = self.copies.brief();
             // Which of them are there is long, and only asked for when somebody chooses one.
-            state["whole"]["shelf"] = if cfg!(unix) { json!({"working": self.shelf.working(), "number": self.shelved}) } else { Value::Null };
+            state["whole"]["shelf"] = json!({"working": self.shelf.working(), "number": self.shelved});
         }
         state
     }
@@ -2003,7 +2003,7 @@ pub fn run_engine(studio: &Shared, program: PathBuf) {
             // Without a window of its own, and what is said to the studio's window is not said to it: it ends when the studio
             // has let it go, and not in the middle of a recording.
             #[cfg(windows)]
-            std::os::windows::process::CommandExt::creation_flags(&mut engine, 0x0800_0000);
+            std::os::windows::process::CommandExt::creation_flags(&mut engine, crate::win::NO_WINDOW);
             let child = engine.arg("engine").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
             let Ok(mut child) = child else {
                 lock(&studio).note("engine_failed", Value::Null);

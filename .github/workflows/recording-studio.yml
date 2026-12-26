@@ -248,7 +248,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup update stable --no-self-update
-      - run: cargo build --release --locked && ls -l target/release/geeknet-recording.exe
+      - run: cargo build --release --locked && ls -l target/release/geeknet-recording.exe && cargo build --release --locked --example testplug
       # The tool that makes it is not on this computer.
       - name: The installation file
         run: |
@@ -316,7 +316,7 @@ jobs:
         run: |
           gh release create -R "$GITHUB_REPOSITORY" "windows-$(date -u +%Y.%m.%d)-$GITHUB_RUN_NUMBER" GeekNet-Recording-Windows.exe GeekNet-Recording-Windows.exe.sha256 \
             --target main --prerelease --latest=false --title "GeekNet Recording Studio for Windows $(date -u +%d.%m.%Y)" \
-            --notes "A preview. For Windows 10 and 11 with an Intel or AMD processor. It is installed for one user, needs no administrator, and leaves everything else on the computer as it is. It is not signed with a paid certificate, so Windows asks before it opens it the first time: More info, Run anyway. It does not load plug-ins on Windows yet, and it has not been tried with a real microphone there. Built from $GITHUB_SHA of $GITHUB_REF_NAME."
+            --notes "A preview. For Windows 10 and 11 with an Intel or AMD processor. It is installed for one user, needs no administrator, and leaves everything else on the computer as it is. It is not signed with a paid certificate, so Windows asks before it opens it the first time: More info, Run anyway. It brings no plug-ins of its own, and it has not been tried with a real microphone there. Built from $GITHUB_SHA of $GITHUB_REF_NAME."
 
   disc:
     if: contains(github.event.head_commit.message, '[disc]')

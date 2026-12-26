@@ -1,6 +1,6 @@
 # Security
 
-As of 26 December 2026, version 0.7.0. What was tried here was tried by programs and by the author, not by somebody independent.
+As of 26 December 2026, version 0.8.0. What was tried here was tried by programs and by the author, not by somebody independent.
 
 ## Who could want what
 
@@ -45,8 +45,9 @@ A studio's computer stands in a network with other people's computers and phones
 A plug-in is a program that somebody else wrote, and it can do whatever the studio itself can. So:
 
 - Only files that are installed on the computer, in the usual folders for plug-ins, are loaded. The service cannot write into these folders, and nothing that is sent to the studio gets there.
-- None runs inside the engine or inside the process that knows passwords and projects. Each chain has a process of its own, started with nothing but its sound and its settings, and with the limits that systemd sets for the whole service: no rights, the system read-only, no home folders, and no memory that is both written and run. On a Mac there are no such limits.
+- None runs inside the engine or inside the process that knows passwords and projects. Each chain has a process of its own, started with nothing but its sound and its settings, and with the limits that systemd sets for the whole service: no rights, the system read-only, no home folders, and no memory that is both written and run. On a Mac and on Windows there are no such limits.
 - It does run as the user of the studio. A plug-in that wants to do harm could read the recordings. **Install only plug-ins that you trust**, from the makers or from Ubuntu.
+- On Windows the libraries that a plug-in needs are looked for beside it and in Windows itself, and not in the folder of the person where the studio works.
 - What a plug-in says about itself, such as names, knobs and values, is cut to a sensible length and shown as text, never as a page.
 - Only sound engineers and administrators add, remove and turn them.
 

@@ -96,7 +96,7 @@ Effects of the kinds CLAP and VST 3, and on a Mac Audio Units, are programs of o
 - **Dry and wet** is done by the studio, for each plug-in alike, with both sides equally late.
 - **Export** runs the same processes, but waits for every block. A plug-in that does not work stops the export and is named: a song never goes out silently without it.
 
-On Windows there are no such processes yet, and no plug-ins.
+On Linux and on a Mac the process finds the memory by a name that only the engine told it, and that is gone as soon as both have it. On Windows nothing has a name: the engine gives the process its ends of the memory, of the bell that says when there is sound, and of the line for texts. Whatever a plug-in prints goes nowhere, so that it never comes between those texts.
 
 ## Copies on another computer
 

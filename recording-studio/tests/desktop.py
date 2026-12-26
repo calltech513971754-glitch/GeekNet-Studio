@@ -26,12 +26,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from client import Client, Refused
+from test_plugs import CODE as PLUG, test_plug
 
 NAME = "GeekNet Recording"
 DATA = Path(os.environ["USERPROFILE"]) / NAME
 PLACE = Path(os.environ["LOCALAPPDATA"]) / "Programs" / NAME
 START_MENU = Path(os.environ["APPDATA"]) / f"Microsoft/Windows/Start Menu/Programs/{NAME}.lnk"
 DESKTOP = Path(os.environ["USERPROFILE"]) / f"Desktop/{NAME}.lnk"
+PLUG_FILE = Path(os.environ["LOCALAPPDATA"]) / "Programs/Common/CLAP/GeekNet test.clap"
 REMOVAL = rf"Software\Microsoft\Windows\CurrentVersion\Uninstall\{NAME}"
 OWN = rf"Software\{NAME}"
 MICROPHONES = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
@@ -404,16 +406,17 @@ def microphones(computer):
     client = computer.begin(GEEKNET_TEST_CARD="1")
     test_card(client)
     assert not blocked() and not notes(computer), notes(computer)
-    hears = lambda: client.whole()["card"] and client.whole()["card"]["input"] == "test"
+    microphone = lambda: (client.whole()["card"] or {"input": "no card"})["input"]
+    hears = lambda: microphone() == "test"
     until(hears, "a card with its microphone")
     write(MICROPHONES, "Value", "Deny")
     until(blocked, "that they are blocked")
-    until(lambda: client.whole()["card"] and client.whole()["card"]["input"] is None and notes(computer) == ["windows_blocks"], "a card without its microphone")
+    until(lambda: microphone() is None and notes(computer) == ["windows_blocks"], "a card without its microphone")
     assert [one.text for one in look() if one.kind == "Button"][0] == "Open settings", look()
     computer.picture("blocked", window())
     computer.begin(GEEKNET_TEST_CARD="1")
     until(blocked, "that they are still blocked")
-    until(lambda: client.whole()["card"] and client.whole()["card"]["input"] is None and notes(computer) == ["windows_blocks"], "a card without its microphone")
+    until(lambda: microphone() is None and notes(computer) == ["windows_blocks"], "a card without its microphone")
     write(MICROPHONES, "Value", "Allow")
     until(lambda: look() and not blocked(), "a window that does not say it any more")
     until(lambda: hears() and not notes(computer), "a card with its microphone again")
@@ -565,6 +568,20 @@ def twice(computer):
     computer.gone()
 
 
+def plugs(computer):
+    """One that lies where the installers of other makers put them for one person is found, and works in a song. The song
+    stays open, and the next part stops the studio with it."""
+    PLUG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(test_plug(), PLUG_FILE)
+    client = computer.begin(GEEKNET_TEST_CARD="1")
+    client.until(lambda state: state["looking"] is None and state["whole"]["shelf"] and state["whole"]["shelf"]["working"] == 3, 60, "the plug-ins of the file")
+    print("   ", [(folder["kind"], folder["path"]) for folder in client.get("plugs")["folders"]])
+    client.do("create", name="With a plug-in", client="", rate=RATE, tempo=120, beats=4)
+    client.do("add_track", name="Voice")
+    plug = client.do("add_plug", track=client.project()["tracks"][0]["id"], kind="clap", code=PLUG)["id"]
+    client.until(lambda state: state["whole"]["plugs"].get(str(plug), {}).get("state") == "ready", 30, "the plug-in in the song")
+
+
 def updated(computer):
     """The same installer again, in Hebrew, while something is recorded and while nothing is."""
     computer.begin(GEEKNET_TEST_CARD="1")
@@ -621,7 +638,7 @@ def removed(computer):
     assert DATA.exists() and any(DATA.iterdir()), DATA
 
 
-PARTS = (installed, first, microphones, network, closed, recording, signs_out, twice, updated, languages, removed)
+PARTS = (installed, first, microphones, network, closed, recording, signs_out, twice, plugs, updated, languages, removed)
 
 
 def main():
@@ -652,6 +669,7 @@ def main():
                 kernel.CloseHandle(handle)
             time.sleep(2)
             write(MICROPHONES, "Value", "Allow")
+    PLUG_FILE.unlink(missing_ok=True)
     sys.exit(f"failed: {', '.join(failed)}" if failed else 0)
 
 

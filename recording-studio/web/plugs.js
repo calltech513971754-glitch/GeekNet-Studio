@@ -44,9 +44,8 @@ function showPlug(id, event) {
 // ---------------------------------------------------------------- the plug-ins of a track or of the mix
 
 function plugSection(track) {
-  if (whole.shelf === null && !chainOf(track).length) return null;
   return h("section", { className: "plugs" }, h("h3", {}, t("plugs")),
-    part("div", "part", () => [chainOf(track).map(({ id, name, on, wet }) => [id, name, on, wet, { ...plugState(id), knobs: 0 }]), whole.shelf === null, recording, me.role, track !== null && trackOf(track)?.monitor], () => {
+    part("div", "part", () => [chainOf(track).map(({ id, name, on, wet }) => [id, name, on, wet, { ...plugState(id), knobs: 0 }]), recording, me.role, track !== null && trackOf(track)?.monitor], () => {
       const chain = chainOf(track), may = is("engineer"), fixed = !may || recording;
       const delay = chain.reduce((sum, { id }) => sum + (plugState(id).delay ?? 0), 0);
       const row = (plug, place) => {
@@ -58,14 +57,13 @@ function plugSection(track) {
           small("up", t("plug_up", plug.name), () => act("move_plug", { plug: plug.id, to: place - 1 }), "small quiet", { disabled: fixed || place === 0 }),
           small("down", t("plug_down", plug.name), () => act("move_plug", { plug: plug.id, to: place + 1 }), "small quiet", { disabled: fixed || place === chain.length - 1 }),
           small("remove", t("plug_remove", plug.name), async () => { if (await act("remove_plug", { plug: plug.id })) toast(t("plug_removed", plug.name)); }, "small quiet", { disabled: fixed }),
-          error && whole.shelf && h("div", { className: "wide toolbar" }, h("span", { className: "error" }, problem(error)), broken && may && button(t("plug_again"), () => act("plug_again", { plug: plug.id }), "small", { symbol: "refresh", disabled: recording })));
+          error && h("div", { className: "wide toolbar" }, h("span", { className: "error" }, problem(error)), broken && may && button(t("plug_again"), () => act("plug_again", { plug: plug.id }), "small", { symbol: "refresh", disabled: recording })));
       };
       return [chain.length > 0 && h("ul", { className: "list" }, chain.map(row)),
-        whole.shelf === null ? h("p", { className: "error" }, t("plugs_not_here")) : [
-          (track === null || !chain.length) && h("p", { className: "muted" }, t(track === null ? "plugs_master_help" : "plugs_track_help")),
-          track !== null && trackOf(track)?.monitor && delay > 0 && h("p", { className: "muted" }, t("plugs_live", inMilliseconds(delay))),
-          chain.length > 0 && plugLoad(chain[0].id),
-          may && h("div", { className: "actions" }, button(t("plug_add"), () => addPlug(track), "small", { symbol: "plus", disabled: recording || chain.length >= MOST_PLUGS, title: chain.length >= MOST_PLUGS ? t("error_too_many_plugs") : "" }))]];
+        (track === null || !chain.length) && h("p", { className: "muted" }, t(track === null ? "plugs_master_help" : "plugs_track_help")),
+        track !== null && trackOf(track)?.monitor && delay > 0 && h("p", { className: "muted" }, t("plugs_live", inMilliseconds(delay))),
+        chain.length > 0 && plugLoad(chain[0].id),
+        may && h("div", { className: "actions" }, button(t("plug_add"), () => addPlug(track), "small", { symbol: "plus", disabled: recording || chain.length >= MOST_PLUGS, title: chain.length >= MOST_PLUGS ? t("error_too_many_plugs") : "" }))];
     }));
 }
 
@@ -259,7 +257,7 @@ function addPlug(track) {
     looks ? [looking && h("progress", { value: looking.done, max: Math.max(1, looking.all) }), h("span", { className: "muted", role: "status" }, looking ? t("plugs_looking", outOf(looking.done, looking.all)) : t("loading"))]
       : [button(t("plugs_look"), look, "small", { symbol: "refresh", disabled: recording }), installed && good().some(plays) && h("span", { className: "muted" }, t("plugs_instruments"))]]);
   const broken = part("div", "", () => installed?.number, () => {
-    const list = [...installed?.files.map((file) => [file.file.split("/").pop(), file.file, file]) ?? [], ...installed?.plugs.filter((plug) => plug.error).map((plug) => [plug.name, plug.file, plug]) ?? []];
+    const list = [...installed?.files.map((file) => [file.file.split(/[\\/]/).pop(), file.file, file]) ?? [], ...installed?.plugs.filter((plug) => plug.error).map((plug) => [plug.name, plug.file, plug]) ?? []];
     return list.length ? h("details", {}, h("summary", {}, t("plugs_failed", list.length)), h("ul", { className: "list" }, list.map(([name, file, { kind, error, why }]) => h("li", {}, h("div", { className: "what" },
       h("b", {}, h("bdi", {}, name), " ", h("span", { className: "muted" }, PLUG_KINDS[kind])), h("span", {}, problem(error)), h("span", { className: "muted" }, ltr(why || file))))))) : [];
   });

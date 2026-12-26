@@ -137,14 +137,13 @@ pub struct Library {
 
 impl Library {
     pub fn open(path: &Path) -> Result<Self, Trouble> {
-        use std::os::unix::ffi::OsStrExt;
         let _ = MAIN.set(std::thread::current().id());
         let module = Module::open(path)?;
         let entry = module.find(c"clap_entry") as *const clap_plugin_entry;
         if entry.is_null() || !clap_version_is_compatible(unsafe { (*entry).clap_version }) {
             return trouble("plug_not_loaded");
         }
-        let place = CString::new(path.as_os_str().as_bytes()).map_err(|_| ("plug_no_file", String::new()))?;
+        let place = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|_| ("plug_no_file", String::new()))?;
         if call!(entry, init, place.as_ptr()) != Some(true) {
             return trouble("plug_not_loaded");
         }

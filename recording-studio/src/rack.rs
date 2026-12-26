@@ -6,12 +6,11 @@
 
 use crate::dsp::{BLOCK, Delay, QUIET, Stereo};
 use crate::plug::{Fit, Fitted, Kind};
-use crate::wire::{RING, Say, Wire};
+use crate::wire::{Bell, RING, Say, Started, Wire, start};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, PipeWriter, Write};
-use std::os::fd::AsRawFd;
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -22,7 +21,7 @@ struct Rack {
     to: mpsc::Sender<Say>,
     from: mpsc::Receiver<Value>,
     wire: Arc<Wire>,
-    wake: Arc<PipeWriter>,
+    bell: Arc<Bell>,
     late: Arc<AtomicU32>,
 }
 
@@ -34,19 +33,14 @@ fn program() -> std::io::Result<Command> {
     } else {
         command.arg("plugs");
     }
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, crate::win::NO_WINDOW);
     Ok(command)
 }
 
 impl Rack {
     fn new(fit: Fit) -> std::io::Result<Rack> {
-        let name = format!("/geeknet-{}", crate::disk::random(8));
-        let wire = Arc::new(Wire::open(&name, true)?);
-        let (reader, wake) = std::io::pipe()?;
-        // SAFETY: only this end changes, and only in that it never waits, because the card's thread writes to it.
-        unsafe { libc::fcntl(wake.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
-        // Where others write their complaints it hears that there is sound.
-        let mut child = program()?.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(reader).spawn()?;
-        let (mut into, out) = (child.stdin.take().ok_or(std::io::ErrorKind::BrokenPipe)?, child.stdout.take().ok_or(std::io::ErrorKind::BrokenPipe)?);
+        let Started { child, orders: mut into, lines, wire, bell } = start(&mut program()?)?;
         let (to, orders) = mpsc::channel::<Say>();
         // A process that hangs does not read any more, and nobody else should wait for it.
         std::thread::spawn(move || {
@@ -58,7 +52,7 @@ impl Rack {
         });
         let (sender, from) = mpsc::channel();
         std::thread::spawn(move || {
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
+            for line in BufReader::new(lines).lines().map_while(Result::ok) {
                 let start = if cfg!(test) { line.find('{').unwrap_or(0) } else { 0 };
                 if let Ok(said @ Value::Object(_)) = serde_json::from_str(&line[start..])
                     && sender.send(said).is_err()
@@ -67,8 +61,8 @@ impl Rack {
                 }
             }
         });
-        let _ = to.send(Say::Fit { wire: name, fit });
-        Ok(Rack { child: Some(child), to, from, wire, wake: Arc::new(wake), late: Arc::default() })
+        let _ = to.send(Say::Fit { fit });
+        Ok(Rack { child: Some(child), to, from, wire: Arc::new(wire), bell: Arc::new(bell), late: Arc::default() })
     }
 
     fn over(&mut self) -> bool {
@@ -94,7 +88,7 @@ const BEND: usize = 128;
 pub struct Patch {
     pub key: u64, // of the process
     wire: Arc<Wire>,
-    wake: Arc<PipeWriter>,
+    bell: Arc<Bell>,
     late: Arc<AtomicU32>,
     behind: usize,
     dry: Delay, // the sound as it came, as late as it comes back
@@ -168,7 +162,7 @@ impl Patch {
 
     /// Says that there is something to do, once for each call of the card.
     pub fn wake(&self) {
-        let _ = (&*self.wake).write(&[1]); // when it is full, the other side has enough to wake up for
+        self.bell.ring();
     }
 }
 
@@ -396,7 +390,7 @@ impl Racks {
         let (held, delay) = self.find(rate, plugs).filter(|(held, delay)| held.key == key && *delay < whole)?;
         let behind = whole - delay;
         let (rack, sent) = (&held.rack, held.rack.wire.sent());
-        Some(Box::new(Patch { key: held.key, wire: rack.wire.clone(), wake: rack.wake.clone(), late: rack.late.clone(), behind, dry: Delay::new(behind + delay), sent, first: sent + delay as u64, next: None, marked: false, last: [0.0; 2], bent: 0, wet: false }))
+        Some(Box::new(Patch { key: held.key, wire: rack.wire.clone(), bell: rack.bell.clone(), late: rack.late.clone(), behind, dry: Delay::new(behind + delay), sent, first: sent + delay as u64, next: None, marked: false, last: [0.0; 2], bent: 0, wet: false }))
     }
 
     /// How they are, for the pages.
@@ -466,7 +460,7 @@ impl Patient {
                 feed(&mut next)?;
                 self.rack.wire.give(self.sent, &mut next, BLOCK, (self.sent == 0).then_some(Some(0)));
                 self.sent += size;
-                let _ = (&*self.rack.wake).write(&[1]);
+                self.rack.bell.ring();
             }
             let now = self.rack.wire.done();
             if now >= self.taken + size {
@@ -515,7 +509,7 @@ pub mod tests {
             let program = if cfg!(target_os = "macos") { folder.join("test.clap/Contents/MacOS/test") } else { folder.join("test.clap") };
             std::fs::create_dir_all(program.parent().unwrap()).unwrap();
             // Where cargo puts the tests changes with its versions, but the examples always lie in a folder above them.
-            let (tests, name) = (std::env::current_exe().unwrap(), format!("libtestplug.{}", if cfg!(target_os = "macos") { "dylib" } else { "so" }));
+            let (tests, name) = (std::env::current_exe().unwrap(), format!("{}testplug{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX));
             let built = tests.ancestors().map(|folder| folder.join("examples").join(&name)).find(|file| file.exists());
             std::fs::copy(built.expect("cargo build --example testplug"), &program).unwrap();
             if cfg!(target_os = "macos") {

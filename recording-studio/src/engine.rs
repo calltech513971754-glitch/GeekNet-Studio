@@ -3146,7 +3146,6 @@ mod tests {
         assert!(!Phones { output: Some(1), ..Phones::default() }.valid() && !Phones { talk: Some(64), ..Phones::default() }.valid() && !Phones { volume: f32::NAN, ..Phones::default() }.valid());
     }
 
-    #[cfg(unix)]
     mod plugs {
         use super::*;
         use crate::rack::tests::{DELAY, FOLLOW, GAIN, Shelf, TROUBLE};

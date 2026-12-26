@@ -6,12 +6,10 @@ use crate::disk::{hex, write};
 use crate::dsp::Delay;
 use crate::foreign::{Block, Desk, Library, MOST, Made, Place, Sound, Trouble};
 use crate::plug::{About, Fit, Fitted, Kind, MOST_PLUGS, Tried};
-use crate::wire::{RING, Say, Wire};
+use crate::wire::{Ear, Own, RING, Say, Wire, own, own_line};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::fs::File;
-use std::io::{Read, Write};
-use std::os::fd::{FromRawFd, IntoRawFd};
+use std::io::Write;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
@@ -66,18 +64,21 @@ fn lock(chain: &Mutex<Chain>) -> MutexGuard<'_, Chain> {
 
 /// Without tidying up: what a plug-in does at its end could still go wrong.
 fn leave() -> ! {
-    unsafe { libc::_exit(0) }
+    #[cfg(unix)]
+    unsafe {
+        libc::_exit(0)
+    }
+    #[cfg(windows)]
+    crate::win::leave()
 }
 
 /// Works on whatever is given, for as long as somebody gives.
-fn work(wire: &Wire, mut wake: File, chain: &Mutex<Chain>, rate: u32, offline: bool) {
+fn work(wire: &Wire, mut ear: Ear, chain: &Mutex<Chain>, rate: u32, offline: bool) {
     crate::foreign::come_first(rate);
-    let (mut bell, mut mark, mut done) = ([0; 64], 0, 0);
+    let (mut mark, mut done) = (0, 0);
     loop {
-        match wake.read(&mut bell) {
-            Ok(1..) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            _ => leave(), // the other side is gone
+        if !ear.hears() {
+            leave(); // the other side is gone
         }
         let sent = wire.sent();
         if sent - done > RING as u64 * 3 / 4 {
@@ -204,7 +205,12 @@ fn settle(fronts: &mut [Front], links: &mut [Link], fit: &Fit, works: impl Fn(us
 
 /// What the program does that is called with "plugs". It ends when nobody speaks to it any more.
 pub fn main() {
-    let (mut out, wake) = own_files();
+    let Some(Own { mut lines, ear, wire }) = own() else { leave() };
+    #[cfg(windows)]
+    {
+        crate::win::full_speed();
+        crate::win::for_plugs();
+    }
     let (sender, orders) = mpsc::channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lines() {
@@ -215,10 +221,9 @@ pub fn main() {
         }
         leave();
     });
-    let Ok(Say::Fit { wire, fit }) = orders.recv() else { leave() };
-    let Ok(wire) = Wire::open(&wire, false) else { leave() };
+    let Ok(Say::Fit { fit }) = orders.recv() else { leave() };
     let mut say = move |line: Value| {
-        if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
+        if lines.write_all(format!("{line}\n").as_bytes()).is_err() {
             leave();
         }
     };
@@ -247,7 +252,7 @@ pub fn main() {
     say(json!({"is": "ready", "delay": delay, "plugs": plugs}));
     let (wire, chain) = (Arc::new(wire), Arc::new(Mutex::new(Chain { links, tempo: fit.tempo, beats: fit.beats })));
     let theirs = (wire.clone(), chain.clone());
-    std::thread::spawn(move || work(&theirs.0, wake, &theirs.1, fit.rate, fit.offline));
+    std::thread::spawn(move || work(&theirs.0, ear, &theirs.1, fit.rate, fit.offline));
 
     loop {
         let heard = orders.recv_timeout(Duration::from_millis(if cfg!(target_os = "macos") { 2 } else { 10 }));
@@ -336,26 +341,14 @@ pub fn main() {
     }
 }
 
-/// On a Mac, many plug-ins do a part of their work in the main thread's loop.
+/// On a Mac and on Windows, many plug-ins do a part of their work in the main thread's loop.
 pub fn run_loop() {
     #[cfg(target_os = "macos")]
     unsafe {
         crate::foreign::mac::CFRunLoopRunInMode(crate::foreign::mac::kCFRunLoopDefaultMode, 0.004, 0);
     }
-}
-
-/// Plug-ins print whatever they like, and that goes nowhere. The studio's own two ways are kept apart from it: where
-/// the lines go, and where it hears that there is sound.
-fn own_files() -> (File, File) {
-    // SAFETY: only this process's own first files are changed, before any plug-in is here.
-    unsafe {
-        let (lines, wake) = (libc::dup(1), libc::dup(2));
-        if let Ok(nothing) = File::options().write(true).open("/dev/null") {
-            let nothing = nothing.into_raw_fd();
-            (libc::dup2(nothing, 1), libc::dup2(nothing, 2));
-        }
-        (File::from_raw_fd(lines), File::from_raw_fd(wake))
-    }
+    #[cfg(windows)]
+    crate::win::run_loop();
 }
 
 // ---------------------------------------------------------------- trying what there is
@@ -363,9 +356,11 @@ fn own_files() -> (File, File) {
 /// Tries every plug-in of a file, and says a line before and after each. Whoever asked for it knows by them which one
 /// it was when this process falls.
 pub fn check(kind: Kind, path: &Path, skip: usize) {
-    let (mut out, _) = own_files();
+    let Some(mut lines) = own_line() else { leave() };
+    #[cfg(windows)]
+    crate::win::for_plugs();
     let mut say = |line: Value| {
-        if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
+        if lines.write_all(format!("{line}\n").as_bytes()).is_err() {
             leave(); // nobody wants to know any more
         }
     };

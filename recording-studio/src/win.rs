@@ -20,7 +20,8 @@ use windows_sys::Win32::NetworkManagement::IpHelper::*;
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
 use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode};
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, SetDllDirectoryW};
 use windows_sys::Win32::System::Power::{ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
@@ -108,6 +109,54 @@ pub fn full_speed() {
     };
     // SAFETY: Windows only reads it. An older one does not know the last of these switches, and changes nothing.
     unsafe { SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, from_ref(&state).cast(), size_of_val(&state) as u32) };
+}
+
+/// For another process of the studio: without a window, and without a console that flashes up.
+pub const NO_WINDOW: u32 = CREATE_NO_WINDOW;
+/// And less important than everything else.
+pub const LESS: u32 = BELOW_NORMAL_PRIORITY_CLASS;
+
+/// For the main thread of a process with plug-ins: as they know it from other programs. When one of them falls, or lacks
+/// something that it needs, nothing asks a person about it. The process ends, and the studio sees that. The libraries of a
+/// plug-in are looked for beside it and in Windows, but not in the folder where the studio works, which is the person's own.
+pub fn for_plugs() {
+    // SAFETY: they only change how Windows treats this process and this thread. The empty name ends with a zero.
+    unsafe {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+        SetDllDirectoryW(wide("").as_ptr());
+        CoInitializeEx(null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32);
+    }
+}
+
+/// What waits for this thread is done now. One that never comes to an end does not hold it up.
+pub fn run_loop() {
+    // SAFETY: a message of zeros, which Windows fills in.
+    unsafe {
+        let mut message = std::mem::zeroed();
+        for _ in 0..200 {
+            if PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) == 0 {
+                return;
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+/// Puts this thread before other work, but after the sound card's own.
+pub fn come_first() {
+    // SAFETY: the name ends with a zero. What is given back is not needed: it is so for as long as the thread is there.
+    unsafe {
+        if AvSetMmThreadCharacteristicsW(windows_sys::core::w!("Pro Audio"), &mut 0).is_null() {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        }
+    }
+}
+
+/// Ends this process at once, and nothing in it hears of it.
+pub fn leave() -> ! {
+    unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+    std::process::abort()
 }
 
 /// The addresses of the cards that reach everybody in the room, by cable or Wi-Fi: those with a way out of the room, or all

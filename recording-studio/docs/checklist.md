@@ -1,6 +1,6 @@
 # Master checklist
 
-What the specification asks for, and how it stands on 26 December 2026, version 0.7.0.
+What the specification asks for, and how it stands on 26 December 2026, version 0.8.0.
 
 - **Works**: built, and a test did it from end to end. Where the test ran is in [qa.md](qa.md).
 - **Needs a device**: built, and tested as far as a computer without that device can. It is not called finished before it was tried on the real one.
@@ -41,7 +41,7 @@ What the specification asks for, and how it stands on 26 December 2026, version 
 | Presets for a singer, bypass, comparing A and B | Works | |
 | Dry and wet apart | Works | Reverb and delay are shared, and each track sets how much. Every plug-in has a slider of its own for it |
 | Hearing oneself | Needs a device | Through the studio, with its latency. Direct monitoring happens inside the sound card: where its driver lets a computer switch it, the switch is in the studio's settings, and otherwise on the card |
-| The card's own levels: microphone gain, headphones, phantom power, which plug is recorded | Needs a device | On Linux and on a Mac, also from a tablet, as far as the card's driver offers them. On a Mac they are the same ones that macOS shows. Tried on the test cards of Linux and of a Mac |
+| The card's own levels: microphone gain, headphones, phantom power, which plug is recorded | Needs a device | Also from a tablet, as far as the card's driver offers them. On a Mac and on Windows they are the same ones that the system itself shows; Windows has one level for each input and each output. Tried on the test cards of Linux and of a Mac, and on the one of software on Windows |
 | A separate mix for the singer | Needs a device | On outputs of its own, from a card with four or more. Every track as in the mix, or as the singer likes; the singer may set it from a tablet. Mute and solo at the desk do not reach it |
 | Talkback | Needs a device | A microphone at the desk, open while a button is held. It goes to the singer only, and enters neither a recording nor an export. An input that is recorded on a track is recorded as always |
 | Correcting time and pitch, with maqams and quarter tones | Works | The studio draws every note that was sung and names the maqam. One note or all of them move up, down and in time. The recording itself stays as it was. For one voice alone, not for a choir on one microphone |
@@ -49,7 +49,7 @@ What the specification asks for, and how it stands on 26 December 2026, version 
 | Plug-ins that fall, hang or give nonsense | Works | Every chain runs in a process of its own. The sound goes on without it, and it is started again |
 | Plug-ins on a Mac | Needs a device | Apple's own effects work there, in the studio's process and in one that macOS starts for them. The application is released only after that was tried. No plug-in of another company has been |
 | Plug-ins that are paid for | Needs a device | They need their licence and mostly a Mac. The studio shows every knob that a plug-in reports, but not the window that the plug-in draws itself |
-| VST 2, plug-ins on Windows, instruments as plug-ins | Not built | The free licence of VST 3 does not cover VST 2 |
+| VST 2, instruments as plug-ins | Not built | The free licence of VST 3 does not cover VST 2 |
 
 ## 4. KORG over MIDI
 
@@ -95,7 +95,7 @@ What the specification asks for, and how it stands on 26 December 2026, version 
 | Engine apart from the pages; no recording through the browser | Works | |
 | Ubuntu, with ALSA | Needs a device | Recorded through a virtual cable of the kernel, at most 4 frames away. Why not JACK or PipeWire is in [architecture.md](architecture.md) |
 | Mac with Core Audio and Core MIDI | Needs a device | The application is released only after all tests have passed on a Mac of GitHub, with the test card, and another program has worked with its window there. Until now that was an Intel Mac. For Apple silicon it is built and was never run; the same program passed its tests on an ARM processor with Linux. No person has opened it yet |
-| Windows with WASAPI | Needs a device | The installation file is released only after all tests have passed on Windows computers of GitHub, where another program has also installed it, worked with its window and removed it, all with the mouse. There it recorded in its place through a sound card made of software, 32 ms late with a buffer of 1024. No person has opened it yet, and no real card or microphone was tried. There are no plug-ins. ASIO is not built |
+| Windows with WASAPI | Needs a device | The installation file is released only after all tests have passed on Windows computers of GitHub, where another program has also installed it, worked with its window and removed it, all with the mouse. There it recorded in its place through a sound card made of software, 32 ms late with a buffer of 1024. No person has opened it yet, and no real card or microphone was tried. ASIO is not built |
 | Gaps, buffers, latency | Works | |
 | A folder for each project | Works | |
 | Encrypted backup of a whole project, and bringing it back | Works | One file. The mix of the project that came back was the same, sample by sample |
@@ -112,4 +112,4 @@ What the specification asks for, and how it stands on 26 December 2026, version 
 | 1: dashboard, engine, recording, mixer, projects | Built. Waits for a real sound card |
 | 2: KORG MIDI, library, backup, one real device | Built. Waits for the Pa4X |
 | 3: styles, SET, KST, more models | Built, except making a KST and looking inside KORG's files. Waits for the Pa4X |
-| 4: advanced voice, several screens, installation | Built, plug-ins included, except on Windows. Waits for a real card, a tablet, a Mac and a computer with Windows |
+| 4: advanced voice, several screens, installation | Built, plug-ins included. Waits for a real card, a tablet, a Mac and a computer with Windows |

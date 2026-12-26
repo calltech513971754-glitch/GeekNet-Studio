@@ -8,9 +8,7 @@ mod apple;
 mod au;
 mod band;
 mod card;
-#[cfg(unix)]
 mod chain;
-#[cfg(unix)]
 mod clap;
 mod copies;
 mod disk;
@@ -19,7 +17,6 @@ mod dsp;
 mod endpoints;
 mod engine;
 mod files;
-#[cfg(unix)]
 mod foreign;
 mod formats;
 mod instruments;
@@ -35,10 +32,6 @@ mod pack;
 mod pages;
 mod played;
 mod plug;
-#[cfg(unix)]
-mod rack;
-#[cfg(not(unix))]
-#[path = "norack.rs"]
 mod rack;
 mod sample;
 mod score;
@@ -50,14 +43,12 @@ mod studio;
 mod tape;
 mod tune;
 mod users;
-#[cfg(unix)]
 mod vst3;
 mod wav;
 #[cfg(windows)]
 mod win;
 #[cfg(any(target_os = "macos", windows))]
 mod window;
-#[cfg(unix)]
 mod wire;
 
 use crate::copies::run_copies;
@@ -119,12 +110,10 @@ fn main() {
             engine::main();
             Ok(())
         }
-        #[cfg(unix)]
         ["plugs"] => {
             chain::main();
             Ok(())
         }
-        #[cfg(unix)]
         ["try-plugs", kind, path, skip] => {
             if let Ok(kind) = serde_json::from_value(json!(kind)) {
                 chain::check(kind, Path::new(path), skip.parse().unwrap_or(0));

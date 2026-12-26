@@ -273,7 +273,6 @@ impl Baton {
 /// Sends the ticks when they are due. The sound card's thread counts them, so they are as even as the music, and the
 /// KORG plays together with what is heard, however long the buffer is.
 fn keep_time(out: Out, on: Arc<AtomicBool>, cards: Receiver<Consumer<Tick>>) {
-    #[cfg(unix)]
     crate::foreign::come_first(48_000);
     let (mut ticks, mut waiting, mut baton, mut ready) = (None::<Consumer<Tick>>, VecDeque::new(), Baton::default(), 0);
     // Gives back whether there is a KORG that hears it.
