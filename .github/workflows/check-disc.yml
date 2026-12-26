@@ -1,29 +1,19 @@
-# Temporary: builds the disc with a key that is made here and thrown away, and installs from it twice without internet.
-# It releases nothing.
-name: Check the disc
+# Temporary: 0.15.2 as a person installs it by hand, then the next version with keys, by hand over it, then one by itself.
+# The keys are made here and thrown away. It releases nothing.
+name: Check by hand
 on:
   push:
     branches: [claude/signed-update-check]
 permissions:
   contents: read
 jobs:
-  disc:
+  hand:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso squashfs-tools dpkg-dev qemu-system-x86 qemu-utils ovmf python3-pil
-      - run: |
-          ssh-keygen -q -t ed25519 -N "" -C "test only" -f "$RUNNER_TEMP/key"
-          echo "geeknet namespaces=\"geeknet-studio-update\" $(cat "$RUNNER_TEMP/key.pub")" >> system/signers
-          grep -q '^geeknet ' system/signers
-      - run: |
-          sudo iso/build.sh "$PWD/geeknet-studio.iso" /mnt/disc
-          sudo chown "$USER" geeknet-studio.iso /mnt/disc
+      - run: sudo apt-get update
       - run: grep -oh "https://[a-z0-9.-]*workers\.dev" studio/*.py | sort -u | sed "s,https://,0.0.0.0 ," | sudo tee -a /etc/hosts
-      - run: |
-          sudo chmod 666 /dev/kvm
-          python3 -u iso/try.py geeknet-studio.iso /mnt/disc/try
-      - run: python3 -u iso/try.py geeknet-studio.iso /mnt/disc/try-bios --bios
+      - run: sudo bash .github/by-hand.sh
