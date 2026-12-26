@@ -95,7 +95,7 @@ What the specification asks for, and how it stands on 26 December 2026, version 
 | Engine apart from the pages; no recording through the browser | Works | |
 | Ubuntu, with ALSA | Needs a device | Recorded through a virtual cable of the kernel, at most 4 frames away. Why not JACK or PipeWire is in [architecture.md](architecture.md) |
 | Mac with Core Audio and Core MIDI | Needs a device | The application is released only after all tests have passed on a Mac of GitHub, with the test card, and another program has worked with its window there. Until now that was an Intel Mac. For Apple silicon it is built and was never run; the same program passed its tests on an ARM processor with Linux. No person has opened it yet |
-| Windows with WASAPI | In part | It was built and passed its tests on a Windows computer of GitHub, and recorded in its place through a sound card made of software, 32 ms late with a buffer of 1024. There is no installer, there are no plug-ins, and no real card was tried. ASIO is not built |
+| Windows with WASAPI | Needs a device | The installation file is released only after all tests have passed on Windows computers of GitHub, where another program has also installed it, worked with its window and removed it, all with the mouse. There it recorded in its place through a sound card made of software, 32 ms late with a buffer of 1024. No person has opened it yet, and no real card or microphone was tried. There are no plug-ins. ASIO is not built |
 | Gaps, buffers, latency | Works | |
 | A folder for each project | Works | |
 | Encrypted backup of a whole project, and bringing it back | Works | One file. The mix of the project that came back was the same, sample by sample |
@@ -112,4 +112,4 @@ What the specification asks for, and how it stands on 26 December 2026, version 
 | 1: dashboard, engine, recording, mixer, projects | Built. Waits for a real sound card |
 | 2: KORG MIDI, library, backup, one real device | Built. Waits for the Pa4X |
 | 3: styles, SET, KST, more models | Built, except making a KST and looking inside KORG's files. Waits for the Pa4X |
-| 4: advanced voice, several screens, installation | Built, plug-ins included. Waits for a real card, a tablet and a Mac |
+| 4: advanced voice, several screens, installation | Built, plug-ins included, except on Windows. Waits for a real card, a tablet, a Mac and a computer with Windows |
