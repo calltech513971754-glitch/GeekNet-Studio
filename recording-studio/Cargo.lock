@@ -798,7 +798,7 @@ dependencies = [
 
 [[package]]
 name = "geeknet-recording"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "alsa",
  "audio_thread_priority",

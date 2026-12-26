@@ -72,14 +72,14 @@ def records_in_place(client, card, rate):
     """A recording lies where the music was heard, with a long and with a short buffer. What the card says of itself has to
     be enough for that, because few people measure it: the measurement finds nothing to correct."""
     said = []
-    for buffer in (1024, 256):
+    for rate, buffer in [(rate, 1024), (rate, 256), *([(44100, 512), (96000, 1024)] if MAC else [])]:
         choose(client, card, card, buffer)
-        song(client, f"cable {buffer}", rate)
+        song(client, f"cable {buffer} {rate}", rate)
         found = measured(client)
         client.record(0, 4)
         lost = [code for code in codes(client) if code in ("samples_lost", "card_gaps")]
         said.append(f"buffer {buffer} at {rate}: measured {found}, {near(places(client, rate), 48, 7)}, latency {client.state()['now']['latency']:.1f} ms, {lost or 'nothing lost'}")
-        assert abs(found["extra"]) <= 48, said
+        assert abs(found["extra"]) <= (8 if MAC else 48), said      # the card for a Mac says to the frame how late it is
     return "\n  ".join(said)
 
 

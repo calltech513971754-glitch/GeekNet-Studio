@@ -7,7 +7,7 @@ use cpal::SupportedBufferSize;
 use cpal::{BufferSize, ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 /// What the engine does with the sound. Both are called by the sound card's own threads.
@@ -329,14 +329,31 @@ fn passed() -> u64 {
 
 /// When something was at the microphone or will be at the headphones, by one clock for both. On Linux cpal counts the
 /// time of each stream from its own beginning, so only the way from the card to this call is taken from it there.
-fn moment(called: cpal::StreamInstant, there: cpal::StreamInstant) -> u64 {
+/// On a Mac the time of the call is already the one at which the card brought the first of these frames, or will take
+/// it. cpal goes a whole buffer further from there, so what is added is only the way inside the card.
+fn moment(called: cpal::StreamInstant, there: cpal::StreamInstant, inside: i64) -> u64 {
     if cfg!(target_os = "linux") {
         return (now() as u128 + there.as_nanos() - called.as_nanos()) as u64;
     }
+    if cfg!(target_os = "macos") {
+        return (called.as_nanos() as u64).saturating_add_signed(inside);
+    }
     #[cfg(windows)]
     AHEAD.store((called.as_nanos() as u64).wrapping_sub(passed()), Relaxed);
-    let _ = called;
     there.as_nanos() as u64
+}
+
+/// How long the sound takes inside a card, in nanoseconds. It may be another time at another rate, so the card is
+/// asked when it is open.
+#[cfg(target_os = "macos")]
+fn inside(card: &cpal::Device, input: bool, rate: u32) -> i64 {
+    let frames = card.id().map_or(0, |id| crate::apple::inside(&id.to_string(), input));
+    i64::from(frames) * 1_000_000_000 / i64::from(rate)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn inside(_: &cpal::Device, _: bool, _: u32) -> i64 {
+    0
 }
 
 /// The first time that a card calls, its thread is put before everything else. On a Mac and on Windows cpal does it.
@@ -381,11 +398,13 @@ where
     f32: FromSample<T>,
 {
     let (mut samples, calls, mut called) = (vec![0f32; LONGEST], faults.clone(), false);
-    device
+    let way = Arc::new(AtomicI64::new(0));
+    let before = way.clone();
+    let stream = device
         .build_input_stream(
             config,
             move |data: &[T], info: &cpal::InputCallbackInfo| {
-                let time = moment(info.timestamp().callback, info.timestamp().capture);
+                let time = moment(info.timestamp().callback, info.timestamp().capture, -before.load(Relaxed));
                 first(&mut called);
                 calls.alive.fetch_add(1, Relaxed);
                 let samples = &mut samples[..data.len().min(LONGEST)];
@@ -397,16 +416,20 @@ where
             watch(faults, 0, device, config.sample_rate),
             Some(Duration::from_secs(5)),
         )
-        .map_err(code)
+        .map_err(code)?;
+    way.store(inside(device, true, config.sample_rate), Relaxed);
+    Ok(stream)
 }
 
 fn give<T: SizedSample + FromSample<f32> + Send + 'static>(device: &cpal::Device, config: StreamConfig, mut out_of: OutOf, faults: Arc<Faults>) -> Result<cpal::Stream, &'static str> {
     let (mut samples, calls, mut called) = (vec![0f32; LONGEST], faults.clone(), false);
-    device
+    let way = Arc::new(AtomicI64::new(0));
+    let after = way.clone();
+    let stream = device
         .build_output_stream(
             config,
             move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
-                let time = moment(info.timestamp().callback, info.timestamp().playback);
+                let time = moment(info.timestamp().callback, info.timestamp().playback, after.load(Relaxed));
                 first(&mut called);
                 calls.alive.fetch_add(1, Relaxed);
                 let samples = &mut samples[..data.len().min(LONGEST)];
@@ -418,7 +441,9 @@ fn give<T: SizedSample + FromSample<f32> + Send + 'static>(device: &cpal::Device
             watch(faults, 1, device, config.sample_rate),
             Some(Duration::from_secs(5)),
         )
-        .map_err(code)
+        .map_err(code)?;
+    way.store(inside(device, false, config.sample_rate), Relaxed);
+    Ok(stream)
 }
 
 // ---------------------------------------------------------------- the test card

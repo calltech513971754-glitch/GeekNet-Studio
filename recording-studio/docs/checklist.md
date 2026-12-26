@@ -1,6 +1,6 @@
 # Master checklist
 
-What the specification asks for, and how it stands on 26 December 2026, version 0.8.0.
+What the specification asks for, and how it stands on 26 December 2026, version 0.8.1.
 
 - **Works**: built, and a test did it from end to end. Where the test ran is in [qa.md](qa.md).
 - **Needs a device**: built, and tested as far as a computer without that device can. It is not called finished before it was tried on the real one.

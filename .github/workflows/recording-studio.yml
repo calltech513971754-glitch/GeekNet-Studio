@@ -185,6 +185,8 @@ jobs:
         with:
           name: window-${{ matrix.os }}
           path: ${{ runner.temp }}/window/*.jpg
+      - name: With a sound card whose sound comes back
+        run: python3 -u -B tests/looped.py target/release/geeknet-recording
       - name: Release
         if: contains(github.event.head_commit.message, '[mac]')
         env:
@@ -203,6 +205,9 @@ jobs:
         run: |
           launchctl bootout "gui/$(id -u)/com.apple.iconservices.iconservicesagent" || true
           PROGRAM="$PWD/target/release/geeknet-recording" python3 -u -B tests/pages.py by-hand "$RUNNER_TEMP/safari"
+      - name: Half an hour without a stop
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(github.event.head_commit.message, '[long]') }}
+        run: python3 -u -B tests/looped.py target/release/geeknet-recording half_an_hour
 
   # On Windows one computer tries the code and the pages, while another one installs the program and works with its window.
   windows-code:

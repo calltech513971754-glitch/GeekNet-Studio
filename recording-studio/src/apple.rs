@@ -78,7 +78,11 @@ impl Spot {
 
     /// Between what a side can choose, such as a microphone and a line.
     fn sources(self) -> Vec<u32> {
-        let (address, mut size) = (self.address(kAudioDevicePropertyDataSources), 0);
+        self.list(kAudioDevicePropertyDataSources)
+    }
+
+    fn list(self, what: AudioObjectPropertySelector) -> Vec<u32> {
+        let (address, mut size) = (self.address(what), 0);
         // SAFETY: the list has room for as many as it says that there are.
         unsafe {
             if !AudioObjectHasProperty(self.card, NonNull::from(&address)) || AudioObjectGetPropertyDataSize(self.card, NonNull::from(&address), 0, null(), NonNull::from(&mut size)) != 0 {
@@ -145,6 +149,15 @@ pub fn joined(id: &str) -> Joined {
 pub fn rate(id: &str) -> Option<u32> {
     let spot = Spot { card: card(id).ok()?, scope: kAudioObjectPropertyScopeGlobal, plug: kAudioObjectPropertyElementMain };
     spot.get(kAudioDevicePropertyNominalSampleRate, 0f64).map(|rate| rate.round() as u32)
+}
+
+/// How many frames the sound goes between the plugs of a card and the moment that Core Audio tells for it: through the
+/// card, and through the part of it that has the first of these plugs. The two are counted together.
+pub fn inside(id: &str, input: bool) -> u32 {
+    let Ok(card) = card(id) else { return 0 };
+    let (side, whole) = (Spot::on(card, KINDS[0].0, input, 0), |card| Spot { card, scope: kAudioObjectPropertyScopeGlobal, plug: kAudioObjectPropertyElementMain });
+    let part = side.list(kAudioDevicePropertyStreams).first().and_then(|part| whole(*part).get(kAudioStreamPropertyLatency, 0u32));
+    side.get(kAudioDevicePropertyLatency, 0u32).unwrap_or(0).saturating_add(part.unwrap_or(0))
 }
 
 /// The service of macOS behind all of this may hang. The studio does not wait for it.
@@ -217,6 +230,7 @@ mod tests {
         println!("{before:#?}");
         assert!(joined(CARD) == Joined::Else && joined("coreaudio:nothing") == Joined::Else);
         assert!(matches!(rate(CARD), Some(44100 | 48000)) && rate("coreaudio:nothing").is_none());
+        assert!([CARD, "coreaudio:nothing"].iter().all(|card| inside(card, true) == 0 && inside(card, false) == 0));
         // Core Audio may tell for a moment what it was before.
         let becomes = |name: &str, input: bool, right: &dyn Fn(&Level) -> bool| {
             let find = || levels(CARD).unwrap().into_iter().find(|level| (level.name.as_str(), level.input) == (name, input)).unwrap_or_else(|| panic!("{name} {input}"));

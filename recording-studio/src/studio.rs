@@ -869,8 +869,11 @@ impl Studio {
         self.current.as_ref().map_or(48000, |current| current.project.rate)
     }
 
+    /// What a measured correction belongs to. On a Mac 0.8.0 and those before it took the times of the card wrongly, and
+    /// what was measured with them made up for that. It stays for them, and is not used any more.
     fn extra_key(&self) -> String {
-        format!("{}|{}|{}|{}", self.settings.input.as_deref().unwrap_or(""), self.settings.output.as_deref().unwrap_or(""), self.rate(), self.settings.buffer)
+        let again = if cfg!(target_os = "macos") { "|2" } else { "" };
+        format!("{}|{}|{}|{}{again}", self.settings.input.as_deref().unwrap_or(""), self.settings.output.as_deref().unwrap_or(""), self.rate(), self.settings.buffer)
     }
 
     /// Opens the chosen sound card, or the computer's own, at the rate of the project.

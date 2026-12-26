@@ -29,5 +29,5 @@ jobs:
       - run: rustup update stable --no-self-update
       - run: cargo build --release --locked
       - run: python3 -u -B tests/looped.py target/release/geeknet-recording
-      - if: ${{ !cancelled() && contains(github.event.head_commit.message, '[long]') }}
+      - if: ${{ !cancelled() }}
         run: python3 -u -B tests/looped.py target/release/geeknet-recording half_an_hour
