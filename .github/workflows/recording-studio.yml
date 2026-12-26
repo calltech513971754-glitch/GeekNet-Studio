@@ -1,0 +1,407 @@
+# GeekNet Recording Studio, on its own branch: tests on Linux, on Windows and on Macs. When a commit asks for it, it releases
+# the application for the Mac with [mac], the installation file for Windows with [windows], the recording studio alone for
+# Linux with [linux], and with [disc] it builds one installation disc with both studios, which goes out when the studio on
+# it can be updated. With [long] it also records for half an hour, in real time.
+# Nothing here updates a studio: the release is a preview, and never the latest.
+name: Recording studio
+on:
+  push:
+    branches: [claude/project-thread-98ux75]
+    paths: ["recording-studio/**", "iso/**", ".github/workflows/recording-studio.yml"]
+
+permissions:
+  contents: read
+
+env:
+  # The version of GeekNet Studio that goes on the disc: 0.15.2, of the branch claude/signed-update.
+  STUDIO: ea9a5eb13f55e45f429958ef721348a1df11fcd0
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: recording-studio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config samba samba-vfs-modules smbclient pulseaudio webkit2gtk-driver xvfb gstreamer1.0-plugins-good gstreamer1.0-pulseaudio && rustup update stable --no-self-update
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked && strip -o geeknet-recording target/release/geeknet-recording && ls -l geeknet-recording
+      - name: The whole program, as people and strangers use it
+        run: PROGRAM="$PWD/geeknet-recording" python3 -B -m unittest discover -s tests
+      - name: Every page in Chrome and in Firefox
+        run: |
+          pulseaudio --start --exit-idle-time=-1
+          export PROGRAM="$PWD/geeknet-recording"
+          python3 -u -B tests/pages.py chrome "$RUNNER_TEMP/chrome" & python3 -u -B tests/pages.py firefox "$RUNNER_TEMP/firefox" & wait -n && wait -n
+      - name: Every page in the engine of Safari, with bars for scrolling that take room
+        run: PROGRAM="$PWD/geeknet-recording" xvfb-run -a -s "-screen 0 1800x1300x24" python3 -u -B tests/pages.py webkit "$RUNNER_TEMP/webkit"
+      - name: The licences of everything inside
+        run: python3 -B licenses.py --check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: recording-studio/geeknet-recording
+      - name: The same as a newer version, to try an update with
+        run: |
+          sed -i '0,/^version = .*/s//version = "99.0.0"/' Cargo.toml
+          mkdir newer && cargo build --release && strip -o newer/geeknet-recording target/release/geeknet-recording
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: newer
+          path: recording-studio/newer/geeknet-recording
+
+  # The kind of processor that a Mac with an M chip has, in a computer with Linux: GitHub's own Macs with one seldom come.
+  arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: recording-studio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config samba samba-vfs-modules smbclient && rustup update stable --no-self-update
+      - run: cargo test --release --locked
+      - name: The whole program, as people and strangers use it
+        run: cargo build --release --locked && PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests
+
+  computer:
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    defaults:
+      run:
+        working-directory: recording-studio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The program that was tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n linux -n newer && chmod +x linux/* newer/*
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 busybox-static cpio kmod zstd libasound2-dev samba samba-vfs-modules && sudo chmod 666 /dev/kvm
+      - name: With the sound cards of a real Linux
+        run: python3 -u -B tests/soundcard.py linux/geeknet-recording "$RUNNER_TEMP/computer"
+      - name: Half an hour without a stop
+        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[long]') }}
+        run: python3 -u -B tests/soundcard.py linux/geeknet-recording "$RUNNER_TEMP/computer" half_an_hour
+      # It takes libraries away that the small computer above needs, so it comes last.
+      - name: As a service, with updates that work and one that does not
+        if: ${{ !cancelled() }}
+        run: sudo python3 -u -B tests/installation.py linux/geeknet-recording newer/geeknet-recording
+
+  # For a computer that has Ubuntu: it updates the recording studio that is there, or adds it, also beside GeekNet Studio.
+  alone:
+    if: contains(github.event.head_commit.message, '[linux]')
+    needs: [linux, computer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The program that was tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n linux -D geeknet-recording
+          chmod +x geeknet-recording/geeknet-recording
+          cp -r recording-studio/install.sh recording-studio/system geeknet-recording/
+          tar --owner=0 --group=0 -czf geeknet-recording-linux.tar.gz geeknet-recording
+          sha256sum geeknet-recording-linux.tar.gz | tee geeknet-recording-linux.tar.gz.sha256
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "linux-$(date -u +%Y.%m.%d)-$GITHUB_RUN_NUMBER" geeknet-recording-linux.tar.gz geeknet-recording-linux.tar.gz.sha256 \
+            --target main --prerelease --latest=false --title "GeekNet Recording Studio for Ubuntu $(date -u +%d.%m.%Y)" \
+            --notes "A preview. The recording studio alone, for a computer with Ubuntu 24.04 and an Intel or AMD processor, that is on the internet while it is installed: \`tar -xzf geeknet-recording-linux.tar.gz\`, then \`sudo sh geeknet-recording/install.sh\`. It updates a recording studio that is there without losing anything, and it can stand beside GeekNet Studio, which works on meanwhile. Built from $GITHUB_SHA of $GITHUB_REF_NAME."
+
+  # Macs are seldom free, but macos-26-intel mostly is. Whichever comes builds the application for both kinds and tests it,
+  # and the first one that passes releases it. On macos-26-intel neither Safari nor Safari Technology Preview opens a window
+  # for its driver (https://github.com/actions/runner-images/issues/15262), so a hand goes through the pages there, at the
+  # end. No Mac begins before every page has been looked at in the engine of Safari on Linux.
+  mac:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    continue-on-error: true
+    permissions:
+      contents: write
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0" # as in mac/Info.plist
+    defaults:
+      run:
+        working-directory: recording-studio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Spotlight would read all that is built here, on a computer that has little time as it is.
+      - run: sudo mdutil -a -i off || true
+      - run: rustup update stable --no-self-update && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build
+        id: build
+        run: |
+          cargo build --release --locked --keep-going --target x86_64-apple-darwin --target aarch64-apple-darwin
+          mkdir -p target/release
+          lipo -create target/*-apple-darwin/release/geeknet-recording -output target/release/geeknet-recording
+          lipo -info target/release/geeknet-recording
+          sh mac/bundle.sh GeekNet-Recording-Mac.zip
+          shasum -a 256 GeekNet-Recording-Mac.zip | tee GeekNet-Recording-Mac.zip.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.os }}
+          path: recording-studio/GeekNet-Recording-Mac.zip
+      # Some tests listen by the clock, and these computers are busy: one after the other.
+      - run: cargo test --release --locked --target "$(rustc -vV | sed -n 's/^host. //p')" -- --test-threads=1
+      - name: The whole program, as people and strangers use it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: PROGRAM="$PWD/target/release/geeknet-recording" python3 -B -m unittest discover -s tests
+      - name: Every page in Safari
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os != 'macos-26-intel' }}
+        run: sudo safaridriver --enable && PROGRAM="$PWD/target/release/geeknet-recording" python3 -u -B tests/pages.py safari "$RUNNER_TEMP/safari"
+      - name: The application, as a person opens it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash # which fails when the first of the two does
+        run: python3 -u -B tests/application.py GeekNet-Recording-Mac.zip "$RUNNER_TEMP/window" | grep -v "a JPEG in base64"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: window-${{ matrix.os }}
+          path: ${{ runner.temp }}/window/*.jpg
+      - name: With a sound card whose sound comes back
+        run: python3 -u -B tests/looped.py target/release/geeknet-recording
+      - name: Release
+        if: contains(github.event.head_commit.message, '[mac]')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="mac-$(date -u +%Y.%m.%d)-$GITHUB_RUN_NUMBER"
+          if gh release view "$tag" >/dev/null 2>&1; then echo "$tag is out already"; exit 0; fi
+          gh release create "$tag" GeekNet-Recording-Mac.zip GeekNet-Recording-Mac.zip.sha256 \
+            --target main --prerelease --latest=false --title "GeekNet Recording Studio for Mac $(date -u +%d.%m.%Y)" \
+            --notes "A preview. For Macs with Apple silicon or an Intel processor, macOS 13 and later. It is not signed with a paid Apple account, so macOS asks before it opens it the first time: System Settings, Privacy & Security. It has not been tried with a real sound card on a Mac yet. Built from $GITHUB_SHA of $GITHUB_REF_NAME."
+      # Safari has questions of its own for a person, and a hand may miss them. That does not hold the application back.
+      # The service for icons falls on these Macs whenever it is started, and is started again later each time. Safari waits for
+      # it, as a whole and for minutes, when it asks whether to keep a password. Without that service it goes on at once.
+      - name: Every page in Safari, by hand
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.os == 'macos-26-intel' }}
+        run: |
+          launchctl bootout "gui/$(id -u)/com.apple.iconservices.iconservicesagent" || true
+          PROGRAM="$PWD/target/release/geeknet-recording" python3 -u -B tests/pages.py by-hand "$RUNNER_TEMP/safari"
+      - name: Half an hour without a stop
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(github.event.head_commit.message, '[long]') }}
+        run: python3 -u -B tests/looped.py target/release/geeknet-recording half_an_hour
+
+  # On Windows one computer tries the code and the pages, while another one installs the program and works with its window.
+  windows-code:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+        working-directory: recording-studio
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: .
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update
+      - run: cargo test --release --locked
+      # When one of these finds something, the others still have something to tell.
+      - run: cargo build --release --locked && ls -l target/release/geeknet-recording.exe
+        id: build
+        if: ${{ !cancelled() }}
+      - run: pwsh tests/used.ps1
+        if: ${{ !cancelled() }}
+      - name: The whole program, as people and strangers use it
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: PROGRAM="$(cygpath -w "$PWD/target/release/geeknet-recording.exe")" python -B -m unittest discover -s tests
+      - name: Every page in Chrome
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: PROGRAM="$(cygpath -w "$PWD/target/release/geeknet-recording.exe")" python -u -B tests/pages.py chrome "$(cygpath -w "$RUNNER_TEMP/chrome")"
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+        working-directory: recording-studio
+    steps:
+      - run: git config --global core.autocrlf false
+        working-directory: .
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update
+      - run: cargo build --release --locked && ls -l target/release/geeknet-recording.exe && cargo build --release --locked --example testplug
+      # The tool that makes it is not on this computer.
+      - name: The installation file
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/nsis.zip" "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip"
+          echo "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8 *$(cygpath -u "$RUNNER_TEMP")/nsis.zip" | sha256sum -c
+          python -m zipfile -e "$RUNNER_TEMP/nsis.zip" "$RUNNER_TEMP/nsis"
+          python -B windows/bundle.py target/release/geeknet-recording.exe GeekNet-Recording-Windows.exe "$(cygpath -w "$RUNNER_TEMP/nsis/nsis-3.13/makensis.exe")"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: recording-studio/GeekNet-Recording-Windows.exe*
+      - run: pwsh tests/used.ps1
+        if: ${{ !cancelled() }}
+      # A sound card of software, of which only the list of its files is signed anew, or Windows would ask a person.
+      - name: A sound card
+        id: card
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip -OutFile $env:RUNNER_TEMP\scream.zip
+          if ((Get-FileHash $env:RUNNER_TEMP\scream.zip).Hash -ne "FA33E25F9A46C61E4E0CD83362C51C3D2A45C6FE4091AAD7507E240E40F1A520") { throw "another file" }
+          Expand-Archive $env:RUNNER_TEMP\scream.zip $env:RUNNER_TEMP\scream
+          $driver = "$env:RUNNER_TEMP\scream\Install\driver\x64"
+          $own = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=only for this test" -CertStoreLocation Cert:\LocalMachine\My
+          Export-Certificate -Cert $own -FilePath $env:RUNNER_TEMP\own.cer | Out-Null
+          foreach ($store in "Root", "TrustedPublisher") { Import-Certificate -FilePath $env:RUNNER_TEMP\own.cer -CertStoreLocation Cert:\LocalMachine\$store | Out-Null }
+          Set-AuthenticodeSignature $driver\Scream.cat -Certificate $own -HashAlgorithm SHA256 | Format-List Status, StatusMessage
+          New-Item HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy -Force | Out-Null
+          New-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy -Name UpgradedSystem -Value 1 -PropertyType DWord -Force | Out-Null
+          & "$env:RUNNER_TEMP\scream\Install\helpers\devcon-x64.exe" install $driver\Scream.inf *Scream
+          Start-Sleep 5
+          Get-PnpDevice -Class MEDIA, AudioEndpoint -ErrorAction SilentlyContinue | Format-Table Status, Problem, FriendlyName, InstanceId
+      - name: With a sound card
+        if: ${{ !cancelled() && steps.card.outcome == 'success' }}
+        run: python -u -B tests/looped.py "$(cygpath -w "$PWD/target/release/geeknet-recording.exe")"
+      - name: Installed, used and removed, as a person does it
+        if: ${{ !cancelled() }}
+        run: python -u -B tests/desktop.py GeekNet-Recording-Windows.exe "$(cygpath -w "$RUNNER_TEMP/window")"
+      - run: pwsh tests/scanned.ps1 GeekNet-Recording-Windows.exe target/release/geeknet-recording.exe
+        if: ${{ !cancelled() }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: window-windows
+          path: ${{ runner.temp }}/window/*.png
+      - name: Half an hour without a stop
+        if: ${{ !cancelled() && steps.card.outcome == 'success' && contains(github.event.head_commit.message, '[long]') }}
+        run: python -u -B tests/looped.py "$(cygpath -w "$PWD/target/release/geeknet-recording.exe")" half_an_hour
+
+  windows-release:
+    if: contains(github.event.head_commit.message, '[windows]')
+    needs: [linux, windows-code, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: The file that was tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n windows && sha256sum -c GeekNet-Recording-Windows.exe.sha256
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create -R "$GITHUB_REPOSITORY" "windows-$(date -u +%Y.%m.%d)-$GITHUB_RUN_NUMBER" GeekNet-Recording-Windows.exe GeekNet-Recording-Windows.exe.sha256 \
+            --target main --prerelease --latest=false --title "GeekNet Recording Studio for Windows $(date -u +%d.%m.%Y)" \
+            --notes "A preview. For Windows 10 and 11 with an Intel or AMD processor. It is installed for one user, needs no administrator, and leaves everything else on the computer as it is. It is not signed with a paid certificate, so Windows asks before it opens it the first time: More info, Run anyway. It brings no plug-ins of its own, and it has not been tried with a real microphone there. Built from $GITHUB_SHA of $GITHUB_REF_NAME."
+
+  disc:
+    if: contains(github.event.head_commit.message, '[disc]')
+    needs: [linux, computer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.STUDIO }}
+          path: live
+          persist-credentials: false
+      - name: The program that was tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n linux -D more/geeknet-recording
+          chmod +x more/geeknet-recording/geeknet-recording
+          cp -r recording-studio/install.sh recording-studio/system more/geeknet-recording/
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso squashfs-tools dpkg-dev qemu-system-x86 qemu-utils ovmf python3-pil
+      # A disc whose studio could not be updated is tried here like every other, and does not go out.
+      - name: Whether the studio on it can be updated
+        id: studio
+        run: if grep -q '^geeknet ' live/system/signers; then echo ready=yes; else echo ready=no; fi | tee -a "$GITHUB_OUTPUT"
+      - name: Build
+        run: |
+          sudo STUDIO="$PWD/live" MORE="$PWD/more" iso/build.sh "$PWD/geeknet-all.iso" /mnt/disc
+          sudo chown "$USER" geeknet-all.iso /mnt/disc
+          sha256sum geeknet-all.iso | tee geeknet-all.iso.sha256
+      - name: Keep the test studios away from the makers' servers
+        run: grep -oh "https://[a-z0-9.-]*workers\.dev" live/studio/*.py | sort -u | sed "s,https://,0.0.0.0 ," | sudo tee -a /etc/hosts
+      # The old one has internet, from where the installer takes newer packages than those on the disc.
+      - name: Install from it on two empty computers, a new one and an old one
+        run: |
+          sudo chmod 666 /dev/kvm
+          python3 -u iso/try.py geeknet-all.iso /mnt/disc/try --recording > uefi.txt 2>&1 & new=$!
+          python3 -u iso/try.py geeknet-all.iso /mnt/disc/try-bios --recording --bios --internet > bios.txt 2>&1 & old=$!
+          failed=0
+          wait $new || failed=1
+          wait $old || failed=1
+          grep -v "a PNG in base64" uefi.txt bios.txt
+          exit $failed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: screens
+          path: |
+            /mnt/disc/try/*.png
+            /mnt/disc/try-bios/*.png
+      - name: The recording studio alone, for a computer that has one already
+        run: |
+          tar -C more --owner=0 --group=0 -czf geeknet-recording-linux.tar.gz geeknet-recording
+          sha256sum geeknet-recording-linux.tar.gz | tee geeknet-recording-linux.tar.gz.sha256
+      # Every disc gets a tag of its own, so none that somebody is trying is ever replaced. The tags stand on main, because
+      # GitHub refuses one on a commit that a newer push has overtaken when that commit changes a workflow.
+      - name: Release
+        id: release
+        if: steps.studio.outputs.ready == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "disc-all-$(date -u +%Y.%m.%d)-$GITHUB_RUN_NUMBER" geeknet-all.iso geeknet-all.iso.sha256 geeknet-recording-linux.tar.gz geeknet-recording-linux.tar.gz.sha256 \
+            --target main --prerelease --latest=false --title "Both studios on one disc $(date -u +%d.%m.%Y)" \
+            --notes "A preview. Installs Ubuntu Server 24.04 without a desktop, with GeekNet Studio and GeekNet Recording Studio inside. For Intel and AMD computers. **It erases the disk that you choose.** A computer that has the recording studio already gets this version without losing anything: \`tar -xzf geeknet-recording-linux.tar.gz\`, then \`sudo sh geeknet-recording/install.sh\`. Ubuntu's packages on the disc keep their own licences, in /usr/share/doc, and their source is at https://launchpad.net/ubuntu. Built from $GITHUB_SHA of $GITHUB_REF_NAME, with GeekNet Studio from $STUDIO."
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() && steps.release.outcome == 'failure' }}
+        with:
+          name: disc
+          path: geeknet-all.iso*
+          compression-level: 0

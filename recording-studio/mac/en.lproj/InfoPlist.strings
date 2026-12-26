@@ -1,0 +1,4 @@
+/* What macOS says when it asks whether the studio may do something. */
+"NSMicrophoneUsageDescription" = "The studio records the microphones and instruments that you choose.";
+"NSNetworkVolumesUsageDescription" = "When you turn on the backup, the studio writes encrypted copies of the projects there.";
+"NSRemovableVolumesUsageDescription" = "When you turn on the backup, the studio writes encrypted copies of the projects there.";

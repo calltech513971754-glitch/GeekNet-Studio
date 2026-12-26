@@ -1,0 +1,4 @@
+/* What macOS says when it asks whether the studio may do something. */
+"NSMicrophoneUsageDescription" = "يسجل الاستوديو الميكروفونات والآلات التي تختارونها فيه.";
+"NSNetworkVolumesUsageDescription" = "عند تشغيل النسخ الاحتياطي، يكتب الاستوديو هناك نسخًا مشفرة من المشاريع.";
+"NSRemovableVolumesUsageDescription" = "عند تشغيل النسخ الاحتياطي، يكتب الاستوديو هناك نسخًا مشفرة من المشاريع.";
