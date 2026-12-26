@@ -1642,9 +1642,33 @@ class StudioTest(unittest.TestCase):
             self.assertEqual(set(Relay.received[-1]), {"number", "key", "version", "off"})
         self.assertNotIn(desk.key(), json.dumps(self.studio.snapshot()) + json.dumps(self.studio.support.snapshot("operator", True)))
 
+    def with_keys(self, folder):
+        (folder / "signers").write_text("# keys\ngeeknet ssh-ed25519 AAAA test\n")
+        patch = mock.patch.object(support, "SIGNERS", folder / "signers")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_version_without_keys_is_updated_by_hand(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        helper = self.studio.support
+        self.relay(**{"latest.json": b'{"version": "99.0.0"}'})
+        self.addCleanup(helper.check)
+        (folder / "signers").write_text("# geeknet has none yet\n")
+        with mock.patch.object(support, "UPDATE_STATUS", folder / "status.json"), mock.patch.object(support, "NIGHT", range(24)), \
+                mock.patch.object(helper, "waiting", return_value=False), mock.patch.object(helper, "on_air", return_value=False):
+            for signers, keys in ((folder / "signers", False), (folder / "none", False)):
+                with mock.patch.object(support, "SIGNERS", signers):
+                    helper.check()
+                    shown = helper.snapshot("operator", True)
+                    self.assertEqual((shown["keys"], shown["service"], helper.may_install()), (keys, False, False))
+                    self.command("update", {"action": "install"}, "update_by_hand")
+            self.assertFalse((helper.updates / "install").exists())
+
     def test_updates_are_offered_only_when_newer(self):
         folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, folder)
+        self.with_keys(folder)
         helper = self.studio.support
         self.relay(**{"latest.json": b'{"version": "99.0.0"}'})
         with mock.patch.object(support, "UPDATE_STATUS", folder / "status.json"):
@@ -1685,6 +1709,7 @@ class StudioTest(unittest.TestCase):
     def test_a_refused_version_is_told_and_not_asked_for_all_night(self):
         folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, folder)
+        self.with_keys(folder)
         helper = self.studio.support
         self.relay(**{"latest.json": b'{"version": "99.0.0"}'})
         self.addCleanup(helper.check)
@@ -2604,6 +2629,8 @@ class UpdaterTest(unittest.TestCase):
             (copy_ / "system" / "signers").write_text("# none yet\n")
             made = lambda: subprocess.run(["sh", str(copy_ / "release.sh"), str(self.root / name / "out")], capture_output=True, text=True, check=False)
             self.assertIn("no key", made().stderr)
+            by_hand = subprocess.run(["sh", str(copy_ / "release.sh"), str(self.root / name / "by-hand"), "by-hand"], capture_output=True, text=True, check=False)
+            self.assertEqual((by_hand.returncode, by_hand.stdout), (0, "1.1.0\n"), by_hand.stderr)
             (copy_ / "system" / "signers").write_text(signers)
             (copy_ / "install.sh").chmod(0o600 if name == "one" else 0o664)
             result = made()
