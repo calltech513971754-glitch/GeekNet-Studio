@@ -1,0 +1,54 @@
+# The tests of 0.15.3, and its installation disc, built and installed twice. It releases nothing.
+# The disc stays with the run for a week, for people who are signed in to GitHub.
+name: Disc of 0.15.3
+on:
+  push:
+    branches: [claude/disc-0.15.3]
+permissions:
+  contents: read
+env:
+  DISC: GeekNet-Studio-0.15.3.iso
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends $(cat system/packages.txt)
+      - run: grep -oh "https://[a-z0-9.-]*workers\.dev" studio/*.py | sort -u | sed "s,https://,0.0.0.0 ," | sudo tee -a /etc/hosts
+      - run: sh release.sh out && cat out/latest.json
+      - run: /usr/bin/python3 -B -m unittest discover -s tests
+      - run: sudo bash tests/update.sh
+  disc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso squashfs-tools dpkg-dev qemu-system-x86 qemu-utils ovmf python3-pil
+      - run: test "$(grep -c '^geeknet ' system/signers)" = 2
+      - name: Build
+        run: |
+          sudo iso/build.sh "$PWD/$DISC" /mnt/disc
+          sudo chown "$USER" "$DISC" /mnt/disc
+          sha256sum "$DISC"; stat -c '%s bytes' "$DISC"
+      - run: grep -oh "https://[a-z0-9.-]*workers\.dev" studio/*.py | sort -u | sed "s,https://,0.0.0.0 ," | sudo tee -a /etc/hosts
+      - name: Install from it on two empty computers, a new one and an old one
+        run: |
+          sudo chmod 666 /dev/kvm
+          python3 -u iso/try.py "$DISC" /mnt/disc/try > uefi.txt 2>&1 & new=$!
+          python3 -u iso/try.py "$DISC" /mnt/disc/try-bios --bios > bios.txt 2>&1 & old=$!
+          failed=0
+          wait $new || failed=1
+          wait $old || failed=1
+          grep -v "a PNG in base64" uefi.txt bios.txt
+          exit $failed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: ${{ env.DISC }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
