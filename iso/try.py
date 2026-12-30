@@ -126,7 +126,8 @@ def over_ssh(folder, command, password=PASSWORD):
     helper = folder / "password"
     helper.write_text(f"#!/bin/sh\necho '{password}'\n")
     helper.chmod(0o700)
-    return subprocess.run(["ssh", "-p", str(SSH_PORT), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10",
+    # A computer that has just closed its door does not answer any more, and ssh would wait a quarter of an hour for it.
+    return subprocess.run(["timeout", "120", "ssh", "-p", str(SSH_PORT), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10",
                            "-o", "PubkeyAuthentication=no", "studio@127.0.0.1", command], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
                           env={**os.environ, "SSH_ASKPASS": str(helper), "SSH_ASKPASS_REQUIRE": "force"})
 
