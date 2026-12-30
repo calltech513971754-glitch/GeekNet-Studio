@@ -1,6 +1,6 @@
 # Master checklist
 
-What the specification asks for, and how it stands on 26 December 2026, version 0.8.1.
+What the specification asks for, and how it stands on 30 December 2026, version 0.8.2.
 
 - **Works**: built, and a test did it from end to end. Where the test ran is in [qa.md](qa.md).
 - **Needs a device**: built, and tested as far as a computer without that device can. It is not called finished before it was tried on the real one.
@@ -94,7 +94,7 @@ What the specification asks for, and how it stands on 26 December 2026, version 
 | Local, without a cloud and without a paid Apple account | Works | |
 | Engine apart from the pages; no recording through the browser | Works | |
 | Ubuntu, with ALSA | Needs a device | Recorded through a virtual cable of the kernel, at most 4 frames away. Why not JACK or PipeWire is in [architecture.md](architecture.md) |
-| Mac with Core Audio and Core MIDI | Needs a device | The application is released only after all tests have passed on a Mac of GitHub, with the test card, and another program has worked with its window there. Until now that was an Intel Mac. For Apple silicon it is built and was never run; the same program passed its tests on an ARM processor with Linux. No person has opened it yet |
+| Mac with Core Audio and Core MIDI | Needs a device | The application is released only after all tests have passed on a Mac of GitHub, with the test card, and another program has worked with its window there. Since 30 December that was also a Mac with Apple silicon, an M1, with macOS 15 and 26, and there too a recording lay exactly where the music was heard. No person has opened it yet |
 | Windows with WASAPI | Needs a device | The installation file is released only after all tests have passed on Windows computers of GitHub, where another program has also installed it, worked with its window and removed it, all with the mouse. There it recorded in its place through a sound card made of software, 32 ms late with a buffer of 1024. No person has opened it yet, and no real card or microphone was tried. ASIO is not built |
 | Gaps, buffers, latency | Works | |
 | A folder for each project | Works | |
