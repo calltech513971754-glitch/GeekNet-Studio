@@ -1,4 +1,4 @@
-# Only for a while: the first Macs with Apple silicon that GitHub gave this repository.
+# Only for a while: what the studio does when the service of macOS behind all MIDI begins late, ends or falls.
 name: Again
 on:
   push:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-26-intel]
+        os: [macos-26, macos-26-intel, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -29,14 +29,9 @@ jobs:
           cp ../.github/look/src/midi.rs src/
           cargo build --release --locked && cp target/release/geeknet-recording "$RUNNER_TEMP/after"
         working-directory: recording-studio
-      - run: PROGRAM="$RUNNER_TEMP/before" python3 -u -B .github/look/arm.py 8
+      - run: python3 -u -B .github/look/arm.py alone
         if: ${{ !cancelled() }}
-      - run: PROGRAM="$RUNNER_TEMP/after" python3 -u -B .github/look/arm.py 8
+      - run: PROGRAM="$RUNNER_TEMP/before" python3 -u -B .github/look/arm.py before
         if: ${{ !cancelled() }}
-      - run: PROGRAM="$RUNNER_TEMP/after" python3 -B -m unittest test_whole.Volumes test_cards test_midi
+      - run: PROGRAM="$RUNNER_TEMP/after" python3 -u -B .github/look/arm.py after
         if: ${{ !cancelled() }}
-        working-directory: recording-studio/tests
-      - name: With a sound card whose sound comes back
-        if: ${{ !cancelled() }}
-        run: python3 -u -B tests/looped.py target/release/geeknet-recording
-        working-directory: recording-studio
