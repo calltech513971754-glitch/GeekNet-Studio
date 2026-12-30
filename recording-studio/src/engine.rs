@@ -2561,9 +2561,11 @@ mod tests {
             let reels = vec![Reel { track: 7, path: bench.path("take.wav"), inputs: vec![0], notes: false }];
             bench.engine.ask(Ask::Play { from: 0, counted: -1_000_000_000, around: None, until: None, reels });
             let ahead = bench.until("rolling", 3.0)["ahead"][0].as_i64().unwrap();
+            let mut thrown = 0;
             for place in [48000, 72000, 74000] {
                 bench.run_to(place);
                 bench.engine.device.as_ref().unwrap().faults.throws.store(true, Relaxed);
+                thrown = bench.engine.position();    // a busy computer comes here later than at that place
             }
             bench.run_to(3 * 48000);
             bench.engine.ask(Ask::Stop);
@@ -2572,7 +2574,7 @@ mod tests {
             let wrong: Vec<_> = (4800..3 * 48000 - 9600).filter(|place| (take[(place - ahead) as usize] - sound(*place)).abs() > 1e-5).collect();
             // Each time a buffer was lost, a few more were too early until the clock could be believed, and it rose again.
             assert!(wrong.len() > 3 * buffer as usize && wrong.len() < 3 * 7 * buffer as usize + 3 * BLOCK, "{buffer}: {}", wrong.len());
-            assert!(wrong[0] >= 48000 && *wrong.last().unwrap() < 74000 + 12 * buffer as i64, "{buffer}: {wrong:?}");
+            assert!(wrong[0] >= 48000 && *wrong.last().unwrap() < thrown + 12 * buffer as i64, "{buffer}: {thrown}: {wrong:?}");
         }
     }
 
