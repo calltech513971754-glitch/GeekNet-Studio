@@ -3,16 +3,19 @@ between them and the studio goes through the MIDI of the computer: through Core 
 kernel on Linux, in tests/soundcard.py."""
 
 import ctypes
+import os
 import platform
 import struct
+import subprocess
 import sys
 import time
 import unittest
+from pathlib import Path
 from urllib.parse import quote
 
 from client import Refused
 from test_sounds import share
-from test_whole import RATE, Studio, left_side
+from test_whole import RATE, Studio, codes, left_side
 
 
 class Plug:
@@ -254,8 +257,36 @@ class CoreMidi:
         return self.there
 
     def pull_out(self):
-        for one in self.there:
-            one.end()
+        while self.there:
+            self.there.pop().end()
+
+
+class Another:
+    """A program beside this one that has the same keyboard and KORG. It knows nothing of what was there before it."""
+
+    DOES = """if True:
+        import sys
+        from test_midi import CoreMidi
+        keyboard, _ = CoreMidi().put_in()
+        print("in", flush=True)
+        for line in sys.stdin:
+            keyboard.say(*map(int, line.split()))
+    """
+
+    def __init__(self):
+        for _ in range(10):
+            self.process = subprocess.Popen([sys.executable, "-B", "-c", self.DOES], cwd=Path(__file__).parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            if self.process.stdout.readline():
+                return
+            self.end()      # it asked the service that was just ending
+            time.sleep(1)
+        raise AssertionError("no program gets to the MIDI of this Mac")
+
+    def say(self, *data):
+        print(*data, file=self.process.stdin, flush=True)
+
+    def end(self):
+        self.process.communicate()
 
 
 @unittest.skipUnless(sys.platform == "darwin", "on Linux tests/soundcard.py does this")
@@ -264,6 +295,7 @@ class Midi(unittest.TestCase):
         studio = Studio(18521, faster=1)
         self.addCleanup(studio.end)
         client, plugs = studio.administrator(), CoreMidi()
+        self.addCleanup(plugs.pull_out)
         client.until(lambda state: state["whole"]["midi"], 20, "that it looked what is there")
         print(speaks_midi(client, plugs))
 
@@ -284,6 +316,42 @@ class Midi(unittest.TestCase):
             if even > 0.9:
                 break
         self.assertGreater(even, 0.9, [round(gap, 1) for gap in gaps])
+
+    def test_the_service_of_macos_falls(self):
+        """It has all plugs, and no program that asked it before ever gets to the next one. So the studio starts its engine
+        anew, but not in the middle of a recording. This is the last test here, because it takes the MIDI from this program too."""
+        if not os.environ.get("CI"):
+            self.skipTest("it would take the MIDI from every program that runs on this Mac")
+        studio, (keyboard, korg) = Studio(18521, faster=1), CoreMidi.NAMES
+        self.addCleanup(studio.end)
+        client, plugs = studio.administrator(), Another()
+        client.until(lambda state: {keyboard, korg} <= set((state["whole"]["midi"] or {}).get("inputs", [])), 30, "the MIDI plugs")
+        client.do("wires", wires={"keyboard": keyboard, "channel": None, "korg_in": korg, "korg_out": korg, "clock": False})
+        connected = lambda state: state["whole"]["midi"]["korg"] == [True, True] and state["whole"]["midi"]["keyboard"]
+        client.until(connected, 20, "both are connected")
+        client.do("create", name="A song", client="", rate=RATE, tempo=120, beats=4)
+        client.do("add_track", name="A voice")
+        client.do("track", track=1, name="A voice", inputs=[0], armed=True, monitor=False, notes=True)
+        client.until(lambda state: (state["whole"]["card"] or {}).get("rate") == RATE, 10, "the card")
+        client.do("record", **{"from": 0})
+        client.until(lambda state: state["now"]["recording"] and state["now"]["position"] > RATE // 2, 20, "recording")
+        engine = studio.engine()
+        subprocess.run(["sudo", "-n", "killall", "-9", "MIDIServer"], check=True)
+        plugs.end()
+        plugs = Another()
+        self.addCleanup(plugs.end)
+        client.until(lambda state: state["whole"]["midi"]["korg"] == [False, False], 10, "the loss of the KORG")
+        time.sleep(10)
+        self.assertEqual((studio.engine(), client.state()["now"]["recording"]), (engine, True))
+        client.do("stop")
+        client.until(lambda state: client.project()["tracks"][0]["takes"], 20, "the take")
+        self.assertGreater(client.project()["tracks"][0]["takes"][0]["length"], 10 * RATE)
+        client.until(lambda state: studio.engine() not in (engine, None) and connected(state), 40, "another engine, which has them again")
+        client.until(lambda state: state["now"].get("card"), 10, "the card")
+        plugs.say(0x90, 69, 100)
+        client.until(lambda state: state["now"]["mix"][0] > 0.01, 10, "the sound of a key")
+        plugs.say(0x80, 69, 0)
+        self.assertNotIn("engine_fell", codes(client))
 
 
 if __name__ == "__main__":

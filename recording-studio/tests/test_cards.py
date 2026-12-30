@@ -135,7 +135,9 @@ class Cards(unittest.TestCase):
         studio = Studio(18523, faster=1)
         self.addCleanup(studio.end)
         client = studio.administrator()
-        card = next(card["id"] for card in client.whole()["cards"] if card["first_output"] and card["inputs"])
+        # The computer's own one, if it knows both rates. In a virtual Mac with Apple silicon it does not.
+        able = [card for card in client.whole()["cards"] if card["id"] != "test" and card["outputs"] and {44100, RATE} <= set(card["rates"])]
+        card = max(able, key=lambda card: card["first_output"])["id"]
         another = Another(card.removeprefix("coreaudio:"))
         at = lambda rate: lambda state: (state["whole"]["card"] or {}).get("output") == card and state["whole"]["card"]["rate"] == rate
 

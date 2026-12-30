@@ -94,9 +94,8 @@ fn mark(id: String) -> String {
     id
 }
 
-/// macOS tells a program what was plugged in and pulled out only while the thread that asked first listens to it, piece by
-/// piece. So one thread does nothing else. A device that is back has the number that it had before, so this counts how
-/// often every port came.
+/// macOS tells a program what was plugged in and pulled out only while the thread that asked first listens to it. A device
+/// that is back has the number that it had before, so this counts how often every port came.
 #[cfg(target_os = "macos")]
 mod news {
     use crate::foreign::mac::{CFRunLoopRunInMode, kCFRunLoopDefaultMode};
@@ -105,9 +104,7 @@ mod news {
     use std::collections::BTreeMap;
     use std::ffi::c_void;
     use std::ptr::{from_ref, null_mut};
-    use std::sync::atomic::{AtomicBool, Ordering::{Acquire, Release}};
     use std::sync::{Mutex, Once};
-    use std::time::Duration;
 
     static CAME: Mutex<BTreeMap<String, u32>> = Mutex::new(BTreeMap::new());
 
@@ -120,27 +117,16 @@ mod news {
         }
     }
 
-    /// Whether it listens. The service of macOS that knows all plugs begins with the first program that asks, and takes its
-    /// time for that. Nobody else may ask before, or macOS would tell it to that one's thread.
-    pub fn listens() -> bool {
-        static LISTENS: AtomicBool = AtomicBool::new(false);
+    pub fn hear() {
+        const HANDLED: i32 = 4;
         static ASKED: Once = Once::new();
         ASKED.call_once(|| {
-            std::thread::spawn(|| {
-                let (name, mut client) = (CFString::from_static_str("GeekNet Recording"), 0);
-                // SAFETY: it is there for as long as the program, and what it calls needs nothing else.
-                while unsafe { MIDIClientCreate(from_ref(&*name).cast(), Some(told), null_mut(), &mut client) } != 0 {
-                    std::thread::sleep(Duration::from_secs(2));
-                }
-                LISTENS.store(true, Release);
-                loop {
-                    // SAFETY: this thread does what comes in, and has nothing else to do.
-                    unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 3600.0, 0) };
-                    std::thread::sleep(Duration::from_millis(100)); // it comes back at once while there is nothing to listen to
-                }
-            });
+            let (name, mut client) = (CFString::from_static_str("GeekNet Recording"), 0);
+            // SAFETY: it is there for as long as the program, and what it calls needs nothing else.
+            unsafe { MIDIClientCreate(from_ref(&*name).cast(), Some(told), null_mut(), &mut client) };
         });
-        LISTENS.load(Acquire)
+        // SAFETY: this thread does what is waiting for it already, and waits for nothing.
+        let _ = (0..1000).find(|_| unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, 1) } != HANDLED);
     }
 
     pub fn mark(id: String) -> String {
@@ -193,14 +179,12 @@ impl Wires {
         if self.looked.is_some_and(|looked| looked.elapsed() < Duration::from_secs(2)) {
             return None;
         }
-        #[cfg(target_os = "macos")]
-        if !news::listens() {
-            return None;
-        }
         let first = self.looked.is_none();
         self.looked = Some(Instant::now());
         let port = |name: Option<String>, id: String| name.map(|name| Port { name: plain(&name), mark: mark(id) });
         let list = |ports: Vec<Option<Port>>| -> Vec<Port> { ports.into_iter().flatten().filter(|port| !port.name.starts_with(NAME) && !port.name.starts_with("Midi Through")).collect() };
+        #[cfg(target_os = "macos")]
+        news::hear();
         // Without it, asking would only fill the journal of the computer.
         let there = !cfg!(target_os = "linux") || std::path::Path::new("/dev/snd/seq").exists();
         let ins = there.then(|| MidiInput::new(NAME).ok()).flatten();

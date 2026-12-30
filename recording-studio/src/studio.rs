@@ -347,6 +347,8 @@ pub struct Studio {
     spoke: Instant, // when the engine said something last
     hangs: u32,     // how often in a row it stood still
     roused: bool,   // it was ended on purpose, so nobody has to hear that it fell
+    unwired: bool,  // macOS does not give it its MIDI back any more, only another one gets it
+    rewired: (u32, Instant), // how often in a row another one was started for that, and when last
     cards: Vec<Found>,
     card: Value,
     #[cfg(windows)]
@@ -541,6 +543,8 @@ impl Studio {
             spoke: Instant::now(),
             hangs: 0,
             roused: false,
+            unwired: false,
+            rewired: (0, Instant::now()),
             cards: vec![],
             card: Value::Null,
             #[cfg(windows)]
@@ -1022,6 +1026,7 @@ impl Studio {
                 self.midi = said;
                 self.version += 1;
             }
+            "midi_over" => self.unwired = true,
             "korg" => {
                 self.korg.push_back(json!({"bytes": said["bytes"], "time": now()}));
                 if self.korg.len() > 20 {
@@ -1864,6 +1869,13 @@ impl Studio {
                 self.note("card_still", Value::Null);
             }
         }
+        // Another engine gets its MIDI again. Nothing that goes on is broken off for that, and no key under somebody's hand.
+        // Where it does not help, the next one waits twice as long.
+        let (times, last) = self.rewired;
+        let waits = if times == 0 || last.elapsed() > Duration::from_secs(7200) { 0 } else { 30 << times.min(6) };
+        if self.unwired && self.used.elapsed() > Duration::from_secs(3) && last.elapsed() >= Duration::from_secs(waits) && self.rouse(0) {
+            (self.rewired, self.roused) = ((if waits == 0 { 1 } else { times + 1 }, Instant::now()), true);
+        }
         if self.packing.is_none() && self.swept.elapsed() > Duration::from_secs(600) {
             self.swept = Instant::now();
             sweep(&self.incoming(), Duration::from_secs(2 * 3600));
@@ -2019,7 +2031,7 @@ pub fn run_engine(studio: &Shared, program: PathBuf) {
                 if studio.closing {
                     return;
                 }
-                (studio.engine, studio.child, studio.spoke) = (child.stdin.take(), Some(child), Instant::now());
+                (studio.engine, studio.child, studio.spoke, studio.unwired) = (child.stdin.take(), Some(child), Instant::now(), false);
                 let (keys, wires) = (studio.settings.keys.clone(), studio.settings.wires.clone());
                 studio.tell(&Ask::Keys(keys));
                 let [keys, kit] = studio.own.clone();
@@ -2556,4 +2568,41 @@ pub fn export(studio: &Shared, stems: bool, format: String, peak: Option<f32>) -
         studio.version += 1;
     });
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// On a Mac an engine loses its MIDI for ever when the service of macOS for that ends or falls.
+    #[test]
+    fn an_engine_without_midi_makes_way_for_another() {
+        let folder = std::env::temp_dir().join(format!("geeknet-studio-{}", random(8)));
+        let mut studio = Studio::load(&folder).unwrap();
+        // Whether the engine was ended, so long after somebody did something and after another one was started for that.
+        let mut ends = |playing: bool, idle: u64, renewed: u64| {
+            let ago = |seconds| Instant::now().checked_sub(Duration::from_secs(seconds)).unwrap();
+            studio.child = Command::new("sleep").arg("60").spawn().ok();
+            (studio.now, studio.used, studio.rewired.1) = (json!({"playing": playing}), ago(idle), ago(renewed));
+            studio.tend(Value::Null, u64::MAX, false);
+            let mut child = studio.child.take().unwrap();
+            let ended = std::mem::take(&mut studio.roused);
+            assert!(ended || child.try_wait().unwrap().is_none(), "nobody has to hear of it");
+            let _ = child.kill();
+            let _ = child.wait();
+            studio.heard(json!({"is": "midi_over"}));
+            ended
+        };
+        assert!(!ends(false, 60, 60), "it has its MIDI");
+        assert!(!ends(true, 60, 60), "it plays");
+        assert!(!ends(false, 1, 60), "somebody plays the keys");
+        assert!(ends(false, 60, 0));
+        // It did not help. Whoever sings without recording does not want to hear a gap every few seconds.
+        for waits in [60, 120, 240, 480, 960, 1920, 1920, 1920] {
+            assert!(!ends(false, 60, waits - 1), "{waits}");
+            assert!(ends(false, 60, waits), "{waits}");
+        }
+        assert!(ends(false, 60, 7201) && !ends(false, 60, 59) && ends(false, 60, 60), "that was long ago");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

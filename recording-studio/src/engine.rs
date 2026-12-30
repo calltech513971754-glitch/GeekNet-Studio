@@ -2225,7 +2225,7 @@ impl Engine {
                 wires.follow(ticks);
             }
             if let Some(event) = wires.tick() {
-                if event["korg"][0] != true {
+                if event["is"] == "midi" && event["korg"][0] != true {
                     // Its plug came out, and nobody hears any more when its keys are let go.
                     self.korg.clear();
                     (0..16).for_each(|channel| self.write_down(&[0xB0 | channel, 123, 0], card::now()));

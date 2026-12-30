@@ -795,29 +795,37 @@ class Volumes(unittest.TestCase):
         studio = Studio(18519)
         self.addCleanup(studio.end)
         client = studio.administrator()
-        card = next(card["id"] for card in client.whole()["cards"] if card["first_output"])
-        client.do("card", input=None, output=card, buffer=512)          # without its microphone, so that macOS asks nobody
-        client.until(lambda state: (state["whole"]["card"] or {}).get("output") == card, 10, "the computer's own card")
+        # Its microphone and its loudspeaker are one card or two.
+        cards = {side: next(card["id"] for card in client.whole()["cards"] if card[f"first_{side}"]) for side in ("input", "output")}
+        client.do("card", **cards, buffer=512)
+        client.until(lambda state: (state["whole"]["card"] or {}).get("output") == cards["output"], 10, "the computer's own card")
 
         def says(words):
             return subprocess.run(["osascript", "-e", words], capture_output=True, text=True, check=True).stdout.strip()
 
-        def both(input, volume):
+        def volumes(side):
+            here = [level["volume"] for card in client.get("levels")["cards"] if card["id"] == cards[side] for level in card["levels"] if (level["name"], level["input"]) == ("Volume", side == "input")]
+            there = says(f"{side} volume of (get volume settings)")
+            return here, [int(there) / 100] if there != "missing value" else []
+
+        def both(side, volume):
             """It takes macOS a moment until all its programs know."""
             for _ in range(50):
-                here = next(level["volume"] for level in client.get("levels")["cards"][0]["levels"] if (level["name"], level["input"]) == ("Volume", input))
-                there = int(says(f"{'input' if input else 'output'} volume of (get volume settings)")) / 100
-                if max(abs(here - volume), abs(there - volume)) < 0.03:
+                here, there = volumes(side)
+                if len(here) == len(there) == 1 and max(abs(here[0] - volume), abs(there[0] - volume)) < 0.03:
                     return
                 time.sleep(0.1)
-            self.fail(f"{input} {volume}: {here} here, {there} in macOS")
+            self.fail(f"{side} {volume}: {here} here, {there} in macOS")
 
-        for input in (True, False):
+        for side in cards:
+            if volumes(side) == ([], []):
+                print(f"\nthe {side} of this Mac has no volume, in macOS neither")
+                continue
             for volume in (0.2, 0.7):
-                client.do("level", card=card, setting={"name": "Volume", "index": 0, "input": input, "volume": volume})
-                both(input, volume)
-            says(f"set volume {'input' if input else 'output'} volume 45")
-            both(input, 0.45)
+                client.do("level", card=cards[side], setting={"name": "Volume", "index": 0, "input": side == "input", "volume": volume})
+                both(side, volume)
+            says(f"set volume {side} volume 45")
+            both(side, 0.45)
 
 
 class Strangers(unittest.TestCase):

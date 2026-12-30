@@ -1,4 +1,4 @@
-# Only for a while: what the studio does when the service of macOS behind all MIDI begins late, ends or falls.
+# Only for a while: what a program gets that asks for MIDI while the service of macOS for it is just ending.
 name: Again
 on:
   push:
@@ -11,9 +11,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-26-intel, macos-15]
+        os: [macos-26-intel, macos-26, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
@@ -21,17 +21,17 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo mdutil -a -i off || true
-      - run: cp .github/look/tests/*.py recording-studio/tests/
       - run: rustup update stable --no-self-update
-      - name: The program as it is, and one that listens to its plugs in a thread of its own
+      - name: The program as it is now, and as it was
         run: |
-          cargo build --release --locked && cp target/release/geeknet-recording "$RUNNER_TEMP/before"
-          cp ../.github/look/src/midi.rs src/
           cargo build --release --locked && cp target/release/geeknet-recording "$RUNNER_TEMP/after"
+          cp ../.github/look/src/midi.rs src/
+          cargo build --release --locked && cp target/release/geeknet-recording "$RUNNER_TEMP/before"
         working-directory: recording-studio
-      - run: python3 -u -B .github/look/arm.py alone
+      - run: python3 -u -B .github/look/race.py
         if: ${{ !cancelled() }}
-      - run: PROGRAM="$RUNNER_TEMP/before" python3 -u -B .github/look/arm.py before
-        if: ${{ !cancelled() }}
-      - run: PROGRAM="$RUNNER_TEMP/after" python3 -u -B .github/look/arm.py after
+      - name: The test, three times
+        run: |
+          for round in 1 2 3; do PROGRAM="$RUNNER_TEMP/after" python3 -B -m unittest -v test_midi; done
+        working-directory: recording-studio/tests
         if: ${{ !cancelled() }}
