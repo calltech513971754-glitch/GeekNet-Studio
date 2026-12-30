@@ -1,0 +1,36 @@
+# Only for a while: the first Macs with Apple silicon that GitHub gave this repository.
+name: Again
+on:
+  push:
+    branches: [claude/project-thread-98ux75]
+    paths: [.github/workflows/again.yml]
+permissions:
+  contents: read
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sudo mdutil -a -i off || true
+      - run: cp .github/look/tests/*.py recording-studio/tests/
+      - run: rustup update stable --no-self-update
+      - run: cargo build --release --locked
+        working-directory: recording-studio
+      - run: python3 -u -B .github/look/arm.py 8
+        if: ${{ !cancelled() }}
+      - run: python3 -B -m unittest test_whole.Volumes test_cards test_midi
+        if: ${{ !cancelled() }}
+        working-directory: recording-studio/tests
+      - name: With a sound card whose sound comes back
+        if: ${{ !cancelled() }}
+        run: python3 -u -B tests/looped.py target/release/geeknet-recording
+        working-directory: recording-studio
