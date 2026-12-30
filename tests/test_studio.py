@@ -7,11 +7,13 @@ import asyncio
 import base64
 import contextlib
 import copy
+import errno
 import functools
 import hashlib
 import http.server
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -40,7 +42,7 @@ from aiortc import RTCPeerConnection, RTCSessionDescription
 from aiortc.mediastreams import AudioStreamTrack, VideoStreamTrack
 from PIL import Image
 
-from studio import VERSION, activity, alerts, backup, captions, clips, delay, discover, guests, media, office, picture, schedule, sound, store, support
+from studio import VERSION, activity, alerts, backup, captions, channel, clips, delay, discover, engine, guests, media, office, picture, schedule, sound, store, support
 import network
 import repair
 import updater
@@ -309,6 +311,24 @@ class SecretsTest(unittest.TestCase):
             cleaned = media.redactor.clean(line)
             for secret in ("w0rd", "unknown"):
                 self.assertNotIn(secret, cleaned)
+
+    def test_the_lines_below_an_error_hide_them_too(self):
+        media.redactor.add("p@ss w0rd")
+        written = io.StringIO()
+        handler = logging.StreamHandler(written)
+        handler.addFilter(media.redactor)
+        logger = logging.Logger("here")
+        logger.addHandler(handler)
+        try:
+            raise ValueError("cannot open rtsp://admin:p%40ss%20w0rd@10.0.0.1/x")
+        except ValueError:
+            logger.exception("it stopped")
+        self.assertIn("ValueError: cannot open rtsp://admin:***@10.0.0.1/x", written.getvalue())
+        self.assertNotIn("w0rd", written.getvalue())
+
+    def test_a_report_does_not_name_people(self):
+        line = support.masked("wrong code for dana from 10.0.0.1, danaport stays", people=["dana"])
+        self.assertEqual(line, "wrong code for <user> from <ip>, danaport stays")
 
     def test_totp_matches_the_rfc(self):
         secret = base64.b32encode(b"12345678901234567890").decode()
@@ -922,7 +942,8 @@ class StudioTest(unittest.TestCase):
             self.assertTrue(columns.max() < 220 if words[0] > "z" else columns.min() > 1060)
         self.command("overlays", {"ticker": {"on": True, "text": "שורה  אחת\nועוד אחת", "speed": 3}})
         self.assertEqual(self.channel.state["overlays"]["ticker"]["text"], "שורה אחת ועוד אחת")
-        self.assertTrue(self.channel.state["overlays"]["names"])        # the rest stays
+        self.assertTrue(self.channel.state["overlays"]["clock"])        # the rest stays
+        self.assertFalse(self.channel.state["overlays"]["names"])       # until someone turns them on
         time.sleep(1)
         self.assertGreater(self.channel.frame[680:720].max(), 200)
         self.command("overlays", {"ticker": {"on": True, "text": "x" * 1001, "speed": 1}}, "long_text")
@@ -1277,8 +1298,41 @@ class StudioTest(unittest.TestCase):
         self.assertGreater(float(probe(path)["format"]["duration"]), 6)
         status, data, headers = self.request(f"recordings/{path.name}", None, [("Range", "bytes=4-7")], True)
         self.assertEqual((status, data), (206, b"ftyp"))
+        # Viewing is reported, once for all the pieces that a player asks for.
+        self.request(f"recordings/{path.name}", None, [("Range", "bytes=0-7")], True)
+        self.request(f"recordings/{path.name}?download", None, [("Range", "bytes=0-7")], True)
+        self.assertEqual([entry["action"] for entry in self.studio.activity.read(group="broadcast", words=path.name)[0]],
+                         ["recording-download", "recording-view"])
         self.command("recording-remove", {"name": path.name})
         self.assertFalse(path.exists())
+
+    def test_the_order_of_the_cameras(self):
+        before = [source["id"] for source in self.studio.state["sources"]]
+        self.addCleanup(self.studio.state["sources"].sort, key=lambda source: before.index(source["id"]))
+        for wrong in (0, len(before) + 1, 1.0, True, "1", None):
+            self.command("source-move", {"id": before[0], "place": wrong}, "bad_request")
+        self.command("source-move", {"id": "s999", "place": 1}, "not_found")
+        self.command("source-move", {"id": before[-1], "place": 1})
+        self.assertEqual([source["id"] for source in self.studio.snapshot()["sources"]], [before[-1], *before[:-1]])
+        self.assertEqual(self.studio.activity.read()[0][0]["changes"], [["place", len(before), 1]])
+        self.assertEqual(json.loads((self.folder / "state.json").read_text())["sources"][0]["id"], before[-1])
+
+    def test_a_lost_camera_goes_on_air_only_after_a_question(self):
+        self.command("source-save", {"name": "Lost", "kind": "rtsp", "url": "rtsp://127.0.0.1:9/a"})
+        lost, (one, two) = self.studio.state["sources"][-1]["id"], self.ids()
+        self.command("preview", {"id": one})
+        self.command("cut")
+        self.command("preview", {"id": lost})
+        for name in ("cut", "auto"):
+            self.command(name, {"check": True}, "preview_lost")
+        self.assertEqual(self.channel.state["program"], one)
+        self.command("cut")
+        self.assertEqual(self.channel.state["program"], lost)
+        self.assertTrue(wait_for(lambda: self.studio.workers[one].current() is not None))
+        self.command("cut", {"check": True})
+        self.assertEqual(self.channel.state["program"], one)
+        self.command("preview", {"id": two})
+        self.command("source-remove", {"id": lost})
 
     def test_the_schedule_does_what_a_person_would(self):
         one, two = self.ids()
@@ -1286,9 +1340,13 @@ class StudioTest(unittest.TestCase):
         local = time.localtime(minute * 60)
         clock, date = time.strftime("%H:%M", local), time.strftime("%Y-%m-%d", local)
         self.addCleanup(setattr, self.studio, "minute", int(time.time() // 60))
+        keep = self.studio._keep_schedule
+        pause = mock.patch.object(self.studio, "_keep_schedule")        # or the studio's own watch would set the minute back
+        pause.start()
+        self.addCleanup(pause.stop)
         def run(now=minute):
             self.studio.minute = now - 1
-            self.studio._keep_schedule(now)
+            keep(now)
         for item in list(self.channel.state["schedule"]):
             self.command("schedule-remove", {"id": item["id"]})
         self.command("preview", {"id": one})
@@ -1516,7 +1574,8 @@ class StudioTest(unittest.TestCase):
                 self.assertTrue(wait_for(lambda: self.channel.mixer.gains.get(source["id"]) == 1))
                 self.channel.mixer.take_levels()
                 time.sleep(0.5)
-                self.assertGreater(self.channel.mixer.take_levels()["program"], -20)
+                # The studio takes the levels as well, for whoever watches, so they can be empty just now.
+                self.assertTrue(wait_for(lambda: self.channel.mixer.take_levels().get("program", -60) > -20, 5))
             self.assertFalse(np.frombuffer(b"".join(heard), np.int16).any())
 
             guest.close()
@@ -1540,6 +1599,32 @@ class StudioTest(unittest.TestCase):
             self.command("preview", {"id": self.ids()[1]})
             self.command("source-remove", {"id": source["id"]})
 
+    def test_a_guest_belongs_to_the_channel_that_let_them_in(self):
+        other = self.add_channel("Other")
+        self.command("source-save", {"name": "Guest", "kind": "guest"})
+        source = self.studio.state["sources"][-1]
+        self.addCleanup(lambda: self.command("source-remove", {"id": source["id"]}))
+        worker, said, room = self.studio.workers[source["id"]], [], source["room"]
+        worker.close()          # nothing but this test speaks to it
+        def send(action, *allowed):
+            self.studio.command("guest", {"id": source["id"], "action": action, "guest": "b", "channel": allowed[0]}, "operator", "someone", "", list(allowed))
+        with mock.patch.object(worker, "say", lambda **words: said.append(words)):
+            worker.guest = {"id": "a", "name": "Dana", "channel": "program", "since": 1}
+            worker.waiting["b"] = "Noa"
+            for action in ("end", "new-link", "admit"):
+                with self.assertRaises(store.Refused) as refused:
+                    send(action, other.id)
+                self.assertEqual(refused.exception.code, "not_allowed")
+            self.assertEqual((said, source["room"], worker.guest["name"]), ([], room, "Dana"))
+            send("refuse", other.id)        # somebody who only waits belongs to nobody yet
+            send("end", "program")
+            send("end", other.id, "program")
+            self.studio.command("guest", {"id": source["id"], "action": "end"})
+            self.assertEqual(said, [{"refuse": "b"}] + [{"hang_up": True}] * 3)
+            worker.guest = None
+            send("new-link", other.id)
+            self.assertNotEqual(source["room"], room)
+
     def test_the_makers_see_that_the_studio_is_there_and_nothing_more(self):
         folder, desk = Path(tempfile.mkdtemp()), self.studio.office
         self.addCleanup(shutil.rmtree, folder)
@@ -1557,9 +1642,33 @@ class StudioTest(unittest.TestCase):
             self.assertEqual(set(Relay.received[-1]), {"number", "key", "version", "off"})
         self.assertNotIn(desk.key(), json.dumps(self.studio.snapshot()) + json.dumps(self.studio.support.snapshot("operator", True)))
 
+    def with_keys(self, folder):
+        (folder / "signers").write_text("# keys\ngeeknet ssh-ed25519 AAAA test\n")
+        patch = mock.patch.object(support, "SIGNERS", folder / "signers")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_a_version_without_keys_is_updated_by_hand(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        helper = self.studio.support
+        self.relay(**{"latest.json": b'{"version": "99.0.0"}'})
+        self.addCleanup(helper.check)
+        (folder / "signers").write_text("# geeknet has none yet\n")
+        with mock.patch.object(support, "UPDATE_STATUS", folder / "status.json"), mock.patch.object(support, "NIGHT", range(24)), \
+                mock.patch.object(helper, "waiting", return_value=False), mock.patch.object(helper, "on_air", return_value=False):
+            for signers, keys in ((folder / "signers", False), (folder / "none", False)):
+                with mock.patch.object(support, "SIGNERS", signers):
+                    helper.check()
+                    shown = helper.snapshot("operator", True)
+                    self.assertEqual((shown["keys"], shown["service"], helper.may_install()), (keys, False, False))
+                    self.command("update", {"action": "install"}, "update_by_hand")
+            self.assertFalse((helper.updates / "install").exists())
+
     def test_updates_are_offered_only_when_newer(self):
         folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, folder)
+        self.with_keys(folder)
         helper = self.studio.support
         self.relay(**{"latest.json": b'{"version": "99.0.0"}'})
         with mock.patch.object(support, "UPDATE_STATUS", folder / "status.json"):
@@ -1596,6 +1705,38 @@ class StudioTest(unittest.TestCase):
                 self.assertIsNone(helper.available)
             self.command("update", {"action": "install"}, "no_update")
         helper.installing = 0.0
+
+    def test_a_refused_version_is_told_and_not_asked_for_all_night(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        self.with_keys(folder)
+        helper = self.studio.support
+        self.relay(**{"latest.json": b'{"version": "99.0.0"}'})
+        self.addCleanup(helper.check)
+        shown = lambda: [helper.snapshot("operator", True)[key] for key in ("refused", "installing")]
+        with mock.patch.object(support, "UPDATE_STATUS", folder / "status.json"), mock.patch.object(support, "NIGHT", range(24)), \
+                mock.patch.object(helper, "waiting", return_value=False), mock.patch.object(helper, "on_air", return_value=False), \
+                mock.patch.object(helper, "_loop"):
+            helper.check()
+            self.assertTrue(helper.may_install())
+            helper.install()
+            (helper.updates / "install").unlink()
+            self.assertEqual(shown(), [False, True])
+            (folder / "status.json").write_text(json.dumps({"result": "failed", "version": "98.0.0", "refused": time.time()}))
+            self.assertEqual((shown(), helper.may_install(), helper.failed()), ([True, False], False, "98.0.0"))
+            self.assertIn({"code": "update", "count": 1}, self.studio.office.facts()["faults"])
+            with helper.lock:
+                helper.state["seen"] = {f"{VERSION} update 98.0.0": time.time()}
+            Relay.received = []
+            for _ in range(2):
+                helper.report_failed_update()
+            self.assertTrue(wait_for(lambda: Relay.received, 5))
+            self.assertEqual([report["text"] for report in Relay.received], ["[automatic] A version without a valid signature was offered, and was not installed"])
+            (folder / "status.json").write_text(json.dumps({"refused": time.time() - 21 * 3600}))       # the next night
+            self.assertEqual((shown(), helper.may_install()), ([False, False], True))
+            for damaged in ('{"refused": "x"}', "[]", "{"):
+                (folder / "status.json").write_text(damaged)
+                self.assertEqual((helper.refused(), helper.failed()), (0, None))
 
     def test_updates_are_for_administrators(self):
         self.assertEqual(self.request("update", {"action": "check"})[0], 401)
@@ -1764,7 +1905,7 @@ class BackupTest(unittest.TestCase):
         Image.new("RGBA", (60, 40), (200, 0, 0, 255)).save(image, "PNG")
         first.command("logo", {"image": base64.b64encode(image.getvalue()).decode()})
         first.command("preview", {"id": source})
-        first.state["channels"][0]["destinations"][0]["on"] = True
+        first.state["channels"][0]["destinations"][0]["on"] = first.state["channels"][0]["recording"] = True
         data = first.make_backup("a-good-password")
         for secret in (b"camera-secret", b"abcd-stream-secret", "שער".encode(), b"youtube"):
             self.assertNotIn(secret, data)
@@ -1777,12 +1918,83 @@ class BackupTest(unittest.TestCase):
         channel = second.channels["program"]
         self.assertEqual((channel.state["preview"], channel.audio(source)["low"], channel.state["library"]), (source, 5, [kept]))
         self.assertEqual((channel.state["destinations"][0]["key"], channel.state["destinations"][0]["on"]), ("abcd-stream-secret", False))
+        self.assertFalse(channel.state["recording"])
         self.assertIsNotNone(channel.logo)
         self.assertIn(source, second.workers)
         second.command("source-save", {"name": "new", "kind": "test"})
         numbers = re.findall(r'"id": "([a-z]\d+)"', json.dumps(second.state))
         self.assertEqual(len(numbers), len(set(numbers)))
         self.assertEqual(store.Store(second.store.folder).state, second.state)
+
+    def test_a_remote_guest_gets_a_new_link(self):
+        studio = self.studio()
+        studio.command("source-save", {"name": "guest", "kind": "guest"})
+        before = copy.deepcopy(studio.state["sources"][0])
+        studio.restore(studio.make_backup("a-good-password"), "a-good-password")
+        after = studio.state["sources"][0]
+        self.assertNotEqual(after.pop("room"), before.pop("room"))
+        self.assertEqual(after, before)
+
+    def test_a_restore_that_fails_changes_nothing(self):
+        def png(color):
+            image = io.BytesIO()
+            Image.new("RGB", (40, 40), color).save(image, "PNG")
+            return base64.b64encode(image.getvalue()).decode()
+        first, studio = self.studio(), self.studio()
+        first.command("logo", {"image": png("red")})
+        data = first.make_backup("a-good-password")
+        studio.command("source-save", {"name": "mine", "kind": "test"})
+        studio.command("logo", {"image": png("blue")})
+        before, logo = copy.deepcopy(studio.state), studio.channels["program"].image_path("logo").read_bytes()
+        full, real = OSError(errno.ENOSPC, "No space left on device"), store.write_private_bytes
+        def for_settings_only(path, data):
+            if path.name == "state.json":
+                raise full
+            real(path, data)
+        for failing in (mock.Mock(side_effect=full), for_settings_only):
+            with mock.patch.object(store, "write_private_bytes", failing), self.assertRaises(OSError):
+                studio.restore(data, "a-good-password")
+            self.assertEqual(studio.state, before)
+            self.assertEqual(studio.channels["program"].image_path("logo").read_bytes(), logo)
+            self.assertEqual(list(studio.workers), [before["sources"][0]["id"]])
+            self.assertIsNotNone(studio.snapshot(studio.channels["program"]))
+            self.assertEqual([path.name for path in studio.store.folder.glob("images*")], ["images"])
+            self.assertEqual(store.Store(studio.store.folder).state, before)
+        studio.restore(data, "a-good-password")
+        self.assertNotEqual(studio.channels["program"].image_path("logo").read_bytes(), logo)
+        self.assertEqual([path.name for path in studio.store.folder.glob("images*")], ["images"])
+
+    def test_images_come_back_after_a_power_cut_in_the_middle(self):
+        studio = self.studio()
+        (studio.store.images / "logo-program.png").write_bytes(b"mine")
+        studio.store.images.rename(studio.store.images_aside)
+        (studio.store.folder / "images-left").mkdir()
+        self.assertEqual((store.Store(studio.store.folder).images / "logo-program.png").read_bytes(), b"mine")
+        self.assertEqual([path.name for path in studio.store.folder.glob("images*")], ["images"])
+
+    def test_uploads_together_leave_room_for_recording(self):
+        studio = self.studio()
+        with mock.patch.object(studio, "_free_bytes", lambda: 3_000_000_000):
+            self.assertTrue(studio.expect(600_000_000))
+            self.assertFalse(studio.expect(600_000_000))
+            studio.arrived(600_000_000)
+            self.assertTrue(studio.expect(600_000_000))
+
+    def test_the_picture_does_not_wait_for_an_image(self):
+        studio, free = self.studio(), []
+        def cleaning(encoded):
+            thread = threading.Thread(target=lambda: free.append(studio.lock.acquire(timeout=1)) or (free[-1] and studio.lock.release()))
+            thread.start()
+            thread.join()
+            return real(encoded)
+        real, image = engine.clean_image, io.BytesIO()
+        Image.new("RGB", (40, 40)).save(image, "PNG")
+        with mock.patch.object(engine, "clean_image", cleaning):
+            for name in ("logo", "background", "green-image"):
+                studio.command(name, {"image": base64.b64encode(image.getvalue()).decode()})
+        self.assertEqual(free, [True] * 3)
+        with self.assertRaises(store.Refused):
+            studio.command("green-image", {"image": None})
 
     def test_what_is_refused(self):
         studio = self.studio()
@@ -1805,7 +2017,8 @@ class BackupTest(unittest.TestCase):
                 studio.restore(backup.pack(studio.store, state, "a-good-password"), "a-good-password")
         for change in (lambda state: state["channels"][0].update(id="p1/../x"), lambda state: state["channels"][0]["library"].append({"id": "../users.json"}),
                        lambda state: state["video"].update(encoder="copy"), lambda state: state.update(channels=[]) or state.update(scenes=[{"id": "c1"}]),
-                       lambda state: state["channels"][0]["overlays"].update(lower=None)):
+                       lambda state: state["channels"][0]["overlays"].update(lower=None),
+                       lambda state: state["alerts"].update(language="xx"), lambda state: state["alerts"].update(seconds=1)):
             state = copy.deepcopy(before)
             change(state)
             refused("not_a_backup", backup.pack(studio.store, state, "a-good-password"))
@@ -1976,6 +2189,187 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(found(5, 0), [])                           # the clock was set back
         self.assertEqual(found(24 * 60 * 7 - 1, 24 * 60 * 7), ["show", "live"])
 
+    def test_everything_happens_once_when_the_clock_changes(self):
+        self.addCleanup(time.tzset)
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Jerusalem"}):
+            time.tzset()
+            def runs(year, month, day, clock, **more):
+                """The local times at which a daily action runs, on this day."""
+                item = {"on": True, "days": list(range(7)), "date": "", "target": "", "action": "record", "time": clock, **more}
+                start = int(time.mktime((year, month, day, 0, 0, 0, 0, 0, -1)) // 60)
+                end = int(time.mktime((year, month, day + 1, 0, 0, 0, 0, 0, -1)) // 60)
+                return [time.strftime("%H:%M %z", time.localtime(minute * 60)) for minute in range(start, end) if schedule.due([item], minute - 1, minute)]
+            self.assertEqual(runs(2027, 3, 26, "02:30"), ["03:00 +0300"])       # this time does not exist that night
+            self.assertEqual(runs(2027, 3, 26, "02:30", days=[], date="2027-03-26"), ["03:00 +0300"])
+            self.assertEqual(runs(2027, 3, 26, "03:00"), ["03:00 +0300"])
+            self.assertEqual(runs(2027, 3, 26, "01:59"), ["01:59 +0200"])
+            self.assertEqual(runs(2027, 10, 31, "01:30"), ["01:30 +0300"])      # this one comes twice
+            self.assertEqual(runs(2027, 10, 31, "02:00"), ["02:00 +0200"])
+            self.assertEqual(runs(2027, 10, 30, "01:30"), ["01:30 +0300"])
+
+    def test_a_failed_write_does_not_end_the_watching(self):
+        with tempfile.TemporaryDirectory() as folder:
+            studio = Studio(folder)
+            studio.start()
+            try:
+                daily = {"on": True, "days": list(range(7)), "date": "", "time": "12:00", "target": ""}
+                studio.command("schedule-save", {**daily, "action": "record"})
+                studio.command("schedule-save", {**daily, "action": "record-stop"})
+                done, both = [], threading.Event()
+                def full(name, *_, **__):
+                    done.append(name)
+                    if len(done) == 2:
+                        both.set()
+                    raise OSError(28, "No space left on device")
+                items = studio.state["channels"][0]["schedule"]
+                with mock.patch.object(studio, "command", full), mock.patch.object(schedule, "due", side_effect=[items] + [[]] * 100), \
+                        self.assertLogs("studio", "ERROR"):
+                    self.assertTrue(both.wait(30))      # the second one had its turn too
+                with mock.patch.object(studio.activity, "settle", side_effect=OSError(5, "Input/output error")) as settle:
+                    end = time.monotonic() + 15
+                    while settle.call_count < 2 and time.monotonic() < end:
+                        time.sleep(0.1)
+                self.assertGreaterEqual(settle.call_count, 2)
+            finally:
+                studio.close()
+
+    def test_a_full_disk_does_not_stop_the_others_of_this_minute(self):
+        with tempfile.TemporaryDirectory() as folder:
+            studio, minute = Studio(folder), int(time.time() // 60)
+            local = time.localtime(minute * 60)
+            once = {"on": True, "days": [], "date": time.strftime("%Y-%m-%d", local), "time": time.strftime("%H:%M", local), "action": "record", "target": ""}
+            items = studio.state["channels"][0]["schedule"] = [{**once, "id": "t1"}, {**once, "id": "t2"}]
+            studio.minute, done = minute - 1, []
+            with mock.patch.object(studio, "command", lambda name, *_, **__: done.append(name)), \
+                    mock.patch.object(studio.store, "save", side_effect=OSError(28, "No space left on device")), self.assertLogs("studio", "ERROR"):
+                studio._keep_schedule(minute)
+            self.assertEqual((done, [item["on"] for item in items]), (["record", "record"], [False, False]))
+
+    @staticmethod
+    def once(minute, action, target=""):
+        local = time.localtime(minute * 60)
+        return {"on": True, "days": [], "date": time.strftime("%Y-%m-%d", local), "time": time.strftime("%H:%M", local), "action": action, "target": target}
+
+    def switched_off(self, folder, minutes, *items, **channel):
+        """A studio with a destination on air and these items, as it is found when it was off for so many minutes."""
+        studio, now = Studio(folder), int(time.time() // 60)
+        studio.command("destination-save", {"name": "Local", "platform": "custom", "server": "rtmp://127.0.0.1:9/x", "key": "abcd1234"})
+        studio.command("alerts", {"on": True, "computer": False})
+        for item in items:
+            studio.command("schedule-save", item)
+        studio.state["channels"][0]["destinations"][0]["on"] = True
+        studio.state["channels"][0].update(channel)
+        studio.store.save()
+        (Path(folder) / "schedule-minute").write_text(str(now - minutes))       # the last thing that a running studio writes
+        os.utime(studio.store.path, ((now - minutes) * 60,) * 2)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def started(folder):
+        studio = Studio(folder)
+        studio.start()
+        try:
+            yield studio, studio.channels["program"]
+        finally:
+            studio.close()
+
+    def test_an_end_that_fell_while_the_studio_was_off(self):
+        """Nothing may be on air after the time that was set for its end."""
+        with tempfile.TemporaryDirectory() as folder:
+            now = int(time.time() // 60)
+            start = self.once(now - 7, "record")
+            self.switched_off(folder, 60, self.once(now - 9, "live-stop"), start, self.once(now - 90, "record"), self.once(now + 60, "record"))
+            went = []
+            with mock.patch.object(channel.Channel, "start_destination", lambda *_: went.append(1)), self.started(folder) as (studio, program):
+                self.assertEqual((went, program.state["destinations"][0]["on"]), ([], False))
+                self.assertFalse(json.loads((Path(folder) / "state.json").read_text())["channels"][0]["destinations"][0]["on"])
+                self.assertEqual(studio.activity.read(user="(schedule)")[0][0]["action"], "destination-stop")
+                # The start is told about and does not happen. What was due before the studio went off, or is still to come, stays.
+                self.assertIsNone(program.recorder)
+                self.assertEqual([event["name"] for event in studio.events if event["code"] == "schedule_failed"], [start["time"]])
+                self.assertIn(start["time"], studio.alerts.waiting[0][1]["message"])
+                self.assertEqual([item["on"] for item in sorted(program.state["schedule"], key=lambda item: (item["date"], item["time"]))], [True, False, False, True])
+            with self.started(folder) as (studio, program):
+                self.assertNotIn("schedule_failed", [event["code"] for event in studio.events])
+
+    def test_a_recording_goes_on_after_a_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.started(folder) as (studio, program):
+                studio.command("record", {"on": True})
+            with self.started(folder) as (studio, program):         # the same as after a power cut: nobody stopped it
+                self.assertTrue(program.recorder)
+                self.assertTrue(program.snapshot()["recording"]["on"])
+                studio.command("record", {"on": False})
+            with self.started(folder) as (studio, program):
+                self.assertIsNone(program.recorder)
+                studio.command("record", {"on": True})
+                studio.command("alerts", {"on": True, "computer": False})
+            with mock.patch.object(Studio, "_free_bytes", return_value=10 ** 9), self.started(folder) as (studio, program):
+                self.assertIsNone(program.recorder)
+                self.assertEqual(studio.events[-1]["code"], "disk_full")
+                self.assertEqual(len(studio.alerts.waiting), 1)
+            with self.started(folder) as (studio, program):         # that it stopped was told, so it does not start again by surprise
+                self.assertIsNone(program.recorder)
+
+    def test_a_recording_does_not_go_on_after_its_end(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.switched_off(folder, 60, self.once(int(time.time() // 60) - 9, "record-stop"), recording=True)
+            with self.started(folder) as (studio, program):
+                self.assertIsNone(program.recorder)
+                self.assertFalse(program.state["recording"])
+                self.assertEqual(studio.activity.read(user="(schedule)")[0][0]["action"], "record-stop")
+
+    def test_what_was_live_comes_back_when_no_end_was_missed(self):
+        now = int(time.time() // 60)
+        def comes_back(minutes, prepare=lambda folder: None):
+            with tempfile.TemporaryDirectory() as folder:
+                self.switched_off(folder, minutes, self.once(now - 9, "live-stop"))
+                prepare(Path(folder))
+                with self.started(folder) as (_, program):
+                    return program.state["destinations"][0]["on"]
+        self.assertFalse(comes_back(60))
+        self.assertTrue(comes_back(5))                      # the end was kept, and then somebody went live again
+        self.assertTrue(comes_back(-180))                   # the clock was wrong when the studio went off
+        self.assertTrue(comes_back(60, lambda folder: (folder / "schedule-minute").unlink()))               # the first start of this version
+        self.assertTrue(comes_back(60, lambda folder: os.utime(folder / "state.json", (now * 60,) * 2)))    # a version without the file ran since
+
+    def test_what_was_missed_counts_once(self):
+        monday = int(time.mktime((2026, 2, 2, 20, 0, 0, 0, 0, -1)) // 60)
+        item = {"on": True, "date": "", "target": "", "time": "20:00"}
+        daily, weekly, off = {**item, "days": list(range(7)), "action": "record"}, {**item, "days": [1], "action": "live-stop"}, {**item, "days": [1], "action": "live-stop", "on": False}
+        found = lambda before, now: schedule.missed([daily, weekly, off], monday + before, monday + now)
+        self.assertEqual(found(-1, 0), [weekly])            # a start in this very minute is still on time
+        self.assertEqual(found(-1, 1), [daily, weekly])
+        self.assertEqual(found(0, 60), [])
+        self.assertEqual(found(0, 3 * 24 * 60), [daily])
+        self.assertEqual(found(-9 * 24 * 60, 1), [daily, weekly])
+        self.assertEqual(schedule.missed([self.once(monday, "live-stop")], monday - 60, monday + 25 * 24 * 60)[0]["action"], "live-stop")
+
+    def test_a_clock_that_is_set_back_does_not_stop_the_schedule(self):
+        with tempfile.TemporaryDirectory() as folder:
+            studio, now, done = Studio(folder), int(time.time() // 60), []
+            studio.state["channels"][0]["schedule"] = [{**self.once(now + 3, "record"), "id": "t1", "date": "", "days": list(range(7))}]
+            with mock.patch.object(studio, "command", lambda name, *_, **__: done.append(name)):
+                for ahead, minutes, times in ((180, range(now, now + 10), 1), (0, (now + 3, now + 2, now + 2, now + 3, now + 4), 1)):      # a small step does not repeat it
+                    done.clear()
+                    studio.minute = now + ahead
+                    for minute in minutes:
+                        studio._keep_schedule(minute)
+                    self.assertEqual(done, ["record"] * times)
+
+    def test_every_destination_ends_even_when_one_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            studio, minute = Studio(folder), int(time.time() // 60)
+            for number in "12":
+                studio.command("destination-save", {"name": number, "platform": "custom", "server": "rtmp://127.0.0.1:9/x", "key": f"abcd{number}"})
+            program = studio.state["channels"][0]
+            for destination in program["destinations"]:
+                destination["on"] = True
+            program["schedule"], studio.minute = [{**self.once(minute, "live-stop"), "id": "t1"}], minute - 1
+            with mock.patch.object(studio.store, "save", side_effect=OSError(28, "No space left on device")), self.assertLogs("studio", "ERROR"):
+                studio._keep_schedule(minute)
+            self.assertEqual([item["on"] for item in program["destinations"]], [False, False])
+
 
 class DiscoverTest(unittest.TestCase):
     def test_cameras_answer_in_their_own_ways(self):
@@ -2050,13 +2444,38 @@ class UpdaterTest(unittest.TestCase):
                             "UNITS": self.root / "units", "COMMAND": self.root / "command", "NETWORK_COMMAND": self.root / "command2", "REPAIR_COMMAND": self.root / "command3", "OWNER": f"{os.getuid()}:{os.getgid()}", "ISSUE": self.root / "issue" / "x.issue",
                             "START_SECONDS": 0, "STEADY_SECONDS": 0, "install_packages": lambda source: None,
                             "systemctl": lambda *words: self.calls.append(words), "as_studio": lambda *words: updater.run(*words),
-                            "fetch": lambda name, limit: self.release[name],
+                            "fetch": self.fetched,
                             "health": lambda: updater.installed() if self.healthy else None}.items():
             patch = mock.patch.object(updater, name, value)
             patch.start()
             self.addCleanup(patch.stop)
         (self.root / "data" / "state.json").write_text("old settings")
+        self.trust("geeknet", "spare")
+        self.key("stranger")
+        patch = mock.patch.object(updater, "SIGNERS", self.root / "signers")
+        patch.start()
+        self.addCleanup(patch.stop)
         updater.place(self.version("1.0.0"))
+
+    def key(self, name):
+        """A key that is made for this test only."""
+        path = self.root / f"{name}.key"
+        if not path.exists():
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(path)], check=True)
+        return path
+
+    def trust(self, *names):
+        (self.root / "signers").write_text("# a remark\n" + "".join(
+            f'geeknet namespaces="{updater.PURPOSE}" {self.key(name).with_suffix(".key.pub").read_text()}' for name in names))
+
+    def sign(self, data, name="geeknet", purpose=updater.PURPOSE):
+        return subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", str(self.key(name)), "-n", purpose],
+                              input=data, capture_output=True, check=True).stdout
+
+    def fetched(self, name, _limit):
+        if name not in self.release:
+            raise urllib.error.HTTPError(name, 404, "Not Found", {}, None)
+        return self.release[name]
 
     def version(self, number):
         folder = self.root / number / "geeknet-studio"
@@ -2073,6 +2492,7 @@ class UpdaterTest(unittest.TestCase):
         data = (self.root / "package").read_bytes()
         self.release = {updater.PACKAGE: data, "latest.json": json.dumps(
             {"version": number, "sha256": hashlib.sha256(data).hexdigest(), **latest}).encode()}
+        self.release["latest.json.sig"] = self.sign(self.release["latest.json"])
         (self.root / "data" / "updates" / "install").touch()
 
     def result(self):
@@ -2109,6 +2529,174 @@ class UpdaterTest(unittest.TestCase):
                 updater.update()
             self.assertEqual((updater.installed(), self.calls.count(("stop", updater.SERVICE))), ("1.0.0", 0))
             self.assertFalse((self.root / "data" / "updates" / "install").exists())     # or it would start again at once
+
+    def refuses(self, refused=True):
+        updater.STATUS.unlink(missing_ok=True)
+        (self.root / "data" / "updates" / "install").touch()
+        with self.assertRaises(updater.NotSigned if refused else Exception):
+            updater.update()
+        self.assertEqual((updater.installed(), self.calls), ("1.0.0", [("daemon-reload",)]))     # the studio never stopped
+        self.assertEqual([item.name for item in (self.root / "home" / "versions").iterdir()], ["1.0.0"])
+        self.assertFalse((self.root / "data" / "updates" / "install").exists())
+        self.assertEqual(updater.STATUS.exists(), refused)
+
+    def test_only_what_geeknet_signed_is_installed(self):
+        self.offer("1.1.0")
+        good = dict(self.release)
+        self.offer("1.2.0")
+        other = dict(self.release)
+        latest, package, signature = "latest.json", updater.PACKAGE, "latest.json.sig"
+        for name, release in {
+                "no signature": {latest: good[latest], package: good[package]},
+                "an empty signature": {**good, signature: b""},
+                "not a signature": {**good, signature: b"-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n"},
+                "everything replaced, and signed by a stranger": {**other, signature: self.sign(other[latest], "stranger")},
+                "the signature of another version": {**other, signature: good[signature]},
+                "one more character": {**good, latest: good[latest] + b" "},
+                "another version number": {**good, latest: good[latest].replace(b"1.1.0", b"9.1.0")},
+                "signed by GeekNet for something else": {**good, signature: self.sign(good[latest], purpose="file")}}.items():
+            with self.subTest(name):
+                self.release = release
+                self.refuses()
+        with self.subTest("another package"):
+            self.release = {**good, package: other[package]}
+            self.refuses(refused=False)
+        with self.subTest("no keys here"):
+            self.release = good
+            (self.root / "signers").write_text("# none\n")
+            self.refuses()
+        self.trust("geeknet", "spare")
+        updater.update()
+        self.assertEqual((updater.installed(), "refused" in self.result()), ("1.1.0", False))
+
+    def test_a_lower_version_is_refused_though_it_is_signed(self):
+        for number in ("0.9.0", "1.0.0"):
+            self.offer(number)
+            with self.assertRaisesRegex(updater.Failed, "not newer"):
+                updater.update()
+            self.assertEqual(updater.installed(), "1.0.0")
+
+    def test_no_connection_is_not_a_missing_signature(self):
+        self.offer("1.1.0")
+        for error in (urllib.error.HTTPError("x", 503, "Busy", {}, None), urllib.error.URLError("no route")):
+            def fetch(name, limit, error=error):
+                if name.endswith(".sig"):
+                    raise error
+                return self.fetched(name, limit)
+            with mock.patch.object(updater, "fetch", fetch):
+                self.refuses(refused=False)
+
+    def test_a_refusal_keeps_what_is_known_about_the_version_before(self):
+        self.offer("1.1.0")
+        self.healthy = False
+        with self.assertRaises(updater.Failed):
+            updater.update()
+        self.offer("1.2.0")
+        del self.release["latest.json.sig"]
+        with self.assertRaises(updater.NotSigned):
+            updater.update()
+        self.assertEqual((self.result()["result"], self.result()["version"]), ("failed", "1.1.0"))
+        self.assertGreater(self.result()["refused"], time.time() - 60)
+
+    def test_a_key_is_replaced(self):
+        """The first key is lost: the spare signs the version that brings a new one."""
+        self.offer("1.1.0")
+        self.release["latest.json.sig"] = self.sign(self.release["latest.json"], "spare")
+        updater.update()
+        self.trust("new", "spare")          # what version 1.1.0 brought
+        self.offer("1.2.0")
+        with self.assertRaises(updater.NotSigned):
+            updater.update()
+        for number, name in (("1.2.0", "new"), ("1.3.0", "spare")):
+            self.offer(number)
+            self.release["latest.json.sig"] = self.sign(self.release["latest.json"], name)
+            updater.update()
+            self.assertEqual(updater.installed(), number)
+
+    def test_the_files_of_a_release(self):
+        """The same on every computer, never without keys, and checked before the studios get them."""
+        here, copies = Path(updater.__file__).parent.parent, []
+        signers = (self.root / "signers").read_text()
+        for name in ("one", "two"):
+            copy_ = self.root / name / "geeknet-studio"
+            copy_.mkdir(parents=True)
+            for item in ("README.md", "install.sh", "release.sh"):
+                shutil.copyfile(here / item, copy_ / item)
+            shutil.copytree(here / "system", copy_ / "system", ignore=shutil.ignore_patterns("__pycache__"))
+            (copy_ / "studio").mkdir()
+            (copy_ / "tests").mkdir()
+            (copy_ / "studio" / "__init__.py").write_text('VERSION = "1.1.0"\n')
+            (copy_ / "system" / "signers").write_text("# none yet\n")
+            made = lambda: subprocess.run(["sh", str(copy_ / "release.sh"), str(self.root / name / "out")], capture_output=True, text=True, check=False)
+            self.assertIn("no key", made().stderr)
+            by_hand = subprocess.run(["sh", str(copy_ / "release.sh"), str(self.root / name / "by-hand"), "by-hand"], capture_output=True, text=True, check=False)
+            self.assertEqual((by_hand.returncode, by_hand.stdout), (0, "1.1.0\n"), by_hand.stderr)
+            (copy_ / "system" / "signers").write_text(signers)
+            (copy_ / "install.sh").chmod(0o600 if name == "one" else 0o664)
+            result = made()
+            self.assertEqual((result.returncode, result.stdout), (0, "1.1.0\n"), result.stderr)
+            copies.append((self.root / name / "out" / updater.PACKAGE).read_bytes())
+            self.assertIn(re.sub(r"(....)(?=.)", r"\1-", hashlib.sha256(copies[-1]).hexdigest()[:20]), result.stderr)
+            time.sleep(1.1)
+        self.assertEqual(*copies)
+        release, now = self.root / "one" / "out", self.root / "now.tar.gz"
+        with tarfile.open(now, "w:gz") as archive:
+            older = self.version("1.0.5")
+            (older / "system" / "signers").write_text(signers)
+            archive.add(older, "geeknet-studio")
+        check = lambda: subprocess.run([sys.executable, "-I", "-B", updater.__file__, "check", str(release), str(now)], capture_output=True, text=True, check=False)
+        data = (release / "latest.json").read_bytes()
+        for name, words in (("stranger", "not signed by GeekNet"), ("geeknet", "")):
+            (release / "latest.json.sig").write_bytes(self.sign(data, name))
+            result = check()
+            self.assertEqual((result.returncode == 0, words in result.stderr), (not words, True), result.stderr)
+        self.assertEqual(result.stdout, "studios with 1.0.5 would install 1.1.0\n")
+
+    def full_disk(self, **programs):
+        """Programs that do what the real ones do on a full disk. Each value is the case in which they fail."""
+        folder = self.root / "bin"
+        folder.mkdir()
+        for name, when in programs.items():
+            (folder / name).write_text(f"""#!/bin/sh
+for last; do :; done
+case "$*" in {when}) [ -d "$last" ] && last="$last/state.json"; [ {name} = cp ] && printf 'old se' > "$last"; echo "{name}: No space left on device" >&2; exit 1;; esac
+exec {shutil.which(name)} "$@"
+""")
+            (folder / name).chmod(0o755)
+        patch = mock.patch.dict(os.environ, {"PATH": f"{folder}:{os.environ['PATH']}"})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def settings(self):
+        return {path.name: path.read_text() for path in (self.root / "data").glob("*.json")}
+
+    def test_settings_that_cannot_be_copied_are_left_alone(self):
+        self.offer("1.1.0")
+        self.healthy = False
+        (self.root / "data" / "users.json").write_text("users")         # copied after the one that fails
+        (self.root / "data" / "before-update").mkdir()
+        (self.root / "data" / "before-update" / "state.json").write_text("from an earlier update")
+        self.full_disk(cp="*state.json*")
+        with self.assertRaises(updater.Failed):
+            updater.update()
+        self.assertEqual(self.settings(), {"state.json": "old settings", "users.json": "users"})
+        self.assertEqual((updater.installed(), self.calls[-1]), ("1.0.0", ("start", updater.SERVICE)))
+
+    def test_the_studio_starts_again_when_its_settings_cannot_be_returned(self):
+        self.offer("1.1.0")
+        self.healthy = False
+        self.full_disk(cp="*before-update/state.json*", mv="*.back*")
+        with self.assertRaises(updater.Failed):
+            updater.update()
+        self.assertEqual(self.settings(), {"state.json": "old settings"})
+        self.assertEqual((updater.installed(), self.calls[-1]), ("1.0.0", ("start", updater.SERVICE)))
+
+    def test_without_room_nothing_is_stopped(self):
+        self.offer("1.1.0")
+        with mock.patch.object(shutil, "disk_usage", return_value=shutil._ntuple_diskusage(10 ** 9, 10 ** 9, 10 ** 7)), self.assertRaises(updater.Failed):
+            updater.update()
+        self.assertEqual((updater.installed(), self.calls.count(("stop", updater.SERVICE))), ("1.0.0", 0))
+        self.assertFalse(updater.STATUS.exists())       # the version is not at fault, and is offered again
 
 
 if __name__ == "__main__":

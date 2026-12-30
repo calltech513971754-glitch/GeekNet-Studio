@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import VERSION, captions, delay, schedule, store
+from . import VERSION, alerts, captions, delay, guests, schedule, store
 from .store import Refused, choice, number
 
 MARK = b"GeekNet Studio backup 1\n"
@@ -103,6 +103,8 @@ def _check(state):
     choice(state["video"]["encoder"], ("libx264", "h264_nvenc"))
     number(state["video"]["bitrate"], 0, 50000, "bad_request")
     require(re.fullmatch(r"[a-z0-9-]{0,60}", state["alerts"]["topic"]))
+    choice(state["alerts"]["language"], alerts.WORDS)
+    choice(state["alerts"]["seconds"], alerts.DELAYS)
     sources = ids(state["sources"], "s")
     for source in state["sources"]:
         store.text(source["name"], 80, "bad_name")
@@ -126,6 +128,7 @@ def _check(state):
         require(_same_kind(channel, store.CHANNEL_DEFAULTS))
         choice(channel["delay"]["seconds"], delay.CHOICES)
         channel["captions"] = {"on": False, "language": choice(channel["captions"]["language"], captions.LANGUAGES)}
+        channel["recording"] = False
         choice(channel["transition"]["kind"], ("mix", "wipe"))
         number(channel["transition"]["duration"], 0.2, 5, "bad_request")
         number(channel["rotation"]["seconds"], 3, 3600, "bad_request")

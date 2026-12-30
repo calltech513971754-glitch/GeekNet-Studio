@@ -67,9 +67,12 @@ class Studio:
         self.system = System()
         self.started = time.time()
         self.finding = threading.Lock()
+        self.coming, self.coming_lock = 0, threading.Lock()     # bytes of uploads that are still on their way
         self.clip = {"making": False, "name": None, "channel": None}
         self.minute = int(time.time() // 60) - 1        # the last one whose schedule was carried out
+        self.minute_file = self.store.folder / "schedule-minute"        # the same, for the next start
         self.asked = set()                  # guests who wait, and were announced
+        self.known = {}                     # the state of each source and destination when last looked at
         self.outages = {}                   # source -> when it was lost, in the last day
         self.pace = (time.monotonic(), 0)   # when the measuring began, and rounds of the program loop since
         self.fps = None
@@ -81,6 +84,7 @@ class Studio:
     def start(self):
         self.activity.add("", "studio-start")
         self._start_media()
+        self._keep_missed_schedule(int(time.time() // 60))      # before anything goes live again
         for thread in self.threads:
             thread.start()
         with self.lock:
@@ -270,7 +274,7 @@ class Studio:
     def _care_loop(self):
         """Watches the disk and reports changes of state as events."""
         self.nvenc = media.encoder_works("h264_nvenc")
-        known, cleaned = {}, 0.0
+        cleaned = 0.0
         while not self.closing.wait(1):
             if time.monotonic() - cleaned > 60:
                 cleaned = time.monotonic()
@@ -278,57 +282,132 @@ class Studio:
                     self._clean_recordings(time.time())
                 except OSError as error:
                     log.error("old recordings cannot be deleted: %s", error)
-            self.activity.settle()
-            self._keep_schedule(int(time.time() // 60))
-            with self.lock:
-                status = {("source", key): (worker.status(), None) for key, worker in self.workers.items()}
-                names = {item["id"]: item["name"] for item in self.state["sources"]}
-                for channel in self.channels.values():
-                    names |= {item["id"]: item["name"] for item in channel.state["destinations"]}
-                    status |= {("destination", key): (item.status(), channel)
-                               for key, item in channel.destinations.items()}
-                for (kind, key), (value, channel) in status.items():
-                    if value != known.get((kind, key)) and value not in ("connecting", "waiting"):
-                        self.event(f"{kind}_{value}", names.get(key, ""), channel)
-                        if (kind, value) == ("source", "offline") and known.get((kind, key)) == "online":
-                            recent = [moment for moment in self.outages.get(key, []) if moment > time.time() - 86400]
-                            self.outages[key] = [*recent, time.time()][-500:]
-                known = {key: value for key, (value, _) in status.items()}
-                self.alerts.watch({
-                    ("camera" if kind == "source" else "stream", key): (
-                        value in ("online", "live"), names.get(key, "") + (f" ({self.said(channel)})" if self.said(channel) else ""))
-                    for (kind, key), (value, channel) in status.items()})
-                asking = {(key, guest): name for key, worker in self.workers.items() if isinstance(worker, guests.Guest)
-                          for guest, name in list(worker.waiting.items())}
-                for key in asking.keys() - self.asked:
-                    self.event("guest_waiting", f"{asking[key]} ({names.get(key[0], '')})")
-                self.asked = set(asking)
-                full = self.disk_is_full()
-                for channel in self.channels.values():
-                    if channel.recorder and full:
-                        channel.stop_recording()
-                        self.event("disk_full", channel=channel)
-                        self.alerts.add("disk_full")
-                    if channel.too_slow():
-                        self.event("too_slow", channel=channel)
-                        log.warning("the computer is too slow for these video settings")
+            try:
+                self.activity.settle()
+                self._keep_schedule(int(time.time() // 60))
+                self._look_around()
+            except Exception:       # the thread that warns must not be the one that stops
+                log.exception("watching the studio failed")
+
+    def _look_around(self):
+        """Tells about what changed since the last time."""
+        with self.lock:
+            status = {("source", key): (worker.status(), None) for key, worker in self.workers.items()}
+            names = {item["id"]: item["name"] for item in self.state["sources"]}
+            for channel in self.channels.values():
+                names |= {item["id"]: item["name"] for item in channel.state["destinations"]}
+                status |= {("destination", key): (item.status(), channel)
+                           for key, item in channel.destinations.items()}
+            for (kind, key), (value, channel) in status.items():
+                if value != self.known.get((kind, key)) and value not in ("connecting", "waiting"):
+                    self.event(f"{kind}_{value}", names.get(key, ""), channel)
+                    if (kind, value) == ("source", "offline") and self.known.get((kind, key)) == "online":
+                        recent = [moment for moment in self.outages.get(key, []) if moment > time.time() - 86400]
+                        self.outages[key] = [*recent, time.time()][-500:]
+            self.known = {key: value for key, (value, _) in status.items()}
+            self.alerts.watch({
+                ("camera" if kind == "source" else "stream", key): (
+                    value in ("online", "live"), names.get(key, "") + (f" ({self.said(channel)})" if self.said(channel) else ""))
+                for (kind, key), (value, channel) in status.items()})
+            asking = {(key, guest): name for key, worker in self.workers.items() if isinstance(worker, guests.Guest)
+                      for guest, name in list(worker.waiting.items())}
+            for key in asking.keys() - self.asked:
+                self.event("guest_waiting", f"{asking[key]} ({names.get(key[0], '')})")
+            self.asked = set(asking)
+            full = self.disk_is_full()
+            for channel in self.channels.values():
+                if channel.recorder and full:
+                    channel.stop_recording()
+                    self.recording_stopped(channel)
+                if channel.too_slow():
+                    self.event("too_slow", channel=channel)
+                    log.warning("the computer is too slow for these video settings")
+
+    def recording_stopped(self, channel):
+        """The disk is full. Told about, and not tried again at the next start."""
+        channel.state["recording"] = False
+        self.event("disk_full", channel=channel)
+        self.alerts.add("disk_full")
+        try:
+            self.store.save()
+        except OSError as error:
+            log.error("the settings could not be saved: %s", error)
 
     def _keep_schedule(self, now):
+        if now < self.minute - schedule.LATE_MINUTES:       # the clock was ahead, and was corrected; a small step back just waits
+            self.minute = now - 1
         before, self.minute = self.minute, max(self.minute, now)
         with self.lock:
             due = [(channel, item) for channel in self.channels.values() for item in schedule.due(channel.state["schedule"], before, now)]
         for channel, item in due:
+            if not self._carry_out(channel, item):
+                self._schedule_failed([(channel, item)])
+            self._happened(item)
+        if self.minute != before:
+            self._write_minute()
+
+    def _keep_missed_schedule(self, now):
+        """At a start: what was due while the studio was off. An end still happens, or a broadcast would
+        come back after the time that was set for its end. A start does not, because nobody expects a
+        camera to go on air at another time. It is told about instead."""
+        before, failed = self._last_minute(now), []
+        for channel, item in [(channel, item) for channel in self.channels.values() for item in schedule.missed(channel.state["schedule"], before, now)]:
+            if item["action"] not in schedule.ENDS or not self._carry_out(channel, item):
+                failed.append((channel, item))
+            self._happened(item)
+        self._schedule_failed(failed)
+        self.minute = max(before, now - 1)
+        self._write_minute()
+
+    def _last_minute(self, now):
+        """The minute until which an earlier run kept the schedule. When that is not known, nothing was missed."""
+        try:
+            kept = int(self.minute_file.read_text(encoding="ascii"))
+            # Newer settings are from a version that did not write the minute, and that kept the schedule too.
+            changed = int(self.store.path.stat().st_mtime // 60) - 1
+        except (OSError, ValueError):
+            return now - 1
+        if kept > now + schedule.LATE_MINUTES:      # the clock was wrong then, or is now
+            return now - 1
+        return max(kept, min(changed, now - 1))
+
+    def _write_minute(self):
+        try:
+            store.write_private_bytes(self.minute_file, str(self.minute).encode())
+        except OSError as error:
+            log.warning("the minute of the schedule could not be written: %s", error)
+
+    def _carry_out(self, channel, item):
+        """Whether all of it was done."""
+        done = True
+        for name, request in self._scheduled(channel, item):
             try:
-                for name, request in self._scheduled(channel, item):
-                    self.command(name, {**request, "channel": channel.id}, user=SCHEDULE)
-            except Refused as error:
-                log.warning("the schedule could not be kept: %s", error.code)
-                self.event("schedule_failed", item["time"], channel)
-                self.alerts.add("schedule_failed", [(item["time"] + (f" ({self.said(channel)})" if self.said(channel) else ""), time.time())])
-            if item["date"]:        # it happens once
+                self.command(name, {**request, "channel": channel.id}, user=SCHEDULE)
+            except Exception as error:      # the others of this minute still have their turn
+                done = False
+                if isinstance(error, Refused):
+                    log.warning("the schedule could not be kept: %s", error.code)
+                else:
+                    log.exception("the schedule could not be kept")
+                if item["action"] not in schedule.ENDS:     # but every destination has to end
+                    break
+        return done
+
+    def _schedule_failed(self, items):
+        for channel, item in items:
+            self.event("schedule_failed", item["time"], channel)
+        if items:
+            self.alerts.add("schedule_failed", [(item["time"] + (f" ({self.said(channel)})" if self.said(channel) else ""), time.time()) for channel, item in items])
+
+    def _happened(self, item):
+        """What is set for one day happens once."""
+        if item["date"]:
+            try:
                 with self.lock:
                     item["on"] = False
                     self.store.save()
+            except OSError as error:        # the others of this minute still have their turn
+                log.error("the schedule could not be saved: %s", error)
 
     def _scheduled(self, channel, item):
         """The commands that a person would have used."""
@@ -445,47 +524,60 @@ class Studio:
         """Every setting is replaced, except users. Files that are already here stay."""
         state, images = backup.unpack(data, password)
         images = {name: clean_image(base64.b64encode(image)) for name, image in images.items()}
-        with self.lock:
-            if any(channel.busy() for channel in self.channels.values()):
-                raise Refused("stop_first")
-            self._require_memory(store.video_settings(state), [channel["delay"]["seconds"] for channel in state["channels"]])
-            here = {item["id"]: (item, channel["id"]) for channel in self.state["channels"] for item in channel["library"]}
-            for channel in state["channels"]:
-                channel["library"] = [item for item in channel["library"] if item["id"] in here and here[item["id"]][0]["bytes"] == item["bytes"]]
-                for item in channel["library"]:
-                    del here[item["id"]]
-            for item, owner in here.values():
-                next((channel for channel in state["channels"] if channel["id"] == owner), state["channels"][0])["library"].append(item)
-            for channel in state["channels"]:
-                if channel["player"]["file"] not in [item["id"] for item in channel["library"]]:
-                    channel["player"].update(on=False, file=None)
-            state["next_number"] = max(state["next_number"], self.state["next_number"], *(int(number) for number in re.findall(r'"id": "[a-z](\d+)"', json.dumps(state))), 0) + 1
-            if state["video"]["encoder"] == "h264_nvenc" and not self.nvenc:
-                state["video"]["encoder"] = "libx264"
-            self.captions.stop(self.captions.owner)
-            self._stop_media()
-            for channel in self.channels.values():
-                channel.stop_media()
-            for path in self.store.images.iterdir():
-                path.unlink()
-            for name, image in images.items():
-                store.write_private_bytes(self.store.images / name, image)
-            before = dict(self.state["alerts"])
+        coming = self.store.write_images(images)        # before anything stops
+        try:
+            with self.lock:
+                self._replace_settings(state, images, coming)
+                self.activity.add(user, "restore", "", (), address)
+        finally:
+            shutil.rmtree(coming, ignore_errors=True)
+        with self.changed:
+            self.changed.notify_all()
+
+    def _replace_settings(self, state, images, folder):
+        if any(channel.busy() for channel in self.channels.values()):
+            raise Refused("stop_first")
+        self._require_memory(store.video_settings(state), [channel["delay"]["seconds"] for channel in state["channels"]])
+        here = {item["id"]: (item, channel["id"]) for channel in self.state["channels"] for item in channel["library"]}
+        for channel in state["channels"]:
+            channel["library"] = [item for item in channel["library"] if item["id"] in here and here[item["id"]][0]["bytes"] == item["bytes"]]
+            for item in channel["library"]:
+                del here[item["id"]]
+        for item, owner in here.values():
+            next((channel for channel in state["channels"] if channel["id"] == owner), state["channels"][0])["library"].append(item)
+        for channel in state["channels"]:
+            if channel["player"]["file"] not in [item["id"] for item in channel["library"]]:
+                channel["player"].update(on=False, file=None)
+            for kind in ("logo", "background", "green"):
+                if f"{kind}-{channel['id']}.png" not in images:
+                    channel[kind]["version"] = 0
+                    channel[kind].update({"on": False} if kind == "logo" else {})
+        state["next_number"] = max(state["next_number"], self.state["next_number"], *(int(number) for number in re.findall(r'"id": "[a-z](\d+)"', json.dumps(state))), 0) + 1
+        if state["video"]["encoder"] == "h264_nvenc" and not self.nvenc:
+            state["video"]["encoder"] = "libx264"
+        before = copy.deepcopy(self.state)
+        self.captions.stop(self.captions.owner)
+        self._stop_media()
+        for channel in self.channels.values():
+            channel.stop_media()
+        try:
             self.state.clear()
             self.state.update(state)
-            for channel in self.state["channels"]:
-                for kind in ("logo", "background", "green"):
-                    if f"{kind}-{channel['id']}.png" not in images:
-                        channel[kind]["version"] = 0
-                        channel[kind].update({"on": False} if kind == "logo" else {})
+            self.store.exchange_images(folder)
+            try:
+                self.store.save()
+            except BaseException:
+                self.store.exchange_images(folder)
+                raise
+        except BaseException:       # such as a full disk: the studio goes on with what it had
+            self.state.clear()
+            self.state.update(before)
+            raise
+        finally:
             self.channels = {channel["id"]: Channel(self, channel) for channel in self.state["channels"]}
             self.images, self.outages = {}, {}
             self._start_media()
-            self.alerts.changed(before)
-            self.store.save()
-            self.activity.add(user, "restore", "", (), address)
-        with self.changed:
-            self.changed.notify_all()
+        self.alerts.changed(before["alerts"])
 
     def find_cameras(self):
         if not self.finding.acquire(blocking=False):
@@ -537,6 +629,9 @@ class Studio:
             raise Refused("not_found")
         if not store.allowed(role, "operator" if name in self.OPERATOR_COMMANDS else "admin"):
             raise Refused("not_allowed")
+        if name in self.IMAGE_COMMANDS and request.get("image") is not None:
+            # Up to a second or two of work, so before the lock, or every picture on air waits for it.
+            request = {**request, "image": clean_image(request["image"])}
         with self.lock:
             channel = None
             if name not in self.SHARED_COMMANDS:
@@ -546,6 +641,8 @@ class Studio:
                 channel = self.channel_for(allowed, wanted)
                 if not channel or wanted not in (None, channel.id):
                     raise Refused("no_channel")
+                if name == "guest" and allowed is not None:
+                    self._require_own_guest(request, allowed)
             nothing = ("", {})
             before = self._view(channel, name, request) if request.get("id") or not name.endswith("-save") else nothing
             result = handler(self, request) if channel is None else handler(self, channel, request)
@@ -557,6 +654,7 @@ class Studio:
 
     # What the activity log says about each command.
 
+    IMAGE_COMMANDS = ("logo", "background", "green-image")
     UNSEEN_FIELDS = ("password", "key", "logo", "background", "alert_address")       # reported only as replaced
     MERGED_COMMANDS = ("audio", "master", "transition", "rotation", "overlays", "green", "slide")
     SWITCHES = {"hide": ("show", "hide"), "record": ("record-stop", "record-start")}
@@ -580,6 +678,8 @@ class Studio:
                 if item.get("private"):
                     values |= {"private_style": item["private"]["style"], "private_areas": "; ".join(
                         "{:.0%} {:.0%} {:.0%}×{:.0%}".format(*area) for area in item["private"]["areas"])}
+            if name == "source-move":
+                values["place"] = items.index(item) + 1
             if kind == "scene":
                 values["sources"] = ", ".join(names.get(member, "") for member in item["sources"])
             return item["name"], values
@@ -639,7 +739,7 @@ class Studio:
         if name == "hide":
             return "", {"on": state["hidden"]}
         if name == "record":
-            return "", {"on": bool(channel.recorder)}
+            return "", {"on": state["recording"]}
         if name.startswith("alerts"):
             found = state["alerts"]
             return "", {"alerts_on": found["on"], "alert_address": found["topic"], "alert_seconds": found["seconds"],
@@ -691,10 +791,13 @@ class Studio:
         channel.state["preview"] = PLAYER if wanted == PLAYER and channel.has_files() else self._require_scene(wanted)
 
     @staticmethod
-    def _take(channel, cut):
+    def _take(channel, request, cut):
         target = channel.state["preview"]
         if not target:
             raise Refused("nothing_in_preview")
+        # A producer is asked first; the schedule and the rotation do not ask.
+        if request.get("check") is True and target != channel.state["program"] and channel.lost(target):
+            raise Refused("preview_lost")
         if channel.transition:
             if not cut:
                 raise Refused("busy")
@@ -845,7 +948,7 @@ class Studio:
                 path.unlink(missing_ok=True)
                 logo = {"on": False, "version": 0}
             else:
-                store.write_private_bytes(path, clean_image(request["image"]))
+                store.write_private_bytes(path, request["image"])
                 logo = {"on": True, "version": self.store.new_id("")[1]}
         elif logo["version"]:
             logo["on"] = flag(request.get("on"))
@@ -865,7 +968,7 @@ class Studio:
             if channel.state["preview"] == PLAYER and not channel.has_files():
                 channel.state["preview"] = None
         else:
-            store.write_private_bytes(path, clean_image(request["image"]))
+            store.write_private_bytes(path, request["image"])
             channel.state["background"] = {"version": self.store.new_id("")[1]}
         channel.load_images()
 
@@ -914,8 +1017,18 @@ class Studio:
             channel.state["preview"] = None
         (self.store.library / item["id"]).unlink(missing_ok=True)
 
-    def room_for(self, size):
-        return self._free_bytes() - size >= MIN_FREE_BYTES
+    def expect(self, size):
+        """Whether an upload of so many bytes fits, together with those that are still on their way."""
+        with self.coming_lock:
+            if self._free_bytes() - self.coming - size < MIN_FREE_BYTES:
+                return False
+            self.coming += size
+            return True
+
+    def arrived(self, size):
+        """So many of the expected bytes are on the disk, or will not come."""
+        with self.coming_lock:
+            self.coming -= size
 
     def add_file(self, channel, path, name, user="", address=""):
         """Take a finished upload, or a second name of a recording, into the channel's library.
@@ -968,7 +1081,9 @@ class Studio:
             channel.behind.change()
 
     def _set_green_image(self, channel, request):
-        store.write_private_bytes(channel.image_path("green"), clean_image(request.get("image")))
+        if request.get("image") is None:
+            raise Refused("bad_image")
+        store.write_private_bytes(channel.image_path("green"), request["image"])
         channel.state["green"].update(version=self.store.new_id("")[1], behind="image")
         channel.behind.change()
         channel.load_images()
@@ -1037,6 +1152,23 @@ class Studio:
                 channel["program"] = identifier
             elif not channel["preview"]:
                 channel["preview"] = identifier
+
+    def _move_source(self, request):
+        """The order of the list, which is also what the keys 1 to 9 choose."""
+        source, sources, place = self._require("sources", request.get("id")), self.state["sources"], request.get("place")
+        if type(place) is not int or not 1 <= place <= len(sources):
+            raise Refused("bad_request")
+        sources.remove(source)
+        sources.insert(place - 1, source)
+
+    def _require_own_guest(self, request, allowed):
+        """Whoever is in belongs to the channel that let them in. Admitting somebody else, ending the
+        call and a new link would all put them out."""
+        source = self.find("sources", request.get("id"))
+        worker = source and self.workers[source["id"]]
+        guest = worker.guest if isinstance(worker, guests.Guest) else None
+        if guest and guest["channel"] not in allowed and request.get("action") != "refuse":
+            raise Refused("not_allowed")
 
     def _guest(self, channel, request):
         """A producer lets in or refuses whoever opened the link, ends the call, or replaces the link."""
@@ -1175,6 +1307,7 @@ class Studio:
 
     def _record(self, channel, request):
         if flag(request.get("on")) == bool(channel.recorder):
+            channel.state["recording"] = request["on"]      # at a start, a missed end comes before the recording is resumed
             return
         if channel.recorder:
             channel.stop_recording()
@@ -1214,6 +1347,7 @@ class Studio:
 
     SHARED_COMMANDS = {
         "source-save": _save_source,
+        "source-move": _move_source,
         "source-remove": lambda self, request: self._remove_scene_or_source("sources", request),
         "scene-save": _save_scene,
         "scene-remove": lambda self, request: self._remove_scene_or_source("scenes", request),
@@ -1230,8 +1364,8 @@ class Studio:
     CHANNEL_COMMANDS = {
         "preview": _preview,
         "guest": _guest,
-        "cut": lambda self, channel, request: self._take(channel, True),
-        "auto": lambda self, channel, request: self._take(channel, False),
+        "cut": lambda self, channel, request: self._take(channel, request, True),
+        "auto": lambda self, channel, request: self._take(channel, request, False),
         "hide": _hide,
         "audio": _set_audio,
         "master": _set_master,
@@ -1269,7 +1403,7 @@ def clean_image(encoded):
             if max(image.size) > MAX_LOGO_SIDE:
                 raise Refused("bad_image")
             output = io.BytesIO()
-            Image.frombytes("RGBA", image.size, image.convert("RGBA").tobytes()).save(output, "PNG")
+            Image.frombytes("RGBA", image.size, image.convert("RGBA").tobytes()).save(output, "PNG", compress_level=1)
     except (OSError, ValueError, TypeError, SyntaxError, Image.DecompressionBombError, binascii.Error):
         raise Refused("bad_image") from None
     return output.getvalue()

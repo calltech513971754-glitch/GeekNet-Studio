@@ -4,6 +4,7 @@ const LANGUAGES = ["he", "ar", "en"];
 const WORDS = {
   title: ["הצטרפות לשידור", "الانضمام إلى البث", "Join the broadcast"], language: ["שפה", "اللغة", "Language"],
   intro: ["הצוות באולפן יראה וישמע אתכם רק אחרי שיאשר את הכניסה.", "لن يراكم فريق الاستوديو ولن يسمعكم إلا بعد أن يوافق على دخولكم.", "The studio's team sees and hears you only after it lets you in."],
+  notice: ["מה שרואים ושומעים מכם באולפן יכול לעלות לשידור חי, ולהיות מוקלט ומפורסם.", "ما يُرى ويُسمع منكم في الاستوديو قد يُبث مباشرة ويُسجَّل ويُنشر.", "What the studio sees and hears from you may be broadcast live, recorded and published."],
   name: ["השם שלכם", "اسمكم", "Your name"], open: ["הפעלת מצלמה ומיקרופון", "تشغيل الكاميرا والميكروفون", "Turn on camera and microphone"],
   camera: ["מצלמה", "الكاميرا", "Camera"], microphone: ["מיקרופון", "الميكروفون", "Microphone"],
   level: ["מדברים, ורואים שהפס זז. כדאי אוזניות.", "تحدثوا وتأكدوا أن الشريط يتحرك. يُفضّل استخدام سماعات.", "Speak and see that the bar moves. Headphones are best."],
@@ -157,7 +158,7 @@ function finish(words) {
 const SCREENS = {
   start() {
     const field = h("input", { value: name, maxLength: 40, required: true, autocomplete: "name" });
-    const form = h("form", {}, h("p", {}, t("intro")), h("label", {}, t("name"), field), problem && h("p", { className: "error", role: "alert" }, t(problem)), h("button", { className: "main" }, t("open")));
+    const form = h("form", {}, h("p", {}, t("intro")), h("p", {}, t("notice")), h("label", {}, t("name"), field), problem && h("p", { className: "error", role: "alert" }, t(problem)), h("button", { className: "main" }, t("open")));
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       name = field.value.trim();
@@ -166,7 +167,7 @@ const SCREENS = {
     return [h("h1", {}, t("title")), form];
   },
   check: () => [h("h1", {}, t("title")), ownView, h("div", { className: "meter", ariaHidden: "true" }, bar), h("p", { className: "muted" }, t("level")),
-    chooser("videoinput", "camera"), chooser("audioinput", "microphone"), button("ask", () => { go("wait"); connect(); }, "main")],
+    chooser("videoinput", "camera"), chooser("audioinput", "microphone"), h("p", {}, t("notice")), button("ask", () => { go("wait"); connect(); }, "main")],
   wait: () => [h("h1", {}, t("title")), h("p", { role: "status" }, t(there ? "waiting" : "absent")), ownView, h("div", { className: "meter", ariaHidden: "true" }, bar), button("leave", () => finish("over"))],
   calling: () => [h("h1", {}, t("title")), h("p", { role: "status" }, t("calling")), ownView],
   in() {

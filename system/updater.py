@@ -2,10 +2,14 @@
 
     updater.py place FOLDER     install the version in FOLDER, for install.sh
     updater.py update           install the newest version from the makers' GitHub releases
+    updater.py check FOLDER PACKAGE     only say whether studios that have the version in PACKAGE
+                                        would install the release in FOLDER, for publish.sh
 
 It runs as root, so it takes nothing from the studio, which talks to cameras and browsers and could
 be hijacked. The studio can only ask for an update. What is installed comes straight from one fixed
-address, over a verified connection, and is always newer than what is here. Standard library only."""
+address, is always newer than what is here, and is signed with a key of GeekNet: the file "signers"
+beside this one says which keys. Without a valid signature nothing is installed. Standard library
+only, and ssh-keygen, which checks the signature."""
 
 import hashlib
 import json
@@ -18,6 +22,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -32,13 +37,21 @@ ISSUE = Path("/etc/issue.d/geeknet-studio.issue")
 USER, OWNER = "geeknet-studio", "root:root"         # who runs the studio, and who owns its program
 SERVICE, WATCHER = "geeknet-studio.service", "geeknet-studio-update.path"
 RELEASE = "https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/latest/download/"
-PACKAGE = "geeknet-studio.tar.gz"
+PACKAGE, LATEST = "geeknet-studio.tar.gz", "latest.json"
+SIGNERS = Path(__file__).resolve().parent / "signers"       # belongs to root, like this program
+SIGNATURE = LATEST + ".sig"
+SIGNER, PURPOSE = "geeknet", "geeknet-studio-update"        # a signature that was made for something else does not count
 MAX_PACKAGE, MAX_UNPACKED = 100_000_000, 400_000_000
 PORT = 8480
 START_SECONDS, STEADY_SECONDS = 90, 20
+MIN_FREE = 200_000_000          # for the copy of the settings, and for a new version that starts
 
 
 class Failed(Exception):
+    pass
+
+
+class NotSigned(Failed):
     pass
 
 
@@ -88,20 +101,47 @@ def as_studio(*command):
     return subprocess.run(["runuser", "-u", USER, "--", *command], check=True, stdout=subprocess.PIPE).stdout
 
 
+def signed(data, signature):
+    """Whether one of GeekNet's keys signed exactly this."""
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / SIGNATURE
+        path.write_bytes(signature)
+        return subprocess.run(["/usr/bin/ssh-keygen", "-Y", "verify", "-f", str(SIGNERS), "-I", SIGNER, "-n", PURPOSE, "-s", str(path)],
+                              input=data, capture_output=True, check=False).returncode == 0
+
+
+def fetch_latest():
+    """What the newest version is, as GeekNet signed it. Nothing in it is read before that is checked."""
+    data = fetch(LATEST, 10_000)
+    try:
+        signature = fetch(SIGNATURE, 10_000)
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+        raise NotSigned("the version is not signed") from None
+    if not signed(data, signature):
+        raise NotSigned("the version is not signed by GeekNet")
+    return json.loads(data)
+
+
+def unpack(package, folder):
+    with tarfile.open(package) as archive:
+        if sum(member.size for member in archive.getmembers()) > MAX_UNPACKED:
+            raise Failed("the package is too large")
+        archive.extractall(folder, filter="data")
+    return folder / "geeknet-studio"
+
+
 def download(folder, before):
     """The newest version, unpacked."""
-    latest = json.loads(fetch("latest.json", 10_000))
+    latest = fetch_latest()
     if number(latest["version"]) <= number(before):     # an old version may have a known hole
         raise Failed(f"{latest['version']} is not newer than {before}")
     data = fetch(PACKAGE, MAX_PACKAGE)
     if hashlib.sha256(data).hexdigest() != latest["sha256"]:
         raise Failed("the package is damaged")
     (folder / PACKAGE).write_bytes(data)
-    with tarfile.open(folder / PACKAGE) as archive:
-        if sum(member.size for member in archive.getmembers()) > MAX_UNPACKED:
-            raise Failed("the package is too large")
-        archive.extractall(folder, filter="data")
-    source = folder / "geeknet-studio"
+    source = unpack(folder / PACKAGE, folder)
     if version_of(source) != latest["version"]:
         raise Failed("the package is another version")
     return source
@@ -171,6 +211,15 @@ def note(**status):
     coming.replace(STATUS)
 
 
+def note_refusal():
+    """Beside what is known about the last version that was tried."""
+    try:
+        known = json.loads(STATUS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        known = {}
+    note(**{**known, "refused": time.time()})
+
+
 def port():
     try:
         return int(json.loads(as_studio("cat", str(DATA / "server.json")))["port"])
@@ -204,41 +253,78 @@ def works(version):
     return health() == version
 
 
+def require_room():
+    """On a full disk nothing is touched. The studio asks again another night."""
+    for place in (DATA, HOME, UNITS):
+        if shutil.disk_usage(place).free < MIN_FREE:
+            raise Failed(f"less than {MIN_FREE // 1_000_000} MB is free at {place}, so nothing was changed")
+
+
 def keep_settings():
-    # The new version may write settings that the old one cannot read.
-    as_studio("sh", "-c", 'cd "$1" && rm -rf before-update && mkdir before-update && for name in *.json; do cp -p "$name" before-update/; done',
-              "sh", str(DATA))
+    """The new version may write settings that the old one cannot read. The copy gets its name only
+    when all of it is on the disk, so a folder with that name is always complete."""
+    as_studio("sh", "-c", """set -e
+        cd "$1"
+        rm -rf before-update before-update.new
+        mkdir before-update.new
+        for name in *.json; do
+            [ -e "$name" ] || continue
+            cp -p "$name" before-update.new/
+            sync "before-update.new/$name"
+        done
+        mv before-update.new before-update
+        sync .""", "sh", str(DATA))
 
 
 def return_settings():
-    as_studio("sh", "-c", 'cd "$1" && cp -p before-update/*.json .', "sh", str(DATA))
+    """Each file is replaced in one step, by a second name of the copy: that needs no room, so it also
+    works when the new version has filled the disk."""
+    as_studio("sh", "-c", """set -e
+        cd "$1"
+        for kept in before-update/*.json; do
+            [ -e "$kept" ] || continue
+            name=${kept#before-update/}
+            ln -f "$kept" ".$name.back"
+            mv -fT ".$name.back" "$name"
+        done
+        sync .""", "sh", str(DATA))
 
 
 def update():
     before = installed()
     forget_request()
+    require_room()
     with tempfile.TemporaryDirectory(dir=HOME) as folder:
-        source = download(Path(folder), before)
+        try:
+            source = download(Path(folder), before)
+        except NotSigned:
+            note_refusal()
+            raise
         version = version_of(source)
         install_packages(source)
         store(source)
-    systemctl("stop", SERVICE)
+    require_room()
+    kept = good = False
     try:
+        systemctl("stop", SERVICE)
         keep_settings()
+        kept = True         # before this nothing was changed, so there is nothing to take back
         switch(version)
         systemctl("start", SERVICE)
         good = works(version)
-    except (OSError, subprocess.CalledProcessError) as error:
+    except Exception as error:      # whatever it is, the studio has to come back
         print(f"the update stopped: {error}", file=sys.stderr)
-        good = False
     if good:
         note(version=version, result="installed", before=before)
         tidy(version, before)
         print(f"updated from {before} to {version}")
         return
-    systemctl("stop", SERVICE)
-    return_settings()
-    switch(before)
+    for wanted, step, *arguments in ((True, systemctl, "stop", SERVICE), (kept, return_settings), (kept, switch, before)):
+        try:
+            if wanted:
+                step(*arguments)
+        except Exception as error:      # one that fails must not keep the others from happening
+            print(f"going back: {error}", file=sys.stderr)
     systemctl("start", SERVICE)
     note(version=version, result="failed", before=before)
     tidy(before)
@@ -253,6 +339,23 @@ def place(source):
     tidy(version)
 
 
+def check(release, package):
+    """The same steps as update(), up to where something would change. Versions before 0.15.2 had no
+    file of keys, so there the one beside this program counts."""
+    global SIGNERS, fetch
+    with tempfile.TemporaryDirectory() as old, tempfile.TemporaryDirectory() as new:
+        known = unpack(package, Path(old))
+        if (known / "system" / "signers").exists():
+            SIGNERS = known / "system" / "signers"
+
+        def fetch(name, limit):
+            return (release / name).read_bytes()
+        source = download(Path(new), version_of(known))
+        if not re.search(r"^geeknet ", (source / "system" / "signers").read_text(encoding="utf-8"), re.M):
+            raise Failed("the new version has no keys, so it could not be updated")
+        print(f"studios with {version_of(known)} would install {version_of(source)}")
+
+
 def main():
     os.umask(0o022)
     try:
@@ -260,6 +363,8 @@ def main():
             place(Path(sys.argv[2]))
         elif sys.argv[1:] == ["update"]:
             update()
+        elif sys.argv[1:2] == ["check"] and len(sys.argv) == 4:
+            check(Path(sys.argv[2]), Path(sys.argv[3]))
         else:
             sys.exit(__doc__)
     except (Failed, OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError, tarfile.TarError) as error:

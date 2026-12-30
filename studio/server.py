@@ -153,8 +153,10 @@ class Server(ThreadingHTTPServer):
         super().__init__(address, Handler)
         self.studio = studio
         self.sessions = Sessions(users)
+        studio.support.people = lambda: [user["name"] for user in users.list()]
         self.connections = collections.Counter()
         self.connections_lock = threading.Lock()
+        self.opened = {}            # (user, recording, action): when it was last reported
         self.setup_code = None      # while there is no user yet: shown on the computer's own screen
         self.tls = None
         if tls:
@@ -452,12 +454,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.refuse(403, "not_allowed")
         if not length.isdigit() or not 0 < int(length) <= MAX_FILE_BYTES:
             return self.refuse(413, "too_large")
-        if not studio.room_for(int(length)):
+        left = int(length)
+        if not studio.expect(left):
             return self.refuse(400, "library_full")
         path = None
         try:
             descriptor, path = tempfile.mkstemp(prefix="upload-", dir=studio.store.library)
-            path, left = Path(path), int(length)
+            path = Path(path)
             with open(descriptor, "wb") as handle:
                 while left > 0:
                     data = self.rfile.read(min(left, 1 << 20))
@@ -465,7 +468,10 @@ class Handler(BaseHTTPRequestHandler):
                         self.close_connection = True
                         return None
                     handle.write(data)
+                    studio.arrived(len(data))
                     left -= len(data)
+                    if studio.disk_is_full():       # filled by something else, and recordings come first
+                        return self.refuse(400, "library_full")
             user = self.server.sessions.user(self.token())      # a long upload may outlast the permission
             if not user or not allowed(user.role, "operator") or studio.channel_for(user.channels, channel.id) is not channel:
                 return self.refuse(403, "not_allowed")
@@ -477,6 +483,7 @@ class Handler(BaseHTTPRequestHandler):
             log.error("an upload failed: %s", error)
             return self.refuse(500, "internal")
         finally:
+            studio.arrived(left)
             if path:
                 Path(path).unlink(missing_ok=True)
 
@@ -493,7 +500,11 @@ class Handler(BaseHTTPRequestHandler):
             data = base64.b64decode(request.get("file"), validate=True)
         except (TypeError, ValueError):
             raise Refused("not_a_backup") from None
-        studio.restore(data, request.get("password"), user.name, address)
+        try:
+            studio.restore(data, request.get("password"), user.name, address)
+        except OSError as error:
+            log.error("the backup was not restored: %s", error)
+            raise Refused("restore_failed") from None
         return self.reply(200, {})
 
     def recording_to_library(self, user, request):
@@ -652,6 +663,18 @@ class Handler(BaseHTTPRequestHandler):
         self.head(200, "image/png", len(body))
         return self.wfile.write(body)
 
+    def note_recording(self, user, name, action, always):
+        """A player asks for many pieces of one recording, so viewing is reported once an hour."""
+        opened, now = self.server.opened, time.monotonic()
+        with self.server.connections_lock:
+            for key in [key for key, moment in opened.items() if moment < now - 3600]:
+                del opened[key]
+            if (user.name, name, action) in opened and not always:
+                return
+            opened[user.name, name, action] = now
+        studio = self.server.studio
+        self.note(user.name, action, name, channel=studio.said(studio.channels.get(name.partition("-")[0])))
+
     def recording(self, name, user):
         studio = self.server.studio
         try:
@@ -668,10 +691,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.refuse(416, "bad_request")
             status = 206
             headers.append(("Content-Range", f"bytes {start}-{end}/{size}"))
-        if self.path.endswith("?download"):
-            if start == 0:
-                self.note(user.name, "recording-download", path.name,
-                          channel=studio.said(studio.channels.get(path.name.partition("-")[0])))
+        download = self.path.endswith("?download")
+        self.note_recording(user, path.name, "recording-download" if download else "recording-view", download and start == 0)
+        if download:
             headers.append(("Content-Disposition", f'attachment; filename="{path.name}"'))
         self.head(status, "video/mp4", end - start + 1, headers)
         with path.open("rb") as handle:

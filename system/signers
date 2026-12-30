@@ -1,0 +1,5 @@
+# The keys that may sign a version of GeekNet Studio. The updater installs nothing else.
+# One line for each key, in the format of ssh-keygen's ALLOWED SIGNERS. Only public keys are here.
+# CLAUDE.md says how a key is replaced.
+geeknet namespaces="geeknet-studio-update" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOKoKMU0RKAqYssZSBcHBvH+Dv3Xb/l7n2o/V9+hMChT main-2026-12-28
+geeknet namespaces="geeknet-studio-update" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIILGuOv2LwCJ3ufEaPsxFSeXzzusLjuQCw10jJDnO9Eu spare-2026-12-28

@@ -1,0 +1,30 @@
+# Gives a version that GeekNet signed to the studios. It is checked here first as every studio checks
+# it, by the keys of the version that the studios have now.
+name: Publish a signed version
+on:
+  workflow_dispatch:
+    inputs:
+      signed:
+        description: "The line from GeekNet Signer: the version and its signature"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the signature, and make it the latest version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNED: ${{ inputs.signed }}
+        run: bash publish.sh

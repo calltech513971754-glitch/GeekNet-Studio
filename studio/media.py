@@ -54,6 +54,8 @@ class Redactor(logging.Filter):
     def filter(self, record):
         record.msg = self.clean(record.getMessage())
         record.args = ()
+        if record.exc_info and record.exc_info[1]:      # the lines below it can hold an address as well
+            record.exc_text = self.clean(record.exc_text or logging.Formatter().formatException(record.exc_info))
         return True
 
 

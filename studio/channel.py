@@ -85,10 +85,15 @@ class Channel:
         self.encoder.delay.seconds = self.state["delay"]["seconds"]
 
     def resume(self):
-        """What was live before a restart goes live again."""
+        """What was live before a restart goes live again, and what was recorded is recorded again."""
         for destination in self.state["destinations"]:
             if destination["on"]:
                 self.start_destination(destination)
+        if self.state["recording"]:
+            if self.studio.disk_is_full():
+                self.studio.recording_stopped(self)
+            else:
+                self.start_recording(self.studio.store.recordings)
         if self.state["captions"]["on"]:
             try:
                 self.studio.captions.start(self.id, self.state["captions"]["language"])
@@ -208,11 +213,11 @@ class Channel:
 
     def _program(self, identifier, width, height):
         """Viewers get the slide, and only the producer's Preview and list say that there is no signal."""
-        if self.state["slide"]["on"] and self._lost(identifier):
+        if self.state["slide"]["on"] and self.lost(identifier):
             return picture.slide(self.backdrop, self.state["slide"]["text"])
         return self.scene(identifier, width, height)
 
-    def _lost(self, identifier):
+    def lost(self, identifier):
         """Whether every camera of it is gone."""
         workers = [self.studio.workers[member] for member in self._members(identifier) if member in self.studio.workers]
         return bool(workers) and all(worker.current() is None for worker in workers)
@@ -402,11 +407,13 @@ class Channel:
             consumer.close(wait=False)
 
     def start_recording(self, folder):
+        self.state["recording"] = True
         self.recorder = media.Recorder(folder, self.id)
         self.encoder.add(self.recorder)
         self.recorder.start()
 
     def stop_recording(self):
+        self.state["recording"] = False
         recorder, self.recorder = self.recorder, None
         self.encoder.remove(recorder)
         recorder.close(wait=False)

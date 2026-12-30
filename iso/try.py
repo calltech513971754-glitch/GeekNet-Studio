@@ -126,12 +126,13 @@ def healthy(port):
         return False
 
 
-def over_ssh(folder, command, password=PASSWORD):
+def over_ssh(folder, command, password=PASSWORD, seconds=120):
     """As a person at another computer. ssh asks a program for the password when it has no terminal."""
     helper = folder / "password"
     helper.write_text(f"#!/bin/sh\necho '{password}'\n")
     helper.chmod(0o700)
-    return subprocess.run(["ssh", "-p", str(SSH_PORT), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10",
+    # A computer that has just closed its door does not answer any more, and ssh would wait a quarter of an hour for it.
+    return subprocess.run(["timeout", str(seconds), "ssh", "-p", str(SSH_PORT), "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=10",
                            "-o", "PubkeyAuthentication=no", "studio@127.0.0.1", command], stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
                           env={**os.environ, "SSH_ASKPASS": str(helper), "SSH_ASKPASS_REQUIRE": "force"})
 
@@ -216,7 +217,7 @@ def recording_studio(folder, computer, patience):
         person.until(lambda state: state["recording"] and state["now"].get("position", 0) < 5 * 48000, 30, "the beginning")
         person.until(lambda state: state["now"].get("position", 0) > 10 * 48000, 60, "the second recording")
         # Ubuntu installs updates by itself, and starts services anew that use a library from them. The studios go on with the old one.
-        update = over_ssh(folder, as_root + "sh -c 'apt-get update; apt-get install -y -o DPkg::Lock::Timeout=300 --reinstall libasound2t64 libssl3t64'")
+        update = over_ssh(folder, as_root + "sh -c 'apt-get update; apt-get install -y -o DPkg::Lock::Timeout=300 --reinstall libasound2t64 libssl3t64'", seconds=1800)
         for service, library in (("geeknet-recording", "libasound"), ("geeknet-studio", "libssl")):
             if not over_ssh(folder, as_root + f"grep '{library}.*(deleted)' /proc/$(systemctl show --value -p MainPID {service})/maps").stdout:
                 computer.give_up(f"an update started {service} anew: {update.stdout[-3000:]} {update.stderr[-1000:]}")
@@ -354,6 +355,23 @@ def main():
         if not all(text in screen for text in ("GeekNet Studio", ":9000", "GeekNet Recording Studio", ":8490", "login:")):
             print(screen)
             computer.give_up("after a restart the screen does not show where the studios open")
+    else:
+        # Every later start: nothing is asked any more, and the screen shows the address, the setup code and the login.
+        computer.press("ret")
+        before = over_ssh(folder, "cat /proc/sys/kernel/random/boot_id").stdout.strip()
+        over_ssh(folder, f"echo '{PASSWORD}' | sudo -S -p '' systemctl reboot")
+        started = time.monotonic()
+        while not (now := over_ssh(folder, "cat /proc/sys/kernel/random/boot_id").stdout.strip()) or now == before:
+            if time.monotonic() - started > 300 * patience:
+                computer.give_up("the computer did not start again")
+            time.sleep(5)
+        computer.wait_for(OTHER_PORT, 300 * patience)
+        time.sleep(20 * patience)
+        computer.show("second-start")
+        screen = over_ssh(folder, f"echo '{PASSWORD}' | sudo -S -p '' cat /dev/vcs1").stdout
+        if not all(text in screen for text in ("GeekNet Studio", ":9000", "Setup code", "login:")):
+            print(screen)
+            computer.give_up("after a restart the screen does not show where the studio opens")
     # Whoever guesses the password is kept out, so this is the last thing that is tried.
     for _ in range(4):
         over_ssh(folder, "true", "a-wrong-password")

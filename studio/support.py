@@ -28,6 +28,7 @@ REPORT_URL = "https://ct-report.calltech513971754.workers.dev/report"
 UPDATE_URL = "https://github.com/calltech513971754-glitch/GeekNet-Studio/releases/latest/download/latest.json"
 APP, BRAND = "GeekNet Studio", "geeknet"
 UPDATE_STATUS = Path("/var/lib/geeknet-studio-update/status.json")     # written by the root updater
+SIGNERS = Path(__file__).resolve().parent.parent / "system" / "signers"        # the keys that may sign a new version
 MAX_SHOT = 4 * 1024 * 1024
 REPORTS_PER_HOUR = 5            # the relay's own limit
 AUTOMATIC_PER_DAY = 3
@@ -36,6 +37,7 @@ CHECK_SECONDS = 6 * 3600
 NIGHT = range(3, 5)             # local hours in which an update may start by itself
 TRIAL_SECONDS = 20 * 3600       # trial studios install a version one night before the others
 LONGEST_WAIT = 3 * 86400        # but new versions every day do not keep the others waiting for ever
+REFUSED_SECONDS = 20 * 3600     # a version without a valid signature is asked for again the next night, not all night
 KEPT_REPORTS = 50
 SETTINGS = ("automatic_reports", "automatic_updates", "interrupt", "trial", "office")
 LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"        # without I, L, O and U, which are misread
@@ -53,9 +55,11 @@ def newer(version, than):
         return False
 
 
-def masked(line, names=()):
+def masked(line, names=(), people=()):
     """A log line without names, addresses or long numbers."""
     line = redactor.clean(line)
+    for name in people:         # whole words only: a user may be called "a"
+        line = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "<user>", line)
     for identifier, name in names:
         line = line.replace(name, identifier)
     line = re.sub(r"[a-z]+://\S+", "<address>", line, flags=re.I)
@@ -95,6 +99,7 @@ class Support:
             saved = {}
         self.state = {"number": new_number(), "automatic_reports": True, "automatic_updates": True, "interrupt": False, "trial": False, "office": True, "found": None,
                       "reports": [], "times": [], "seen": {}, **(saved if isinstance(saved, dict) else {})}
+        self.people = list              # the names of the users, when there is a server
         self.available = None           # a newer version that can be installed
         self.update_error = None
         self.checked = 0.0
@@ -153,6 +158,7 @@ class Support:
                 "recording": sum(bool(channel.recorder) for channel in studio.channels.values()),
                 "picture": f"{studio.video['height']}p{studio.video['fps']} {studio.video['encoder']}"}
         named.sort(key=lambda pair: -len(pair[1]))
+        people = sorted(self.people(), key=len, reverse=True)
         try:
             memory = {line.split(":")[0]: int(line.split()[1]) // 1024 for line in Path("/proc/meminfo").read_text().splitlines()[:3]}
         except (OSError, ValueError, IndexError):
@@ -162,7 +168,7 @@ class Support:
                 "load": round(os.getloadavg()[0], 1), "memoryMB": memory.get("MemTotal"), "freeMB": memory.get("MemAvailable"),
                 "diskFreeGB": shutil.disk_usage(self.folder).free // 10 ** 9,
                 "uptimeMin": round((time.time() - self.started) / 60), "lang": str(language)[:5], "browser": str(browser)[:200],
-                **facts, "log": [f"{time.strftime('%d.%m %H:%M:%S', time.localtime(when))} {level} {masked(line, named)}"
+                **facts, "log": [f"{time.strftime('%d.%m %H:%M:%S', time.localtime(when))} {level} {masked(line, named, people)}"
                                  for when, level, line in self.faults.lines]}
 
     @staticmethod
@@ -218,6 +224,8 @@ class Support:
         failed = self.failed()
         if failed and self.state["automatic_reports"] and self._first(f"{VERSION} update {failed}"):
             self._quietly(f"[automatic] The update from {VERSION} to {failed} did not work, and was undone")
+        if self.refused() and self.state["automatic_reports"] and self._first(f"{VERSION} update refused"):
+            self._quietly("[automatic] A version without a valid signature was offered, and was not installed")
 
     def _first(self, mark):
         with self.lock:
@@ -284,13 +292,23 @@ class Support:
 
     # ------------------------------------------------------------ updates
 
-    def failed(self):
+    @staticmethod
+    def _status():
         """What the root updater said about its last try."""
         try:
             status = read_json(UPDATE_STATUS, {})
         except (OSError, ValueError):
-            return None
-        return status.get("version") if isinstance(status, dict) and status.get("result") == "failed" else None
+            return {}
+        return status if isinstance(status, dict) else {}
+
+    def failed(self):
+        status = self._status()
+        return status.get("version") if status.get("result") == "failed" else None
+
+    def refused(self):
+        """When the updater refused a version, because it had no valid signature of GeekNet."""
+        when = self._status().get("refused")
+        return when if isinstance(when, (int, float)) and time.time() - when < REFUSED_SECONDS else 0
 
     def check(self):
         """Ask whether there is a newer version. The updater, not the studio, downloads it."""
@@ -326,12 +344,20 @@ class Support:
         with self.studio.lock:
             return any(channel.busy() for channel in self.studio.channels.values())
 
+    @staticmethod
+    def has_keys():
+        """A version without keys can check no signature, so it is only updated by hand."""
+        try:
+            return re.search(r"^geeknet ", SIGNERS.read_text(encoding="utf-8"), re.M) is not None
+        except (OSError, ValueError):
+            return False
+
     def can_install(self):
         """Only a studio that was installed as a service has the updater that does the work."""
-        return UPDATE_STATUS.parent.is_dir()
+        return UPDATE_STATUS.parent.is_dir() and self.has_keys()
 
     def may_install(self):
-        return bool(self.available and self.state["automatic_updates"] and self.can_install() and not self.installing and not self.waiting()
+        return bool(self.available and self.state["automatic_updates"] and self.can_install() and not self.installing and not self.waiting() and not self.refused()
                     and time.localtime().tm_hour in NIGHT and (self.state["interrupt"] or not self.on_air()))
 
     def install(self, user="", address="", interrupt=False):
@@ -357,15 +383,15 @@ class Support:
 
     def snapshot(self, user, admin):
         """Everyone sees the studio's number and their own reports; administrators see all of them."""
-        if self.installing and time.time() - self.installing > 600:
-            self.installing = 0.0       # the updater never came
+        if self.installing and (time.time() - self.installing > 600 or self.refused() > self.installing):
+            self.installing = 0.0       # the updater never came, or it refused
         reports = [{key: item[key] for key in ("id", "time", "user", "text", "number", "version")}
                    for item in self.state["reports"] if admin or item["user"] == user]
         result = {"number": self.number, "reports": reports[:20]}
         if admin:
             result.update({key: self.state[key] for key in SETTINGS}, waiting=self.waiting(),
-                          available=self.available, checked=self.checked, error=self.update_error, failed=self.failed(),
-                          installing=bool(self.installing), service=self.can_install(),
+                          available=self.available, checked=self.checked, error=self.update_error, failed=self.failed(), refused=bool(self.available and self.refused()),
+                          installing=bool(self.installing), service=self.can_install(), keys=self.has_keys(),
                           office_seen=self.studio.office.answered, approved=self.studio.office.approved)
         return result
 

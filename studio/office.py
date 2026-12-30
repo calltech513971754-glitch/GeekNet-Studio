@@ -80,7 +80,7 @@ class Office:
                 "disk": studio.disk_is_full(),
                 "slow": bool(studio.fps and studio.fps < studio.video["fps"] * SLOW),
                 "hot": (studio.system.read()["heat"] or 0) >= HOT,
-                "update": bool(support.failed()),
+                "update": bool(support.failed() or support.refused()),
                 "error": sum(time.time() - when < 86400 for when in support.state["seen"].values())}
         return {"started": int(studio.started), "on_air": bool(streams), "trial": support.state["trial"],
                 "faults": [{"code": code, "count": int(count)} for code, count in counts.items() if count]}
