@@ -1,0 +1,28 @@
+// What Windows knows of the program before it runs. build.rs writes the version into it.
+// The picture is mac/icon.png without its empty edge. In the small ones the cable is drawn larger.
+1 ICON "icon.ico"
+1 24 "app.manifest"
+
+1 VERSIONINFO
+FILEVERSION NUMBERS
+PRODUCTVERSION NUMBERS
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "GeekNet"
+            VALUE "FileDescription", "GeekNet Recording"
+            VALUE "FileVersion", "VERSION"
+            VALUE "OriginalFilename", "geeknet-recording.exe"
+            VALUE "ProductName", "GeekNet Recording"
+            VALUE "ProductVersion", "VERSION"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

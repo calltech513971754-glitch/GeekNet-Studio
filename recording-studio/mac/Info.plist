@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleLocalizations</key><array><string>en</string><string>he</string><string>ar</string></array>
+	<key>CFBundleIdentifier</key><string>studio.geeknet.recording</string>
+	<key>CFBundleName</key><string>GeekNet Recording</string>
+	<key>CFBundleDisplayName</key><string>GeekNet Recording</string>
+	<key>CFBundleExecutable</key><string>geeknet-recording</string>
+	<key>CFBundleIconFile</key><string>icon</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>VERSION</string>
+	<key>CFBundleVersion</key><string>VERSION</string>
+	<key>LSMinimumSystemVersion</key><string>13.0</string>
+	<key>LSArchitecturePriority</key><array><string>arm64</string><string>x86_64</string></array>
+	<key>NSMicrophoneUsageDescription</key><string>The studio records the microphones and instruments that you choose.</string>
+	<key>NSNetworkVolumesUsageDescription</key><string>When you turn on the backup, the studio writes encrypted copies of the projects there.</string>
+	<key>NSRemovableVolumesUsageDescription</key><string>When you turn on the backup, the studio writes encrypted copies of the projects there.</string>
+	<key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>

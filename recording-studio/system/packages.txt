@@ -1,0 +1,7 @@
+libasound2t64
+alsa-utils
+alsa-ucm-conf
+firmware-sof-signed
+lsp-plugins-clap
+dragonfly-reverb-clap
+smbclient

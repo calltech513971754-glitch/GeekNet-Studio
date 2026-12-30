@@ -4,6 +4,9 @@ set -eu
 disc=/mnt/geeknet
 export DEBIAN_FRONTEND=noninteractive
 packages="openssh-server $(cat "$disc/geeknet-studio/system/packages.txt")"
+for more in "$disc"/more/*/system/packages.txt; do
+    [ ! -f "$more" ] || packages="$packages $(cat "$more")"
+done
 
 # The packages lie next to this file, on the same disc, so the disc itself is what is trusted.
 list=$(mktemp -d)
@@ -27,6 +30,9 @@ fi
 rm -rf "$list"
 
 sh "$disc/geeknet-studio/install.sh" --image
+for more in "$disc"/more/*/install.sh; do
+    [ ! -f "$more" ] || sh "$more" --image
+done
 systemctl disable ssh.socket ssh.service
 
 # The installer writes down only what was connected during the installation. A cable that is connected
@@ -56,12 +62,12 @@ no_ssh_fingerprints: true
 END
 
 # The service that asks for the address, once, keeps the login off the screen while it asks. systemd leaves the login out at
-# every later start too, and with it the address and the setup code above it. This one brings them back.
+# every later start too, and with it the addresses and the setup codes above it. This one brings them back.
 cat > /etc/systemd/system/geeknet-screen.service <<'END'
 [Unit]
-Description=The screen of this computer shows where the studio opens
+Description=The screen of this computer shows where the studios open
 ConditionPathExists=/var/lib/geeknet-studio-update/network-chosen
-After=geeknet-studio.service
+After=geeknet-studio.service geeknet-recording.service
 
 [Service]
 Type=oneshot

@@ -1,0 +1,47 @@
+[Unit]
+Description=GeekNet Recording Studio
+Wants=network-online.target
+After=network-online.target sound.target
+StartLimitIntervalSec=0
+
+[Service]
+User=geeknet-recording
+Group=geeknet-recording
+SupplementaryGroups=audio
+ExecStart=/opt/geeknet-recording/current/geeknet-recording run
+Restart=always
+RestartSec=3
+# A recording is finished first.
+KillMode=mixed
+TimeoutStopSec=30
+StateDirectory=geeknet-recording
+StateDirectoryMode=0700
+RuntimeDirectory=geeknet-recording
+UMask=0077
+# The sound card does not wait, so its thread comes before everything else.
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+Nice=-10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+CapabilityBoundingSet=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+# Sound cards and MIDI, and nothing else that is a device.
+DevicePolicy=closed
+DeviceAllow=char-alsa rw
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
