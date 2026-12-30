@@ -41,3 +41,43 @@ network:
       optional: true
 END
 chmod 600 /etc/netplan/80-geeknet-studio-wired.yaml
+
+# Ubuntu installs security updates by itself, soon after the computer was switched on, and then starts every service anew
+# that uses a library from them. A stream is not broken off for that. The studio uses them from its next start.
+mkdir -p /etc/needrestart/conf.d
+echo '$nrconf{override_rc}{qr(^geeknet-studio)} = 0;' > /etc/needrestart/conf.d/geeknet-studio.conf
+
+# At its first start Ubuntu writes the keys of SSH and more over the first screen of the studio, while it asks for its
+# address. All of that is in the log too.
+cat > /etc/cloud/cloud.cfg.d/80-geeknet-studio.cfg <<'END'
+output: {all: ">> /var/log/cloud-init-output.log"}
+ssh: {emit_keys_to_console: false}
+no_ssh_fingerprints: true
+END
+
+# The service that asks for the address, once, keeps the login off the screen while it asks. systemd leaves the login out at
+# every later start too, and with it the address and the setup code above it. This one brings them back.
+cat > /etc/systemd/system/geeknet-screen.service <<'END'
+[Unit]
+Description=The screen of this computer shows where the studio opens
+ConditionPathExists=/var/lib/geeknet-studio-update/network-chosen
+After=geeknet-studio.service
+
+[Service]
+Type=oneshot
+ExecStartPre=-/usr/bin/timeout 30 /bin/sh -c 'until ip -4 -br address show up scope global | grep -q .; do sleep 1; done; for text in /etc/issue.d/geeknet-*.issue; do until [ -s "$$text" ]; do sleep 1; done; done'
+ExecStart=/usr/bin/systemctl --no-block start getty@tty1.service
+
+[Install]
+WantedBy=multi-user.target
+END
+systemctl enable geeknet-screen.service
+
+# A studio on a laptop works on with its lid closed, and no key of a keyboard sends it to sleep.
+mkdir -p /etc/systemd/logind.conf.d
+cat > /etc/systemd/logind.conf.d/80-geeknet-studio.conf <<'END'
+[Login]
+HandleLidSwitch=ignore
+HandleSuspendKey=ignore
+HandleHibernateKey=ignore
+END
