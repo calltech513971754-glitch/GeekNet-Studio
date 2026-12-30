@@ -59,8 +59,15 @@ def volumes():
     studio.end()
 
 
-def plugs(number):
-    """How soon the studio sees what is plugged in."""
+def fall():
+    """The service of macOS behind all MIDI ends, as after a fault of its own."""
+    say("MIDIServer ends:", ask("sudo", "killall", "-9", "MIDIServer"), "now:", ask("pgrep", "-lf", "MIDIServer"))
+
+
+def plugs(number, cold):
+    """How soon the studio sees what is plugged in, also when the service of macOS begins only with the studio."""
+    if cold:
+        fall()
     studio = Studio(18521, faster=1)
     client, plugs = studio.administrator(), CoreMidi()
     client.until(lambda state: state["whole"]["midi"], 20, "that it looked what is there")
@@ -97,5 +104,20 @@ def plugs(number):
 if __name__ == "__main__":
     say(ask("sysctl", "-n", "machdep.cpu.brand_string", "hw.ncpu", "hw.memsize"), ask("sw_vers", "-productVersion"))
     volumes()
-    seen = [plugs(number) for number in range(1, int(sys.argv[1]) + 1)]
+    seen = [plugs(number, number % 2 == 0) for number in range(1, int(sys.argv[1]) + 1)]
     say("seen after:", [round(one, 1) if one is not None else None for one in seen])
+
+    # The service ends while the studio runs. Whether it finds what is plugged in after that.
+    studio = Studio(18521, faster=1)
+    client = studio.administrator()
+    client.until(lambda state: state["whole"]["midi"], 20, "that it looked what is there")
+    time.sleep(3)
+    fall()
+    time.sleep(3)
+    there = CoreMidi()
+    there.put_in()
+    begin = time.monotonic()
+    while not there.names(client.whole()["midi"]["inputs"]) and time.monotonic() - begin < 45:
+        time.sleep(0.1)
+    say(f"after the service fell: {json.dumps(client.whole()['midi'])} after {time.monotonic() - begin:.1f} seconds;", ask(sys.executable, "-c", OTHER, seconds=20))
+    studio.end()
