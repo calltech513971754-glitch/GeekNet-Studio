@@ -146,7 +146,7 @@ Sounds, instruments and drum kits of one's own leave as WAV, as KMP with its KSF
 
 ## Releases
 
-The recording studio has its own version, its own branch and its own releases. It never updates itself. `install.sh` keeps the versions side by side, refuses while a recording runs, and goes back when the new version does not start. The disc with both studios is built by GitHub Actions and installed there on two virtual computers before it is published as a preview. Beside it lies the recording studio alone, for computers that have it already.
+The recording studio has its own version, its own branch and its own releases. It never updates itself. `install.sh` keeps the versions side by side, refuses while a recording runs, and goes back when the new version does not start. The disc with both studios is built by GitHub Actions and installed there on two virtual computers before it is published as a preview. The studio for streaming on it is the version that GeekNet signed: GitHub makes its package once more, compares it with the one of the release, and checks the signature. With any other the disc is tried, but not published. Beside it lies the recording studio alone, for computers that have it already.
 
 ## Left out on purpose
 

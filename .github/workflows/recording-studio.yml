@@ -1,7 +1,7 @@
 # GeekNet Recording Studio, on its own branch: tests on Linux, on Windows and on Macs. When a commit asks for it, it releases
 # the application for the Mac with [mac], the installation file for Windows with [windows], the recording studio alone for
-# Linux with [linux], and with [disc] it builds one installation disc with both studios, which goes out when the studio on
-# it can be updated. With [long] it also records for half an hour, in real time.
+# Linux with [linux], and one installation disc with both studios with [disc]. With [try-disc] that disc is built and tried,
+# and does not go out. With [long] it also records for half an hour, in real time.
 # Nothing here updates a studio: the release is a preview, and never the latest.
 name: Recording studio
 on:
@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 env:
-  # The version of GeekNet Studio that goes on the disc: 0.15.2, of the branch claude/signed-update.
-  STUDIO: ea9a5eb13f55e45f429958ef721348a1df11fcd0
+  # The version of GeekNet Studio that goes on the disc: v0.15.3.
+  STUDIO: 8b1812e704269e772e6b77cd91f1d21ae580f542
 
 jobs:
   linux:
@@ -331,7 +331,7 @@ jobs:
             --notes "A preview. For Windows 10 and 11 with an Intel or AMD processor. It is installed for one user, needs no administrator, and leaves everything else on the computer as it is. It is not signed with a paid certificate, so Windows asks before it opens it the first time: More info, Run anyway. It brings no plug-ins of its own, and it has not been tried with a real microphone there. Built from $GITHUB_SHA of $GITHUB_REF_NAME."
 
   disc:
-    if: contains(github.event.head_commit.message, '[disc]')
+    if: contains(github.event.head_commit.message, '[disc]') || contains(github.event.head_commit.message, '[try-disc]')
     needs: [linux, computer]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -355,10 +355,17 @@ jobs:
           chmod +x more/geeknet-recording/geeknet-recording
           cp -r recording-studio/install.sh recording-studio/system more/geeknet-recording/
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xorriso squashfs-tools dpkg-dev qemu-system-x86 qemu-utils ovmf python3-pil
-      # A disc whose studio could not be updated is tried here like every other, and does not go out.
-      - name: Whether the studio on it can be updated
-        id: studio
-        run: if grep -q '^geeknet ' live/system/signers; then echo ready=yes; else echo ready=no; fi | tee -a "$GITHUB_OUTPUT"
+      # The same program always gives the same package. So GeekNet signed the studio on the disc when its package is the one of
+      # the release, and the signature there is right. With any other studio the disc can only be tried.
+      - name: GeekNet signed the studio on it
+        continue-on-error: ${{ !contains(github.event.head_commit.message, '[disc]') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sh live/release.sh made)
+          gh release download "v$version" -R "$GITHUB_REPOSITORY" -D signed -p latest.json -p latest.json.sig
+          cmp made/latest.json signed/latest.json
+          ssh-keygen -Y verify -f live/system/signers -I geeknet -n geeknet-studio-update -s signed/latest.json.sig < signed/latest.json
       - name: Build
         run: |
           sudo STUDIO="$PWD/live" MORE="$PWD/more" iso/build.sh "$PWD/geeknet-all.iso" /mnt/disc
@@ -392,13 +399,15 @@ jobs:
       # GitHub refuses one on a commit that a newer push has overtaken when that commit changes a workflow.
       - name: Release
         id: release
-        if: steps.studio.outputs.ready == 'yes'
+        if: contains(github.event.head_commit.message, '[disc]')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          live=$(jq -r .version signed/latest.json)
+          recording=$(sed -n 's/^version = "\(.*\)"/\1/p' recording-studio/Cargo.toml)
           gh release create "disc-all-$(date -u +%Y.%m.%d)-$GITHUB_RUN_NUMBER" geeknet-all.iso geeknet-all.iso.sha256 geeknet-recording-linux.tar.gz geeknet-recording-linux.tar.gz.sha256 \
             --target main --prerelease --latest=false --title "Both studios on one disc $(date -u +%d.%m.%Y)" \
-            --notes "A preview. Installs Ubuntu Server 24.04 without a desktop, with GeekNet Studio and GeekNet Recording Studio inside. For Intel and AMD computers. **It erases the disk that you choose.** A computer that has the recording studio already gets this version without losing anything: \`tar -xzf geeknet-recording-linux.tar.gz\`, then \`sudo sh geeknet-recording/install.sh\`. Ubuntu's packages on the disc keep their own licences, in /usr/share/doc, and their source is at https://launchpad.net/ubuntu. Built from $GITHUB_SHA of $GITHUB_REF_NAME, with GeekNet Studio from $STUDIO."
+            --notes "A preview. Installs Ubuntu Server 24.04 without a desktop, with GeekNet Studio $live and GeekNet Recording Studio $recording inside. For Intel and AMD computers. **It erases the disk that you choose.** A computer that has the recording studio already gets this version without losing anything: \`tar -xzf geeknet-recording-linux.tar.gz\`, then \`sudo sh geeknet-recording/install.sh\`. Ubuntu's packages on the disc keep their own licences, in /usr/share/doc, and their source is at https://launchpad.net/ubuntu. Built from $GITHUB_SHA of $GITHUB_REF_NAME, with GeekNet Studio from $STUDIO."
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() && steps.release.outcome == 'failure' }}
         with:
